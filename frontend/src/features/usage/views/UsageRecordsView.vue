@@ -32,6 +32,7 @@ import {
 } from '@/shared/utils/format'
 import { useI18n } from '@/shared/i18n'
 import ProviderIcon from '@/shared/components/ProviderIcon.vue'
+import RequestFailurePopover from '@/features/usage/components/RequestFailurePopover.vue'
 
 type FailedFilter = 'all' | 'success' | 'failed'
 type QuickRangeKey = 'today' | 'last24h' | 'yesterday' | 'last3d' | 'last7d' | 'all'
@@ -648,7 +649,7 @@ function renderStatus(row: UsageRecordListItem) {
     h('i', { class: 'record-status-dot', 'aria-hidden': 'true' }),
     `${row.failed ? t('失败', 'Failed') : t('成功', 'Success')}${row.fail_status_code ? ` ${row.fail_status_code}` : ''}`,
   ])
-  return row.fail_summary ? tooltip(row.fail_summary, status) : status
+  return row.failed ? h(RequestFailurePopover, { key: row.id, statusCode: row.fail_status_code, summary: row.fail_summary }, { default: () => status }) : status
 }
 
 function durationText(value: number | null, firstToken = false): string {

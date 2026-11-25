@@ -12,7 +12,7 @@
     "test:credentials": "node src/features/credentials/model/detail.test.mjs && node src/features/credentials/model/forecast.test.mjs && node src/features/credentials/model/subscription.test.mjs && node src/features/credentials/model/models.test.mjs && node src/features/credentials/model/configuration.test.mjs",
     "test:api-keys": "node src/features/api-keys/model/requestScope.test.mjs",
     "test:clipboard": "node src/shared/utils/clipboard.test.mjs",
-    "test:usage": "node src/features/usage/model/tokenBreakdown.test.mjs && node src/features/usage/model/requestRate.test.mjs"
+    "test:usage": "node src/features/usage/model/tokenBreakdown.test.mjs && node src/features/usage/model/requestRate.test.mjs && node src/features/usage/model/failurePopover.test.mjs"
   },
   "dependencies": {
     "echarts": "^5.5.1",
