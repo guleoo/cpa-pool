@@ -1112,33 +1112,13 @@ const endpointDistributionOption = computed<ChartOption>(() =>
   distributionPieOption(distributions.value.endpoints, t('接口', 'Endpoints')),
 )
 
-const costRankingRows = computed(() => costRanking.value.slice(0, 6))
-const costRankingOption = computed<ChartOption>(() => {
-  const mutedColor = cssVar('--cpa-text-muted', '#6a7d87')
-  const gridColor = cssVar('--cpa-chart-grid', 'rgba(120, 146, 151, 0.18)')
-  return {
-    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, valueFormatter: (value) => formatUsd(Number(value)) },
-    legend: { show: false },
-    grid: { left: 12, right: 76, top: 14, bottom: 12, containLabel: true },
-    xAxis: {
-      type: 'value', splitNumber: 2,
-      axisLabel: { color: mutedColor, formatter: (value: number) => formatUsd(value), hideOverlap: true },
-      splitLine: { lineStyle: { color: gridColor } },
-    },
-    yAxis: {
-      type: 'category', inverse: true,
-      data: costRankingRows.value.map((row) => isAccountScope.value ? row.key.slice(row.key.indexOf('::') + 2) : row.label),
-      axisLabel: { color: mutedColor, width: 90, overflow: 'truncate', fontSize: 11 },
-      axisLine: { show: false }, axisTick: { show: false },
-    },
-    series: [{
-      name: t('费用', 'Cost'), type: 'bar', barMaxWidth: 18,
-      data: costRankingRows.value.map((row) => row.estimated_cost_usd),
-      itemStyle: { color: cssVar('--cpa-primary', '#009aa8'), borderRadius: [0, 4, 4, 0] },
-      label: { show: true, position: 'right', color: mutedColor, fontSize: 11, formatter: (params) => formatUsd(Number(params.value)) },
-    }],
-  }
-})
+const costRankingRows = computed(() => costRanking.value.slice(0, 5).map((row) => ({
+  ...row,
+  label: isAccountScope.value ? row.key.slice(row.key.indexOf('::') + 2) : row.label,
+})))
+const maxCostRankingAmount = computed(() =>
+  Math.max(0, ...costRankingRows.value.map((row) => row.estimated_cost_usd)),
+)
 
 let autoRefreshTimer: number | undefined
 
@@ -1435,13 +1415,40 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="dashboard-column dashboard-column-middle">
-            <ChartPanel
-              class="cost-ranking-panel area-cost-ranking"
-              :title="t('额度排行', 'Cost ranking')"
-              :option="costRankingOption"
-              :empty="costRankingRows.length === 0"
-              :loading="isLoading"
-            />
+            <section class="panel ranking-panel area-cost-ranking">
+              <div class="panel-inner compact-panel-inner">
+                <div class="panel-heading-row">
+                  <h2 class="section-title">{{ t('额度排行', 'Cost ranking') }}</h2>
+                  <span class="panel-subtle-text">{{ t('按费用排序', 'Sorted by cost') }}</span>
+                </div>
+                <div class="ranking-list">
+                  <div v-if="costRankingRows.length === 0" class="empty-inline">{{ t('暂无排行数据', 'No ranking data') }}</div>
+                  <div
+                    v-for="(row, index) in costRankingRows"
+                    v-else
+                    :key="row.key"
+                    class="ranking-row"
+                    :style="rankingBarStyle(row.estimated_cost_usd, maxCostRankingAmount)"
+                  >
+                    <span class="ranking-index">{{ index + 1 }}</span>
+                    <div class="ranking-main">
+                      <div class="ranking-label-line">
+                        <strong :title="row.label">{{ row.label }}</strong>
+                        <span>{{ formatUsd(row.estimated_cost_usd) }}</span>
+                      </div>
+                      <div class="ranking-track" aria-hidden="true"><span /></div>
+                    </div>
+                    <div class="ranking-values">
+                      <strong>{{ formatCompact(row.total_tokens) }}</strong>
+                      <span>{{ t(`${formatInteger(row.records)} 次`, `${formatInteger(row.records)} requests`) }}</span>
+                    </div>
+                    <NButton size="tiny" quaternary @click="goRecords(isAccountScope ? modelFilters(row) : rankingFilters(row))">
+                      {{ t('明细', 'Records') }}
+                    </NButton>
+                  </div>
+                </div>
+              </div>
+            </section>
 
             <ChartPanel
               class="distribution-panel area-endpoint"
@@ -1811,16 +1818,6 @@ onBeforeUnmount(() => {
 .area-cost-ranking,
 .area-endpoint {
   height: var(--dashboard-card-height);
-}
-
-.cost-ranking-panel.chart-panel {
-  min-height: var(--dashboard-card-height);
-}
-
-.cost-ranking-panel.chart-panel :deep(.chart-body),
-.cost-ranking-panel.chart-panel :deep(.chart-surface),
-.cost-ranking-panel.chart-panel :deep(.chart-empty) {
-  height: 244px;
 }
 
 .usage-trend-panel.chart-panel {
