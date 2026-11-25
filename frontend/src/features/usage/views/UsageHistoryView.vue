@@ -1434,12 +1434,12 @@ onBeforeUnmount(() => {
                     <div class="ranking-main">
                       <div class="ranking-label-line">
                         <strong :title="row.label">{{ row.label }}</strong>
-                        <span>{{ formatUsd(row.estimated_cost_usd) }}</span>
+                        <span>{{ formatCompact(row.total_tokens) }}</span>
                       </div>
                       <div class="ranking-track" aria-hidden="true"><span /></div>
                     </div>
                     <div class="ranking-values">
-                      <strong>{{ formatCompact(row.total_tokens) }}</strong>
+                      <strong>{{ formatUsd(row.estimated_cost_usd) }}</strong>
                       <span>{{ t(`${formatInteger(row.records)} 次`, `${formatInteger(row.records)} requests`) }}</span>
                     </div>
                     <NButton size="tiny" quaternary @click="goRecords(isAccountScope ? modelFilters(row) : rankingFilters(row))">
