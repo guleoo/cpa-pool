@@ -1059,6 +1059,14 @@ func trendPointsFromRecords(filters UsageFilters, records []UsageRecord, prices 
 }
 
 func rankingFromRecords(records []UsageRecord, prices map[[2]string]ModelPrice, groupBy string, users map[string]userInfo) map[string]any {
+	return orderedRankingFromRecords(records, prices, groupBy, users, false)
+}
+
+func costRankingFromRecords(records []UsageRecord, prices map[[2]string]ModelPrice, groupBy string, users map[string]userInfo) map[string]any {
+	return orderedRankingFromRecords(records, prices, groupBy, users, true)
+}
+
+func orderedRankingFromRecords(records []UsageRecord, prices map[[2]string]ModelPrice, groupBy string, users map[string]userInfo, byCost bool) map[string]any {
 	grouped := map[string][]UsageRecord{}
 	labels := map[string]string{}
 	userIDs := map[string]*int{}
@@ -1119,6 +1127,12 @@ func rankingFromRecords(records []UsageRecord, prices map[[2]string]ModelPrice, 
 		items = append(items, rankingItem(key, labels[key], count, failed, tokens, cost, userIDs[key], descriptions[key]))
 	}
 	sort.Slice(items, func(i, j int) bool {
+		if byCost {
+			leftCost, rightCost := items[i]["estimated_cost_usd"].(float64), items[j]["estimated_cost_usd"].(float64)
+			if leftCost != rightCost {
+				return leftCost > rightCost
+			}
+		}
 		leftTokens := items[i]["total_tokens"].(int)
 		rightTokens := items[j]["total_tokens"].(int)
 		if leftTokens == rightTokens {

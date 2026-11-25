@@ -14,6 +14,7 @@ import {
 
 import { getUsageDashboard } from '@/features/usage/api/usageApi'
 import { tokenBreakdown } from '@/features/usage/model/tokenBreakdown'
+import { formatRequestRate } from '@/features/usage/model/requestRate'
 import { getCurrentUserQuota } from '@/features/users/api/usersApi'
 import ChartPanel, { type ChartOption } from '@/features/usage/components/ChartPanel.vue'
 import type {
@@ -119,6 +120,7 @@ const failedTrends = ref<TrendPoint[]>([])
 const trends = ref<TrendPoint[]>([])
 const userRanking = ref<RankingItem[]>([])
 const modelRanking = ref<RankingItem[]>([])
+const costRanking = ref<RankingItem[]>([])
 const distributions = ref<UsageDistributionsResponse>({ providers: [], models: [], endpoints: [] })
 const failedEndpointDistribution = ref<DistributionItem[]>([])
 const options = ref<UsageOptionsResponse>({
@@ -514,6 +516,7 @@ async function refresh({ silent = false }: RefreshOptions = {}) {
     if (dashboardResult.status === 'rejected') { throw dashboardResult.reason }
     const dashboard = dashboardResult.value
     const overview = dashboard.overview
+    costRanking.value = dashboard.cost_ranking.items
     summary.value = overview.summary
     const useSummaryRange = usedServerDefaultRange || overview.summary.contains_snapshots
     if (useSummaryRange) {
@@ -637,12 +640,6 @@ function distributionLegendItems(items: DistributionItem[]): DistributionLegendI
   }))
 }
 
-function formatPercent(value: number): string {
-  return new Intl.NumberFormat(currentLanguage.value === 'zh' ? 'zh-CN' : 'en-US', {
-    style: 'percent',
-    maximumFractionDigits: value > 0 && value < 0.1 ? 1 : 0,
-  }).format(value)
-}
 
 function formatRate(value: number): string {
   if (!Number.isFinite(value) || value <= 0) {
@@ -679,14 +676,6 @@ function summaryDurationMinutes(value: UsageSummary | null): number {
   }
   return Math.max(1, (end - start) / 60_000)
 }
-
-const successRate = computed(() => {
-  const currentSummary = summary.value
-  if (!currentSummary || currentSummary.total_records === 0) {
-    return 0
-  }
-  return currentSummary.success_records / currentSummary.total_records
-})
 
 const failedRate = computed(() => {
   const currentSummary = summary.value
@@ -756,7 +745,7 @@ const metricCards = computed<MetricCardConfig[]>(() => {
     {
       key: 'success',
       label: t('成功率', 'Success rate'),
-      value: formatPercent(successRate.value),
+      value: formatRequestRate(currentSummary?.success_records ?? 0, currentSummary?.total_records ?? 0),
       icon: ShieldCheck,
       tone: 'green',
       footnote: t(
@@ -1098,7 +1087,7 @@ const anomalyStats = computed(() => [
   {
     key: 'failed_rate',
     label: t('失败率', 'Failure rate'),
-    value: formatPercent(failedRate.value),
+    value: formatRequestRate(summary.value?.failed_records ?? 0, summary.value?.total_records ?? 0),
     tone: failedRate.value > 0 ? 'danger' : 'success',
   },
   {
@@ -1115,19 +1104,41 @@ const anomalyStats = computed(() => [
   },
 ])
 
-const providerDistributionLegend = computed(() =>
-  distributionLegendItems(distributions.value.providers),
-)
 const endpointDistributionLegend = computed(() =>
   distributionLegendItems(distributions.value.endpoints),
 )
 
-const providerDistributionOption = computed<ChartOption>(() =>
-  distributionPieOption(distributions.value.providers, t('服务商', 'Providers')),
-)
 const endpointDistributionOption = computed<ChartOption>(() =>
   distributionPieOption(distributions.value.endpoints, t('接口', 'Endpoints')),
 )
+
+const costRankingRows = computed(() => costRanking.value.slice(0, 6))
+const costRankingOption = computed<ChartOption>(() => {
+  const mutedColor = cssVar('--cpa-text-muted', '#6a7d87')
+  const gridColor = cssVar('--cpa-chart-grid', 'rgba(120, 146, 151, 0.18)')
+  return {
+    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, valueFormatter: (value) => formatUsd(Number(value)) },
+    legend: { show: false },
+    grid: { left: 12, right: 76, top: 14, bottom: 12, containLabel: true },
+    xAxis: {
+      type: 'value', splitNumber: 2,
+      axisLabel: { color: mutedColor, formatter: (value: number) => formatUsd(value), hideOverlap: true },
+      splitLine: { lineStyle: { color: gridColor } },
+    },
+    yAxis: {
+      type: 'category', inverse: true,
+      data: costRankingRows.value.map((row) => isAccountScope.value ? row.key.slice(row.key.indexOf('::') + 2) : row.label),
+      axisLabel: { color: mutedColor, width: 90, overflow: 'truncate', fontSize: 11 },
+      axisLine: { show: false }, axisTick: { show: false },
+    },
+    series: [{
+      name: t('费用', 'Cost'), type: 'bar', barMaxWidth: 18,
+      data: costRankingRows.value.map((row) => row.estimated_cost_usd),
+      itemStyle: { color: cssVar('--cpa-primary', '#009aa8'), borderRadius: [0, 4, 4, 0] },
+      label: { show: true, position: 'right', color: mutedColor, fontSize: 11, formatter: (params) => formatUsd(Number(params.value)) },
+    }],
+  }
+})
 
 let autoRefreshTimer: number | undefined
 
@@ -1379,38 +1390,6 @@ onBeforeUnmount(() => {
               </div>
             </section>
 
-            <ChartPanel
-              class="distribution-panel area-provider"
-              :title="t('服务商分布', 'Provider distribution')"
-              :option="providerDistributionOption"
-              :empty="distributions.providers.length === 0"
-              :loading="isLoading"
-              :compact-footer="providerDistributionLegend.length <= 1"
-            >
-              <ol
-                class="distribution-legend"
-                :class="{ 'is-single': providerDistributionLegend.length === 1 }"
-                :aria-label="t('服务商分布图例', 'Provider distribution legend')"
-              >
-                <li
-                  v-for="item in providerDistributionLegend"
-                  :key="item.key"
-                  class="distribution-legend-item"
-                >
-                  <span
-                    class="distribution-marker"
-                    :style="distributionMarkerStyle(item.colorIndex)"
-                    aria-hidden="true"
-                  />
-                  <span class="distribution-label" :title="item.label">{{ item.label }}</span>
-                  <span class="distribution-count">{{ item.recordsText }}</span>
-                  <span class="distribution-percent">{{ item.percentText }}</span>
-                </li>
-              </ol>
-            </ChartPanel>
-          </div>
-
-          <div class="dashboard-column dashboard-column-middle">
             <section class="panel anomaly-panel area-anomaly">
               <div class="panel-inner compact-panel-inner">
                 <div class="panel-heading-row">
@@ -1453,6 +1432,16 @@ onBeforeUnmount(() => {
                 </div>
               </div>
             </section>
+          </div>
+
+          <div class="dashboard-column dashboard-column-middle">
+            <ChartPanel
+              class="cost-ranking-panel area-cost-ranking"
+              :title="t('额度排行', 'Cost ranking')"
+              :option="costRankingOption"
+              :empty="costRankingRows.length === 0"
+              :loading="isLoading"
+            />
 
             <ChartPanel
               class="distribution-panel area-endpoint"
@@ -1786,7 +1775,7 @@ onBeforeUnmount(() => {
 .area-heatmap,
 .area-primary-ranking,
 .area-model-ranking,
-.area-provider,
+.area-cost-ranking,
 .area-endpoint {
   min-width: 0;
 }
@@ -1796,7 +1785,7 @@ onBeforeUnmount(() => {
 }
 
 .area-anomaly {
-  order: 2;
+  order: 5;
 }
 
 .area-primary-ranking {
@@ -1807,8 +1796,8 @@ onBeforeUnmount(() => {
   order: 4;
 }
 
-.area-provider {
-  order: 5;
+.area-cost-ranking {
+  order: 2;
 }
 
 .area-endpoint {
@@ -1819,9 +1808,19 @@ onBeforeUnmount(() => {
 .area-heatmap,
 .area-primary-ranking,
 .area-model-ranking,
-.area-provider,
+.area-cost-ranking,
 .area-endpoint {
   height: var(--dashboard-card-height);
+}
+
+.cost-ranking-panel.chart-panel {
+  min-height: var(--dashboard-card-height);
+}
+
+.cost-ranking-panel.chart-panel :deep(.chart-body),
+.cost-ranking-panel.chart-panel :deep(.chart-surface),
+.cost-ranking-panel.chart-panel :deep(.chart-empty) {
+  height: 244px;
 }
 
 .usage-trend-panel.chart-panel {
@@ -2472,7 +2471,7 @@ onBeforeUnmount(() => {
   }
 
   .area-anomaly {
-    order: 2;
+    order: 7;
   }
 
   .area-token {
@@ -2491,8 +2490,8 @@ onBeforeUnmount(() => {
     order: 6;
   }
 
-  .area-provider {
-    order: 7;
+  .area-cost-ranking {
+    order: 2;
   }
 
   .area-endpoint {
@@ -2503,7 +2502,7 @@ onBeforeUnmount(() => {
   .area-heatmap,
   .area-primary-ranking,
   .area-model-ranking,
-  .area-provider,
+  .area-cost-ranking,
   .area-endpoint {
     height: auto;
   }

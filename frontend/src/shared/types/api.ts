@@ -332,6 +332,7 @@ export interface UsageOverviewResponse {
 }
 
 export interface UsageDashboardResponse {
+ cost_ranking: UsageRankingsResponse
  overview: UsageOverviewResponse
  today_trends: TrendPoint[]
  failed_summary: UsageSummary

@@ -83,12 +83,18 @@ func (a *App) usageDashboardResponse(ctx context.Context, filters UsageFilters, 
 	if err != nil {
 		return nil, err
 	}
-	overview := usageOverviewFromRecords(ranges[0], usageRangeRecords(records, ranges[0]), prices, users, scope.IsAdmin)
+	mainRecords := usageRangeRecords(records, ranges[0])
+	overview := usageOverviewFromRecords(ranges[0], mainRecords, prices, users, scope.IsAdmin)
+	costGroup := "model"
+	if scope.IsAdmin {
+		costGroup = "user"
+	}
 	overview["options"] = options
 	todayRecords, failedRecords := usageRangeRecords(records, ranges[1]), usageRangeRecords(records, ranges[2])
 	failedDistributions := distributionsFromRecords(failedRecords, prices)
 	result := map[string]any{
 		"overview":         overview,
+		"cost_ranking":     costRankingFromRecords(mainRecords, prices, costGroup, users),
 		"today_trends":     trendPointsFromRecords(ranges[1], todayRecords, prices),
 		"failed_summary":   usageSummaryFromRecords(ranges[2], failedRecords, prices),
 		"failed_trends":    trendPointsFromRecords(ranges[2], failedRecords, prices),

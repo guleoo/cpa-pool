@@ -125,6 +125,7 @@ func TestDashboardMatchesIndependentFullTelemetryQueries(t *testing.T) {
 		{"user and model", UsageFilters{Scope: "admin", UserID: &userID, Model: &model}, admin, false},
 		{"source options wider", UsageFilters{Scope: "admin", Start: &old, End: &now, SourceKey: source}, admin, false},
 		{"account cannot select other", UsageFilters{Scope: "admin", UserID: func() *int { v := 2; return &v }()}, member, true},
+		{"admin account page remains personal", UsageFilters{Scope: "account"}, admin, true},
 		{"empty range", UsageFilters{Scope: "admin", Start: timePointer(today.AddDate(0, 0, -5)), End: timePointer(today.AddDate(0, 0, -4))}, admin, false},
 	}
 	for _, tt := range cases {
@@ -140,6 +141,11 @@ func TestDashboardMatchesIndependentFullTelemetryQueries(t *testing.T) {
 				t.Fatal(err)
 			}
 			dashboardJSONEqual(t, "overview", got["overview"], want)
+			costGroup := "model"
+			if accessScope(tt.user, tt.f.Scope).IsAdmin {
+				costGroup = "user"
+			}
+			dashboardJSONEqual(t, "cost ranking", got["cost_ranking"], costRankingFromRecords(records, prices, costGroup, users))
 			tf := tt.f
 			end := today.AddDate(0, 0, 1)
 			tf.Start, tf.End = &today, &end
@@ -248,6 +254,48 @@ func normalizeDashboardRankings(v any) {
 	case []any:
 		for _, child := range x {
 			normalizeDashboardRankings(child)
+		}
+	}
+}
+
+func TestCostRankingSortsAllGroupsBeforeLimit(t *testing.T) {
+	provider := "openai"
+	records := make([]UsageRecord, 0, 26)
+	for i := 0; i < 26; i++ {
+		name := fmt.Sprintf("item-%02d", i)
+		cost, tokens := 1.0, 1_000_000+i
+		if i == 25 {
+			cost, tokens = 100, 1
+		}
+		records = append(records, UsageRecord{Provider: &provider, Model: &name, UsageUsername: &name, TotalTokens: tokens, FrozenCostUSD: &cost})
+	}
+	for _, group := range []string{"model", "user"} {
+		costRanking := costRankingFromRecords(records, nil, group, nil)
+		items := costRanking["items"].([]map[string]any)
+		if len(items) != 20 || !strings.HasSuffix(items[0]["key"].(string), "item-25") || items[0]["estimated_cost_usd"] != 100.0 {
+			t.Fatalf("%s cost ranking omitted low-token/high-cost group: %+v", group, items)
+		}
+		tokenItems := rankingFromRecords(records, nil, group, nil)["items"].([]map[string]any)
+		for _, item := range tokenItems {
+			if strings.HasSuffix(item["key"].(string), "item-25") {
+				t.Fatal("existing Token ranking order changed")
+			}
+		}
+	}
+}
+
+func TestCostRankingCombinesLiveAndFrozenSnapshotCosts(t *testing.T) {
+	provider, model, username := "openai", "priced-model", "member"
+	frozen := 7.25
+	records := []UsageRecord{
+		{Provider: &provider, Model: &model, UsageUsername: &username, InputTokens: 1_000_000, TotalTokens: 1_000_000},
+		{Provider: &provider, Model: &model, UsageUsername: &username, Snapshot: true, RecordCount: 50, FrozenCostUSD: &frozen},
+	}
+	prices := map[[2]string]ModelPrice{priceKey(provider, model): {Provider: provider, Model: model, InputUSDPerMillion: 3}}
+	for _, group := range []string{"model", "user"} {
+		items := costRankingFromRecords(records, prices, group, nil)["items"].([]map[string]any)
+		if len(items) != 1 || items[0]["estimated_cost_usd"] != 10.25 || items[0]["records"] != 51 {
+			t.Fatalf("%s ranking must combine live estimate and frozen cost: %+v", group, items)
 		}
 	}
 }
