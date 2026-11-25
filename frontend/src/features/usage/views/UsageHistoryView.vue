@@ -877,6 +877,7 @@ const trendOption = computed<ChartOption>(() => {
       {
         name: 'Token',
         type: 'line',
+        tooltip: { valueFormatter: (value) => formatCompact(Number(value)) },
         yAxisIndex: 1,
         smooth: true,
         showSymbol: false,
