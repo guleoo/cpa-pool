@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, type Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NButton, NDatePicker, NSelect, NSpin, useMessage } from 'naive-ui'
+import { format as chartFormat } from 'echarts/core'
 import {
   CircleDollarSign,
   ClipboardList,
@@ -828,7 +829,10 @@ const trendOption = computed<ChartOption>(() => {
   const dangerColor = cssVar('--cpa-danger', '#d34b4b')
 
   return {
-    tooltip: { trigger: 'axis' },
+    tooltip: {
+      trigger: 'axis',
+      valueFormatter: (value) => formatCompact(Number(value)),
+    },
     legend: {
       top: 2,
       left: 54,
@@ -877,7 +881,6 @@ const trendOption = computed<ChartOption>(() => {
       {
         name: 'Token',
         type: 'line',
-        tooltip: { valueFormatter: (value) => formatCompact(Number(value)) },
         yAxisIndex: 1,
         smooth: true,
         showSymbol: false,
@@ -938,7 +941,11 @@ function breakdownPieOption(
   return {
     tooltip: {
       trigger: 'item',
-      formatter: `${name}<br/>{b}: {c} ({d}%)`,
+      formatter: (params) => {
+        const item = Array.isArray(params) ? params[0] : params
+        if (!item) return ''
+        return `${chartFormat.encodeHTML(name)}<br/>${chartFormat.encodeHTML(item.name)}: ${formatCompact(Number(item.value))} (${item.percent ?? 0}%)`
+      },
     },
     color: distributionChartColors(),
     legend: { show: false },
@@ -1048,8 +1055,8 @@ const hourActivityItems = computed<HourActivityItem[]>(() => {
       records: value.records,
       tokens: value.tokens,
       recordTitle: t(
-        `${hourLabel}:00 · ${formatInteger(value.records)} 次请求`,
-        `${hourLabel}:00 · ${formatInteger(value.records)} requests`,
+        `${hourLabel}:00 · ${formatCompact(value.records)} 次请求`,
+        `${hourLabel}:00 · ${formatCompact(value.records)} requests`,
       ),
       tokenTitle: `${hourLabel}:00 · ${formatCompact(value.tokens)} Token`,
       recordStyle: { '--heat-intensity': recordIntensity.toFixed(3) },
