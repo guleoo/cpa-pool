@@ -1,0 +1,37 @@
+{
+  "name": "cpa-helper-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5173",
+    "build": "vue-tsc -b && vite build",
+    "lint": "eslint . --max-warnings=0",
+    "test:i18n": "node scripts/i18n-smoke.mjs",
+    "test:session": "node scripts/session-smoke.mjs",
+    "test:credentials": "node src/features/credentials/model/detail.test.mjs && node src/features/credentials/model/forecast.test.mjs && node src/features/credentials/model/subscription.test.mjs && node src/features/credentials/model/models.test.mjs && node src/features/credentials/model/configuration.test.mjs",
+    "test:api-keys": "node src/features/api-keys/model/requestScope.test.mjs",
+    "test:clipboard": "node src/shared/utils/clipboard.test.mjs",
+    "test:usage": "node src/features/usage/model/tokenBreakdown.test.mjs"
+  },
+  "dependencies": {
+    "echarts": "^5.5.1",
+    "lucide-vue-next": "^0.468.0",
+    "naive-ui": "^2.40.1",
+    "vue": "^3.5.13",
+    "vue-router": "^4.4.5"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.13.0",
+    "@tsconfig/node20": "^20.1.4",
+    "@types/node": "^22.9.0",
+    "@vitejs/plugin-vue": "^5.1.4",
+    "@vue/tsconfig": "^0.5.1",
+    "eslint": "^9.13.0",
+    "eslint-plugin-vue": "^9.29.1",
+    "typescript": "^5.6.3",
+    "typescript-eslint": "^8.11.0",
+    "vite": "^5.4.10",
+    "vue-tsc": "^2.1.8"
+  }
+}

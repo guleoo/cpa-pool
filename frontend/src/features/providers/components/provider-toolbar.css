@@ -1,0 +1,477 @@
+.toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 8px 16px;
+  margin: 0 0 16px;
+  background: var(--cpa-surface);
+  border: 1px solid var(--cpa-border);
+  border-radius: 12px;
+}
+
+.kindTabs {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--cpa-border) 86%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--cpa-surface) 82%, var(--cpa-surface-muted));
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.kindTabs::-webkit-scrollbar {
+  display: none;
+}
+
+.kindTabButton {
+  border: none;
+  background: none;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  outline: none;
+}
+.kindTabButton:focus {
+  outline: none;
+}
+.kindTabButton:focus-visible {
+  background: var(--cpa-primary-weak, rgba(59, 130, 246, 0.06));
+  color: var(--cpa-primary, var(--cpa-primary, #3b82f6));
+  box-shadow: inset 0 0 0 1px var(--cpa-primary, rgba(59, 130, 246, 0.22));
+}
+.kindTabButton {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 0 16px;
+  border: 0;
+  border-left: 1px solid color-mix(in srgb, var(--cpa-border) 72%, transparent);
+  background: transparent;
+  color: color-mix(in srgb, var(--cpa-text-muted) 84%, var(--cpa-text));
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.kindTabButton:first-child {
+  border-left: 0;
+}
+.kindTabButton:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--cpa-primary) 5%, var(--cpa-surface));
+  color: var(--cpa-text);
+}
+.kindTabButton:focus-visible {
+  outline: 0;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cpa-primary) 26%, transparent);
+}
+.kindTabButton:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.kindTabButtonActive,
+.kindTabButtonActive:hover:not(:disabled) {
+  border-left-color: transparent;
+  background: color-mix(in srgb, var(--cpa-primary) 12%, var(--cpa-surface));
+  color: var(--cpa-primary-pressed);
+  font-weight: 800;
+}
+
+.kindTabButtonActive + .kindTabButton {
+  border-left-color: transparent;
+}
+
+.kindTabIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+}
+
+.kindTabLabel {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+}
+
+.kindTabBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--cpa-text-muted) 18%, var(--cpa-surface-muted));
+  color: var(--cpa-text);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.kindTabButtonActive .kindTabBadge {
+  background: color-mix(in srgb, var(--cpa-primary) 22%, var(--cpa-surface));
+  color: var(--cpa-primary-pressed);
+}
+
+.controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.searchBox {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 200px;
+  min-width: 160px;
+  max-width: 320px;
+  height: 36px;
+  border: 1px solid var(--cpa-border);
+  border-radius: 12px;
+  background: var(--cpa-surface-muted);
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+.searchBox:hover, .searchBox:focus-within {
+  border-color: var(--cpa-primary);
+  background: var(--cpa-bg-soft);
+}
+
+.searchIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 0 0 10px;
+  color: var(--cpa-text-muted);
+  flex-shrink: 0;
+}
+
+.searchInput {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--cpa-text);
+  font-size: 13px;
+  outline: none;
+}
+.searchInput::placeholder {
+  color: var(--cpa-text-muted);
+}
+.searchInput::-webkit-search-cancel-button {
+  display: none;
+}
+
+.searchClear {
+  border: none;
+  background: none;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  outline: none;
+}
+.searchClear:focus {
+  outline: none;
+}
+.searchClear:focus-visible {
+  background: var(--cpa-primary-weak, rgba(59, 130, 246, 0.06));
+  color: var(--cpa-primary, var(--cpa-primary, #3b82f6));
+  box-shadow: inset 0 0 0 1px var(--cpa-primary, rgba(59, 130, 246, 0.22));
+}
+.searchClear {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 100%;
+  color: var(--cpa-text-muted);
+  flex-shrink: 0;
+}
+.searchClear:hover {
+  color: var(--cpa-text);
+}
+
+.filterGroup {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 2px;
+}
+
+.modelMultiSelectWrapper {
+  position: relative;
+}
+
+.modelFilterControl {
+  display: flex;
+  align-items: center;
+  width: 96px;
+  height: 36px;
+  border: 1px solid var(--cpa-border);
+  border-radius: 11px;
+  background: var(--cpa-surface-muted);
+  overflow: hidden;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+.modelFilterControl:hover {
+  border-color: var(--cpa-primary);
+  background: var(--cpa-bg-soft);
+}
+
+.modelFilterControlActive {
+  border-color: color-mix(in srgb, var(--cpa-primary) 46%, var(--cpa-border));
+  background: color-mix(in srgb, var(--cpa-primary) 8%, var(--cpa-surface-muted));
+}
+
+.modelFilterTrigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0 8px 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--cpa-text);
+  cursor: pointer;
+  text-align: left;
+}
+.modelFilterTrigger:disabled {
+  cursor: not-allowed;
+}
+
+.modelFilterText {
+  font-size: 13px;
+  font-weight: 600;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modelFilterCount {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9999px;
+  background: var(--cpa-primary);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.modelFilterChevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--cpa-text-muted);
+  flex-shrink: 0;
+}
+
+.modelFilterInlineClear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid var(--cpa-border-strong);
+  background: transparent;
+  color: var(--cpa-text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.modelFilterInlineClear:hover {
+  background: var(--cpa-bg-soft);
+  color: var(--cpa-text);
+}
+.modelFilterInlineClear:disabled {
+  cursor: not-allowed;
+  color: var(--cpa-text-muted);
+}
+
+.modelDropdownHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 6px;
+  border-bottom: 1px solid var(--cpa-border);
+  background: var(--cpa-border);
+}
+
+.modelDropdownItems {
+  overflow-y: auto;
+  padding: 4px;
+  min-height: 0;
+}
+
+.modelDropdownItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 150ms ease;
+}
+.modelDropdownItem:hover {
+  background: var(--cpa-bg-soft);
+}
+
+.modelDropdownEmpty {
+  padding: 18px 12px;
+  text-align: center;
+  color: var(--cpa-text-muted);
+  font-size: 13px;
+}
+
+.sortControls {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 36px;
+  border: 1px solid var(--cpa-border);
+  border-radius: 11px;
+  background: var(--cpa-surface-muted);
+  overflow: visible;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+.sortControls:hover, .sortControls:focus-within {
+  border-color: var(--cpa-primary);
+  background: var(--cpa-bg-soft);
+}
+
+.sortTrigger {
+  border: none;
+  background: none;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  outline: none;
+}
+.sortTrigger:focus {
+  outline: none;
+}
+.sortTrigger:focus-visible {
+  background: var(--cpa-primary-weak, rgba(59, 130, 246, 0.06));
+  color: var(--cpa-primary, var(--cpa-primary, #3b82f6));
+  box-shadow: inset 0 0 0 1px var(--cpa-primary, rgba(59, 130, 246, 0.22));
+}
+.sortTrigger {
+  display: inline-flex;
+  align-items: center;
+  min-width: 86px;
+  height: 36px;
+  padding: 0 4px 0 12px;
+  background: transparent;
+  color: var(--cpa-text);
+  cursor: pointer;
+}
+.sortTrigger:focus-visible {
+  outline: 0;
+}
+.sortTrigger:disabled {
+  cursor: not-allowed;
+}
+
+.sortLabel {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sortDirectionButton {
+  border: none;
+  background: none;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  outline: none;
+}
+.sortDirectionButton:focus {
+  outline: none;
+}
+.sortDirectionButton:focus-visible {
+  background: var(--cpa-primary-weak, rgba(59, 130, 246, 0.06));
+  color: var(--cpa-primary, var(--cpa-primary, #3b82f6));
+  box-shadow: inset 0 0 0 1px var(--cpa-primary, rgba(59, 130, 246, 0.22));
+}
+.sortDirectionButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 0 10px 10px 0;
+  background: transparent;
+  color: var(--cpa-text-muted);
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.sortDirectionButton:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--cpa-primary) 8%, transparent);
+  color: var(--cpa-primary);
+}
+.sortDirectionButton:focus-visible {
+  outline: 0;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cpa-primary) 26%, transparent);
+}
+.sortDirectionButton:disabled {
+  cursor: not-allowed;
+}
+
+.sortControls:focus-within .sortTrigger,
+.sortControls:focus-within .sortDirectionButton {
+  background: transparent;
+}
+
+.sortDirectionIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}

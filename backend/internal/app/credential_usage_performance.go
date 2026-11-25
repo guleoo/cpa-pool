@@ -1,0 +1,212 @@
+package app
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// Keep the live scan bounded by credential identities rather than request count.
+// Rates are captured from the same priceMap used by the normal recordCost path;
+// archive totals are still read separately and retain their frozen prices.
+func credentialUsagePricesJSON(prices map[[2]string]ModelPrice) ([]byte, error) {
+	expanded := make(map[[2]string]ModelPrice, len(prices)*2)
+	for key, price := range prices {
+		expanded[key] = price
+	}
+	for key, price := range prices {
+		alias := ""
+		switch key[0] {
+		case "openai":
+			alias = "codex"
+		case "anthropic":
+			alias = "claude"
+		}
+		if alias != "" {
+			key[0] = alias
+			if _, exists := expanded[key]; !exists {
+				expanded[key] = price
+			}
+		}
+	}
+	keys := make([][2]string, 0, len(expanded))
+	for key := range expanded {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i][0] != keys[j][0] {
+			return keys[i][0] < keys[j][0]
+		}
+		return keys[i][1] < keys[j][1]
+	})
+	rows := make([][]any, 0, len(keys))
+	for _, key := range keys {
+		p := expanded[key]
+		rows = append(rows, []any{key[0], key[1], p.InputUSDPerMillion, p.OutputUSDPerMillion,
+			p.CacheReadUSDPerMillion, p.CacheCreationUSDPerMillion, p.LongContextThresholdTokens,
+			p.FastEnabled, p.LongContextInputUSDPerMillion, p.LongContextOutputUSDPerMillion,
+			p.LongContextCacheReadUSDPerMillion, p.LongContextCacheCreationUSDPerMillion,
+			p.FastInputUSDPerMillion, p.FastOutputUSDPerMillion, p.FastCacheReadUSDPerMillion,
+			p.FastCacheCreationUSDPerMillion})
+	}
+	return json.Marshal(rows)
+}
+
+// Match usageServiceTier's nonempty string fields, Codex request-side priority,
+// and all current camelCase aliases. Invalid JSON has no service tier.
+func credentialUsageTierSQL() string {
+	// strings.TrimSpace's Unicode whitespace set, shared by all tier/identity fields.
+	space := "char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)"
+	read := func(names ...string) string {
+		parts := make([]string, 0, len(names)+1)
+		for _, name := range names {
+			path := "'$." + name + "'"
+			parts = append(parts, "CASE WHEN json_type(raw_json,"+path+")='text' THEN nullif(trim(json_extract(raw_json,"+path+"),"+space+"),'') END")
+		}
+		return "coalesce(" + strings.Join(append(parts, "''"), ",") + ")"
+	}
+	request := read("request_service_tier", "requestServiceTier")
+	response := read("response_service_tier", "responseServiceTier")
+	service := read("service_tier", "serviceTier")
+	identity := "coalesce(u.provider,'')||' '||" + read("provider") + "||' '||" + read("executor_type", "executorType") + "||' '||" + read("auth_provider_snapshot", "authProviderSnapshot") + "||' '||" + read("auth_type", "authType")
+	first := func(values ...string) string {
+		for i := range values {
+			values[i] = "nullif(" + values[i] + ",'')"
+		}
+		return "coalesce(" + strings.Join(append(values, "''"), ",") + ")"
+	}
+	return "CASE WHEN json_valid(raw_json) THEN lower(CASE WHEN instr(lower(" + identity + "),'codex')>0 THEN " + first(request, service, response) + " ELSE " + first(response, service, request) + " END) ELSE '' END"
+}
+
+func credentialUsageAggregateSQL(where string) string {
+	names := []string{"provider", "model", "input_rate", "output_rate", "cache_rate", "creation_rate", "threshold", "fast_enabled", "long_input", "long_output", "long_cache", "long_creation", "fast_input", "fast_output", "fast_cache", "fast_creation"}
+	columns := make([]string, len(names))
+	for i, name := range names {
+		columns[i] = fmt.Sprintf("json_extract(value,'$[%d]') AS %s", i, name)
+	}
+	trim := func(value string) string {
+		return "trim(" + value + ",char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288))"
+	}
+	claude := "lower(" + trim("coalesce(u.provider,'')") + ") IN ('claude','anthropic')"
+	input := "max(u.input_tokens,0)"
+	read := "max(u.cache_read_tokens,0)"
+	creation := "max(u.cache_creation_tokens,0)"
+	aggregateInput := "CASE WHEN " + claude + " THEN " + input + "+" + read + "+" + creation + " ELSE " + input + " END"
+	long := "p.threshold IS NOT NULL AND (" + aggregateInput + ")>p.threshold"
+	// Only requests that could use a Fast rate need JSON parsing at all.
+	tier := "CASE WHEN p.fast_enabled=1 AND NOT (coalesce(" + long + ",0)) THEN " + credentialUsageTierSQL() + " ELSE '' END"
+	rates := make([]string, 0, 4)
+	for _, field := range []string{"input", "output", "cache", "creation"} {
+		rates = append(rates, "CASE WHEN is_long THEN coalesce(long_"+field+","+field+"_rate) WHEN fast_enabled=1 AND tier IN ('fast','priority') THEN coalesce(fast_"+field+","+field+"_rate) ELSE "+field+"_rate END AS effective_"+field)
+	}
+	return `WITH prices AS MATERIALIZED (SELECT ` + strings.Join(columns, ",") + ` FROM json_each(?)),
+ prepared AS MATERIALIZED (
+ SELECT coalesce(u.provider,'') AS provider,coalesce(u.auth_index,'') AS auth_index,
+ coalesce(u.source_account,'') AS source_account,coalesce(u.auth,'') AS auth,coalesce(u.source,'') AS source,
+ u.timestamp,u.failed,` + input + ` AS input_tokens,max(u.output_tokens,0) AS output_tokens,
+ max(u.cached_tokens,0) AS cached_tokens,` + read + ` AS cache_read_tokens,` + creation + ` AS cache_creation_tokens,
+ max(u.reasoning_tokens,0) AS reasoning_tokens,max(u.total_tokens,0) AS total_tokens,
+ ` + claude + ` AS is_claude,p.model IS NOT NULL AS priced,` + aggregateInput + ` AS aggregate_input,
+ ` + long + ` AS is_long,` + tier + ` AS tier,
+ p.input_rate,p.output_rate,p.cache_rate,p.creation_rate,p.fast_enabled,
+ p.long_input,p.long_output,p.long_cache,p.long_creation,p.fast_input,p.fast_output,p.fast_cache,p.fast_creation
+ FROM usage_records u LEFT JOIN prices p ON lower(` + trim("u.provider") + `)=p.provider AND lower(` + trim("u.model") + `)=p.model
+ WHERE ` + where + `),
+ rated AS (SELECT *,` + strings.Join(rates, ",") + ` FROM prepared),
+ measured AS (
+ SELECT *,CASE WHEN is_claude THEN aggregate_input+output_tokens+reasoning_tokens ELSE total_tokens END AS aggregate_total,
+ CASE WHEN NOT priced THEN 0 WHEN is_claude THEN
+ (input_tokens/1000000.0*effective_input + cache_read_tokens/1000000.0*effective_cache + cache_creation_tokens/1000000.0*effective_creation + output_tokens/1000000.0*effective_output)
+ ELSE ((input_tokens-min(cached_tokens,input_tokens))/1000000.0*effective_input + min(cached_tokens,input_tokens)/1000000.0*effective_cache + output_tokens/1000000.0*effective_output) END AS amount
+ FROM rated)
+ SELECT provider,auth_index,source_account,auth,source,count(*),sum(CASE WHEN failed THEN 1 ELSE 0 END),
+ sum(aggregate_input),sum(output_tokens),sum(cached_tokens),sum(aggregate_total),
+ total(CAST(amount*100000000.0+0.5 AS INTEGER))/100000000.0,
+ sum(CASE WHEN NOT priced AND aggregate_total>0 THEN 1 ELSE 0 END),min(timestamp),max(timestamp)
+ FROM measured GROUP BY provider,auth_index,source_account,auth,source`
+}
+
+func (a *App) accumulateCredentialDetails(ctx context.Context, items []credentialItem, matcher *credentialUsageMatcher, totals *credentialUsageAccumulator, coverage *credentialUsageCoverage, prices map[[2]string]ModelPrice) error {
+	where, args := matcher.detailCandidatesSQL()
+	if where == "" {
+		return nil
+	}
+	encoded, err := credentialUsagePricesJSON(prices)
+	if err != nil {
+		return err
+	}
+	detailCounts := make([]int, len(items))
+	arguments := append([]any{string(encoded)}, args...)
+	rows, err := a.db.QueryContext(ctx, credentialUsageAggregateSQL(where), arguments...)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var identity archivedCredentialIdentity
+		var requests, failed, input, output, cached, tokens, unpriced int
+		var cost float64
+		var firstText, lastText string
+		if err = rows.Scan(&identity.provider, &identity.index, &identity.account, &identity.auth, &identity.source, &requests, &failed, &input, &output, &cached, &tokens, &cost, &unpriced, &firstText, &lastText); err != nil {
+			rows.Close()
+			return err
+		}
+		i, uncertain := matcher.match(identity)
+		coverage.Incomplete = coverage.Incomplete || uncertain
+		if i < 0 {
+			continue
+		}
+		first, firstOK := parseDBTime(firstText)
+		last, lastOK := parseDBTime(lastText)
+		if !firstOK || !lastOK {
+			rows.Close()
+			return fmt.Errorf("credential detail timestamp is invalid")
+		}
+		detailCounts[i] += requests
+		totals.add(i, requests, failed, input, output, cached, tokens, cost, unpriced, first, last)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	return a.loadCredentialRecent(ctx, items, matcher, where, args, detailCounts)
+}
+
+func (a *App) loadCredentialRecent(ctx context.Context, items []credentialItem, matcher *credentialUsageMatcher, where string, args []any, detailCounts []int) error {
+	remaining := 0
+	for _, count := range detailCounts {
+		if count > 0 {
+			remaining++
+		}
+	}
+	if remaining == 0 {
+		return nil
+	}
+	rows, err := a.db.QueryContext(ctx, `SELECT provider,auth_index,source_account,auth,source,failed FROM usage_records WHERE `+where+` ORDER BY timestamp DESC,id DESC`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var provider, index, account, auth, source sql.NullString
+		var failed bool
+		if err := rows.Scan(&provider, &index, &account, &auth, &source, &failed); err != nil {
+			return err
+		}
+		i, _ := matcher.match(archivedCredentialIdentity{provider.String, index.String, account.String, auth.String, source.String})
+		if i < 0 || len(items[i].Stats.Recent) >= min(20, detailCounts[i]) {
+			continue
+		}
+		items[i].Stats.Recent = append(items[i].Stats.Recent, !failed)
+		if len(items[i].Stats.Recent) == min(20, detailCounts[i]) {
+			remaining--
+			if remaining == 0 {
+				break
+			}
+		}
+	}
+	return rows.Err()
+}

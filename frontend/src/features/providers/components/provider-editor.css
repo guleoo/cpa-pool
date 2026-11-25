@@ -1,0 +1,320 @@
+
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+  padding-bottom: calc(env(safe-area-inset-bottom) + 16px);
+}
+
+.modelDiscoveryList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 360px;
+  overflow-y: auto;
+  margin-top: 0;
+  padding-right: 4px;
+}
+
+.modelDiscoveryRow {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--cpa-border);
+  border-radius: 8px;
+  background: var(--cpa-surface);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.modelDiscoveryRow input[type=checkbox] {
+  margin-top: 2px;
+  cursor: pointer;
+}
+.modelDiscoveryRow:hover {
+  border-color: var(--cpa-primary);
+  background: var(--cpa-bg-soft);
+}
+
+.modelDiscoveryRowSelected {
+  border-color: var(--cpa-primary);
+  background: var(--cpa-border);
+}
+
+.modelDiscoveryNameText {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.modelDiscoveryAddedBadge {
+  flex-shrink: 0;
+  font-size: 10px;
+  line-height: 1.2;
+  color: var(--cpa-primary);
+  background: var(--cpa-primary-weak);
+  border: 1px solid var(--cpa-border);
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+.modelDiscoveryToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.modelDiscoveryToolbarActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.modelDiscoverySelectionSummary {
+  font-size: 12px;
+  color: var(--cpa-text-muted);
+  line-height: 1.4;
+}
+.openaiEditForm {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.openaiEditForm .modelConfigSection {
+  margin-bottom: 0;
+}
+
+.openaiModelsContent {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.modelConfigSection {
+  margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.modelConfigHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+@media (max-width: 768px) {
+  .modelConfigHeader {
+    align-items: flex-start;
+  }
+}
+
+.modelConfigTitle {
+  margin: 0;
+  font-weight: 600;
+  color: var(--cpa-text);
+  line-height: 1.5;
+}
+
+.modelInputRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+@media (max-width: 768px) {
+  .modelInputRow {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 4px;
+  }
+  .modelInputRow > :nth-child(2) {
+    display: none;
+  }
+  .modelInputRow > :nth-child(3) {
+    grid-column: 1/3;
+  }
+  .modelInputRow > :nth-child(4) {
+    grid-column: 2/3;
+    grid-row: 1/2;
+  }
+}
+
+.modelTestPanel {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 0;
+  padding: 8px 16px;
+  border: 1px solid var(--cpa-border);
+  border-radius: 8px;
+  background: var(--cpa-surface-muted);
+}
+@media (max-width: 768px) {
+  .modelTestPanel {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+.modelTestLabel {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--cpa-text-muted);
+  line-height: 1.5;
+}
+
+.modelTestControls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+@media (max-width: 768px) {
+  .modelTestControls {
+    justify-content: flex-start;
+  }
+}
+
+.keyEntriesSection {
+  margin-bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.keyEntriesHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 0;
+}
+
+.keyEntriesTitle {
+  display: block;
+  margin: 0;
+  font-weight: 600;
+  color: var(--cpa-text);
+  line-height: 1.5;
+}
+
+.keyEntriesHint {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--cpa-text-muted);
+}
+
+.keyEntriesToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.keyEntriesCount {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--cpa-text-muted);
+}
+
+.keyTableShell {
+  overflow-x: auto;
+  border-radius: 8px;
+}
+
+.keyTableHeader {
+  display: grid;
+  grid-template-columns: 46px 56px minmax(200px, 1.4fr) 110px minmax(180px, 1.1fr) 180px;
+  gap: 8px;
+  min-width: 900px;
+  padding: 10px 16px;
+  background: var(--cpa-border);
+  border: 1px solid var(--cpa-border);
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--cpa-text-muted);
+  text-transform: none;
+  align-items: center;
+  text-align: center;
+}
+
+.keyTableRow {
+  display: grid;
+  grid-template-columns: 46px 56px minmax(200px, 1.4fr) 110px minmax(180px, 1.1fr) 180px;
+  gap: 8px;
+  min-width: 900px;
+  padding: 10px 16px;
+  background: var(--cpa-surface-muted);
+  border: 1px solid var(--cpa-border);
+  border-top: none;
+  align-items: center;
+}
+.keyTableRow:last-child {
+  border-radius: 0 0 8px 8px;
+}
+.keyTableRow:hover {
+  background: var(--cpa-bg-soft);
+}
+
+.keyTableColIndex {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  color: var(--cpa-text-muted);
+}
+
+.keyTableColStatus {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+.keyTableColStatus svg {
+  display: block;
+}
+
+.keyTableColKey,
+.keyTableColWeight,
+.keyTableColProxy {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.keyTableColAction {
+  position: sticky;
+  right: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  align-self: stretch;
+  gap: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  background-color: var(--cpa-surface, #fff);
+  background-image: linear-gradient(var(--cpa-surface-muted), var(--cpa-surface-muted));
+  box-shadow: -1px 0 0 var(--cpa-border);
+}
+
+.keyTableHeader .keyTableColAction {
+  z-index: 3;
+  background-image: linear-gradient(var(--cpa-border), var(--cpa-border));
+}
+
+.keyTableRow:hover .keyTableColAction {
+  background-image: linear-gradient(var(--cpa-bg-soft), var(--cpa-bg-soft));
+}
