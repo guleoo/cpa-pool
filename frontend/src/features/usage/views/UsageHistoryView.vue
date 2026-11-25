@@ -1759,8 +1759,12 @@ onBeforeUnmount(() => {
 }
 
 .dashboard-top-grid {
-  grid-template-columns: minmax(0, 7fr) minmax(360px, 5fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   align-items: stretch;
+}
+
+.area-trend {
+  grid-column: span 2;
 }
 
 .dashboard-columns {
@@ -2438,7 +2442,11 @@ onBeforeUnmount(() => {
 
 @media (max-width: 1320px) {
   .dashboard-top-grid {
-    grid-template-columns: minmax(0, 1.45fr) minmax(320px, 0.75fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .area-trend {
+    grid-column: auto;
   }
 
   .dashboard-columns {
