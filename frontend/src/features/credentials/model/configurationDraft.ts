@@ -7,7 +7,7 @@ export const configurationFieldAliases: Record<string, string[]> = {
   using_api: ['usingApi', 'using-api'],
   disable_cooling: ['disableCooling', 'disable-cooling'],
   request_retry: ['requestRetry', 'request-retry'],
-  'excluded-models': ['excluded_models', 'excludedModels'],
+  excluded_models: ['excluded-models', 'excludedModels'],
 }
 export function selectConfigurationRecord(
   raw: unknown,
@@ -32,18 +32,21 @@ export function selectConfigurationRecord(
     sharedReadOnly: credential.file_count > 1,
   }
 }
+// CPA merges headers; an omitted key does not remove an existing header.
 export function configurationChanges(
   current: Record<string, unknown>,
   baseline: Record<string, unknown>,
-  sourceAliases: string[],
 ) {
   const changed = Object.fromEntries(
     Object.entries(current).filter(
       ([key, value]) => JSON.stringify(value) !== JSON.stringify(baseline[key]),
     ),
   )
-  for (const key of Object.keys(changed))
-    for (const alias of configurationFieldAliases[key] ?? [])
-      if (sourceAliases.includes(alias)) changed[alias] = null
+  if ('headers' in changed) {
+    const headers = { ...(current.headers as Record<string, string>) }
+    for (const key of Object.keys((baseline.headers ?? {}) as object))
+      if (!(key in headers)) headers[key] = ''
+    changed.headers = headers
+  }
   return changed
 }

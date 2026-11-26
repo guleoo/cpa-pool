@@ -287,15 +287,10 @@ func (a *App) credentialAction(ctx context.Context, item credentialItem, action 
 			body["disabled"] = disabled
 			path = "/v0/management/auth-files/status"
 		} else {
-			allowed := map[string]bool{"priority": true, "note": true, "prefix": true, "proxy_url": true, "base_url": true, "websockets": true, "using_api": true, "headers": true, "weight": true, "excluded-models": true, "disable_cooling": true, "request_retry": true, "baseUrl": true, "base-url": true, "proxyUrl": true, "proxy-url": true, "usingApi": true, "using-api": true, "disableCooling": true, "disable-cooling": true, "requestRetry": true, "request-retry": true, "excluded_models": true, "excludedModels": true}
+			allowed := map[string]bool{"priority": true, "note": true, "prefix": true, "proxy_url": true, "base_url": true, "websockets": true, "using_api": true, "headers": true, "weight": true, "excluded_models": true, "disable_cooling": true, "request_retry": true}
 			for k, v := range fields {
 				if !allowed[k] {
 					return nil, validationError("不支持的凭证字段：" + k)
-				}
-				if strings.Contains(k, "-") && k != "excluded-models" || k == "baseUrl" || k == "proxyUrl" || k == "usingApi" || k == "disableCooling" || k == "requestRetry" || k == "excludedModels" || k == "excluded_models" {
-					if v != nil {
-						return nil, validationError("别名字段仅用于清除旧值")
-					}
 				}
 				body[k] = v
 			}
@@ -308,6 +303,9 @@ func (a *App) credentialAction(ctx context.Context, item credentialItem, action 
 					return nil, validationError("优先级必须为整数")
 				}
 			}
+		}
+		if action != "status" {
+			delete(body, "auth_index") // Fields treats every key except name as metadata.
 		}
 		_, response, err = a.cpaManagementRequest(ctx, http.MethodPatch, path, nil, body)
 	}

@@ -34,25 +34,49 @@ export function useCredentialConfiguration(
   })
   const headers = ref<{ key: string; value: string }[]>([]),
     excluded = ref('')
-  const baseline = ref<Record<string, unknown>>({}),
-    sourceAliases = ref<string[]>([])
+  const baseline = ref<Record<string, unknown>>({})
   let generation = 0,
     disposed = false
-  function editableFields(): Record<string, unknown> {
+  function normalizedFields(data: Record<string, unknown>) {
     return {
+      priority: Number(data.priority ?? 0),
+      note: String(data.note ?? '').trim(),
+      prefix: String(data.prefix ?? '').trim(),
+      base_url: String(data.base_url ?? '').trim(),
+      proxy_url: String(data.proxy_url ?? '').trim(),
+      websockets: data.websockets === true,
+      using_api: data.using_api === true,
+      weight: typeof data.weight === 'number' ? data.weight : null,
+      disable_cooling: data.disable_cooling === true,
+      request_retry:
+        typeof data.request_retry === 'number' ? data.request_retry : null,
+      headers: Object.fromEntries(
+        Object.entries((data.headers ?? {}) as Record<string, string>)
+          .map(([key, value]): [string, string] => [
+            key.trim(),
+            String(value).trim(),
+          ])
+          .filter(([key, value]) => key && value)
+          .sort(([a], [b]) => a.localeCompare(b)),
+      ),
+      excluded_models: Array.isArray(data.excluded_models)
+        ? parseExcludedModelsText(data.excluded_models.join('\n'))
+        : [],
+    }
+  }
+  function editableFields(): Record<string, unknown> {
+    return normalizedFields({
       ...form.value,
       headers: Object.fromEntries(
-        headers.value
-          .filter((header) => header.key.trim())
-          .map((header) => [header.key.trim(), header.value]),
+        headers.value.map(({ key, value }) => [key, value]),
       ),
-      'excluded-models': parseExcludedModelsText(excluded.value),
-    }
+      excluded_models: parseExcludedModelsText(excluded.value),
+    })
   }
   const dirty = computed(
     () =>
       loaded.value &&
-      Object.keys(configurationChanges(editableFields(), baseline.value, []))
+      Object.keys(configurationChanges(editableFields(), baseline.value))
         .length > 0,
   )
   const readOnly = computed(
@@ -71,31 +95,48 @@ export function useCredentialConfiguration(
       !readOnly.value,
   )
   const originalExcluded = computed(() =>
-    Array.isArray(baseline.value['excluded-models'])
-      ? (baseline.value['excluded-models'] as string[]).join('\n')
+    Array.isArray(baseline.value['excluded_models'])
+      ? (baseline.value['excluded_models'] as string[]).join('\n')
       : '',
   )
   const originalPrefix = computed(() => String(baseline.value.prefix ?? ''))
   function hydrate(data: Record<string, unknown>) {
-    for (const key of ['note', 'prefix', 'base_url', 'proxy_url'] as const)
-      form.value[key] = String(data[key] ?? '')
-    form.value.priority = Number(
-      data.priority ?? credential.value?.priority ?? 0,
-    )
-    form.value.weight = typeof data.weight === 'number' ? data.weight : null
-    form.value.request_retry =
-      typeof data.request_retry === 'number' ? data.request_retry : null
-    for (const key of ['websockets', 'using_api', 'disable_cooling'] as const)
-      form.value[key] = data[key] === true
-    headers.value =
-      data.headers && typeof data.headers === 'object'
-        ? Object.entries(data.headers).map(([key, value]) => ({
-            key,
-            value: String(value),
-          }))
-        : []
-    const rules = data['excluded-models']
-    excluded.value = Array.isArray(rules) ? rules.join('\n') : ''
+    const {
+      headers: savedHeaders,
+      excluded_models: rules,
+      ...savedForm
+    } = normalizedFields(data)
+    form.value = savedForm
+    headers.value = Object.entries(savedHeaders).map(([key, value]) => ({
+      key,
+      value,
+    }))
+    excluded.value = rules.join('\n')
+  }
+  function configurationData(
+    response: Awaited<ReturnType<typeof actOnCredentials>>,
+    target: Credential,
+  ) {
+    const item = response.items[0]
+    if (item?.error) throw Error(item.error)
+    const selection = selectConfigurationRecord(item?.value, target)
+    if (!selection)
+      throw Error(
+        t(
+          '无法唯一匹配凭证配置',
+          'Cannot uniquely match credential configuration',
+        ),
+      )
+    const source = selection.record,
+      data = { ...source }
+    for (const [key, aliases] of Object.entries(configurationFieldAliases))
+      for (const alias of aliases)
+        if (
+          data[key] === undefined &&
+          Object.prototype.hasOwnProperty.call(source, alias)
+        )
+          data[key] = source[alias]
+    return { data, sharedReadOnly: selection.sharedReadOnly }
   }
   async function load() {
     const target = credential.value
@@ -108,26 +149,8 @@ export function useCredentialConfiguration(
     try {
       const response = await actOnCredentials([target], 'detail')
       if (disposed || token !== generation) return
-      const item = response.items[0]
-      if (item?.error) throw Error(item.error)
-      const selection = selectConfigurationRecord(item?.value, target)
-      if (!selection)
-        throw Error(
-          t(
-            '无法唯一匹配凭证配置',
-            'Cannot uniquely match credential configuration',
-          ),
-        )
-      const source = selection.record,
-        data = { ...source }
-      sharedSourceReadOnly.value = selection.sharedReadOnly
-      sourceAliases.value = []
-      for (const [key, aliases] of Object.entries(configurationFieldAliases))
-        for (const alias of aliases)
-          if (Object.prototype.hasOwnProperty.call(source, alias)) {
-            sourceAliases.value.push(alias)
-            if (data[key] === undefined) data[key] = source[alias]
-          }
+      const { data, sharedReadOnly } = configurationData(response, target)
+      sharedSourceReadOnly.value = sharedReadOnly
       hydrate(data)
       baseline.value = JSON.parse(JSON.stringify(editableFields())) as Record<
         string,
@@ -158,22 +181,33 @@ export function useCredentialConfiguration(
     saving.value = true
     error.value = ''
     try {
-      const changed = configurationChanges(
-        editableFields(),
-        baseline.value,
-        sourceAliases.value,
-      )
+      const desired = editableFields()
+      const changed = configurationChanges(desired, baseline.value)
       const response = await actOnCredentials([target], 'fields', changed)
       if (disposed || token !== generation) return
+      if (response.items.length !== 1)
+        throw Error(t('保存结果缺失', 'Missing save result'))
       const failed = response.items.find((item) => item.error)
       if (failed) throw Error(failed.error)
-      loaded.value = false
+      const readback = await actOnCredentials([target], 'detail')
+      if (disposed || token !== generation) return
+      const { data, sharedReadOnly } = configurationData(readback, target)
+      const actual = normalizedFields(data) as Record<string, unknown>
+      const mismatches = Object.keys(changed).filter(
+        (key) => JSON.stringify(actual[key]) !== JSON.stringify(desired[key]),
+      )
+      if (mismatches.length)
+        throw Error(
+          t('以下配置未保存：', 'Configuration not saved: ') +
+            mismatches.join(', '),
+        )
+      hydrate(actual)
+      baseline.value = actual
+      sharedSourceReadOnly.value = sharedReadOnly
       message.success(t('配置已保存', 'Configuration saved'))
       onSaved()
-      await load()
     } catch (cause) {
       if (!disposed && token === generation) {
-        loaded.value = false
         error.value = errorText(cause)
       }
     } finally {

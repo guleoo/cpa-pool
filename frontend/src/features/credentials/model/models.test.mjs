@@ -164,25 +164,22 @@ assert.deepEqual(
   { added: ['gpt-third'], removed: ['gpt-main'], unchanged: ['gpt-second'] },
 )
 const current = {
-  'excluded-models': ['gpt-main'],
+  excluded_models: ['gpt-main'],
   headers: { Authorization: 'existing' },
   websockets: false,
   proxy_url: 'existing',
 }
 assert.deepEqual(
   configurationChanges(
-    { ...current, 'excluded-models': ['gpt-second'] },
+    { ...current, excluded_models: ['gpt-second'] },
     current,
-    ['proxy-url'],
   ),
-  { 'excluded-models': ['gpt-second'] },
+  { excluded_models: ['gpt-second'] },
   'model save changes no unrelated optional values or proxy aliases',
 )
 assert.deepEqual(
-  configurationChanges({ ...current, proxy_url: 'new' }, current, [
-    'proxy-url',
-  ]),
-  { proxy_url: 'new', 'proxy-url': null },
+  configurationChanges({ ...current, proxy_url: 'new' }, current),
+  { proxy_url: 'new' },
 )
 assert.equal(
   selectConfigurationRecord([{ auth_index: 'a' }, { auth_index: 'a' }], {

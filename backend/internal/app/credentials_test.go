@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -233,7 +234,7 @@ func TestCredentialsMemberCannotReadOrMutateAndFieldsUseRuntimeSelector(t *testi
 		writes++
 		var fields map[string]any
 		json.NewDecoder(r.Body).Decode(&fields)
-		if fields["name"] != "virtual-member-2" || fields["note"] != "changed" || len(fields) != 3 {
+		if fields["name"] != "virtual-member-2" || fields["note"] != "changed" || len(fields) != 2 {
 			t.Errorf("wrong fields mutation %+v", fields)
 		}
 		json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
@@ -256,5 +257,36 @@ func TestCredentialsMemberCannotReadOrMutateAndFieldsUseRuntimeSelector(t *testi
 	requestJSONForPricingTest(t, handler, http.MethodPost, "/api/credentials/action", map[string]any{"targets": []CredentialTarget{credentialIdentity(item)}, "action": "fields", "fields": map[string]any{"note": "changed"}}, cookies, nil)
 	if writes != 1 {
 		t.Fatalf("writes=%d", writes)
+	}
+}
+
+// The native fields endpoint treats every key except name as metadata.
+func TestCredentialConfigurationUsesCanonicalFieldsOnly(t *testing.T) {
+	item := map[string]any{"name": "account.json", "id": "runtime-account", "auth_index": "account-index", "provider": "codex"}
+	var received map[string]any
+	_, handler, cookies := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			json.NewEncoder(w).Encode(map[string]any{"files": []any{item}})
+			return
+		}
+		if r.Method != http.MethodPatch || r.URL.Path != "/v0/management/auth-files/fields" {
+			t.Errorf("unexpected mutation %s %s", r.Method, r.URL.Path)
+		}
+		json.NewDecoder(r.Body).Decode(&received)
+		json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	})
+	fields := map[string]any{
+		"excluded_models": []any{"gpt-example"}, "priority": float64(0), "note": "Alias", "prefix": "account",
+		"base_url": "https://api.example.com", "proxy_url": "", "websockets": false, "using_api": false,
+		"weight": nil, "disable_cooling": false, "request_retry": nil,
+		"headers": map[string]any{"Old": "", "New": "value"},
+	}
+	requestJSONForPricingTest(t, handler, http.MethodPost, "/api/credentials/action", map[string]any{"targets": []CredentialTarget{credentialIdentity(item)}, "action": "fields", "fields": fields}, cookies, nil)
+	want := map[string]any{"name": "runtime-account"}
+	for key, value := range fields {
+		want[key] = value
+	}
+	if !reflect.DeepEqual(received, want) {
+		t.Fatalf("fields mismatch got=%+v want=%+v", received, want)
 	}
 }
