@@ -100,6 +100,8 @@ func ResolveRuntimePaths() (RuntimePaths, error) {
 	dataDir := EnvWithFallbacks("CPA_POOL_DATA_DIR", "CPA_HELPER_NEXT_DATA_DIR", "CPA_HELPER_DATA_DIR")
 	if dataDir == "" {
 		dataDir = filepath.Join(repoRoot, "data")
+	} else if absDataDir, err := filepath.Abs(dataDir); err == nil {
+		dataDir = absDataDir
 	}
 	dbDir := filepath.Join(dataDir, "db")
 	dbPath := filepath.Join(dbDir, DefaultDBFileName)
@@ -211,6 +213,9 @@ func OpenRuntimeDB(paths RuntimePaths, readOnly bool) (*sql.DB, error) {
 }
 
 func SQLiteDSN(dbPath string, readOnly bool) string {
+	if absPath, err := filepath.Abs(dbPath); err == nil {
+		dbPath = absPath
+	}
 	// Keep page cache modest (~4MB per connection) and disable mmap to stay well under 100MB RSS on low-spec hosts.
 	const commonPragmas = "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-4000)&_pragma=mmap_size(0)"
 	if readOnly {

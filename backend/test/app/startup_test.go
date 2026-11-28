@@ -128,3 +128,26 @@ func TestLegacyEnvFallbackResolvesCleanPoolDB(t *testing.T) {
 		t.Fatalf("Readiness with legacy env fallback failed: %v", err)
 	}
 }
+
+func TestStartupSupportsRelativeDataDir(t *testing.T) {
+	workDir := t.TempDir()
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(workDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	t.Setenv("CPA_POOL_DATA_DIR", "./data")
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", "")
+	t.Setenv("CPA_HELPER_DATA_DIR", "")
+
+	if _, err := Migrate(context.Background()); err != nil {
+		t.Fatalf("Migrate with relative CPA_POOL_DATA_DIR failed: %v", err)
+	}
+	if _, err := CheckStartup(context.Background()); err != nil {
+		t.Fatalf("CheckStartup with relative CPA_POOL_DATA_DIR failed: %v", err)
+	}
+}
