@@ -15,6 +15,7 @@ import (
 	"cpa-pool/backend/internal/app/auth"
 	"cpa-pool/backend/internal/app/core"
 	"cpa-pool/backend/internal/app/credentials"
+	"cpa-pool/backend/internal/app/inspection"
 	"cpa-pool/backend/internal/app/plans"
 	"cpa-pool/backend/internal/app/pricing"
 	"cpa-pool/backend/internal/app/providers"
@@ -91,6 +92,14 @@ type (
 	planMemberInput           = plans.PlanMemberInput
 	planSavePayload           = plans.PlanSavePayload
 	routerSyncUpdatePayload   = plans.RouterSyncUpdatePayload
+	InspectionIdentity        = inspection.InspectionIdentity
+	InspectionOverride        = inspection.InspectionOverride
+	InspectionConfig          = inspection.InspectionConfig
+	InspectionOwner           = inspection.InspectionOwner
+	InspectionEvent           = inspection.InspectionEvent
+	InspectionRow             = inspection.InspectionRow
+	InspectionStateResponse   = inspection.InspectionStateResponse
+	AccountInspectionRunner   = inspection.AccountInspectionRunner
 )
 
 const (
@@ -120,6 +129,7 @@ type App struct {
 	usageSvc       *usage.Service
 	usersSvc       *users.Service
 	plansSvc       *plans.Service
+	inspectionSvc  *inspection.Service
 
 	db       *sql.DB
 	dbPath   string
@@ -290,10 +300,14 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 		Usage:       app.usageSvc,
 		Users:       app.usersSvc,
 		RecordInspectionActivity: func(authIndex, requestID string) {
-			if app.inspection != nil {
-				app.inspection.RecordActivity(authIndex, requestID)
+			if app.inspectionSvc != nil {
+				app.inspectionSvc.RecordActivity(authIndex, requestID)
 			}
 		},
+	})
+	app.inspectionSvc = inspection.NewService(rt, inspection.Deps{
+		Credentials: app.credentialsSvc,
+		Plans:       app.plansSvc,
 	})
 
 	if options.Migrate {
@@ -328,8 +342,7 @@ func (a *App) startBackground(ctx context.Context) {
 	a.snapshots.Start(ctx)
 	a.collector = usage.NewCollectorRunner(a.usageSvc)
 	a.collector.Start()
-	a.inspection = NewAccountInspectionRunner(a)
-	a.inspection.Start(ctx)
+	a.inspection = a.inspectionSvc.Start(ctx)
 	a.plans = plans.NewPlanRunner(a.plansSvc)
 	a.plans.Start(ctx)
 }
@@ -341,8 +354,8 @@ func (a *App) Close() {
 	if a.plansSvc != nil {
 		a.plansSvc.StopRouterPushWorker()
 	}
-	if a.inspection != nil {
-		a.inspection.Stop()
+	if a.inspectionSvc != nil {
+		a.inspectionSvc.Stop()
 	}
 	if a.keyQuotas != nil {
 		a.keyQuotas.Stop()
@@ -408,7 +421,7 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("/api/account/models", a.wrap(a.usersSvc.HandleAvailableModels))
 	mux.HandleFunc("/api/account/model-request/test", a.wrap(a.authSvc.HandleCurrentModelRequestTest))
 	mux.HandleFunc("/api/account/model-request", a.wrap(a.authSvc.HandleCurrentModelRequestGuide))
-	mux.HandleFunc("/api/account-inspection/", a.wrap(a.handleAccountInspection))
+	mux.HandleFunc("/api/account-inspection/", a.wrap(a.inspectionSvc.HandleAccountInspection))
 	mux.HandleFunc("/api/pool/", a.wrap(a.plansSvc.HandlePool))
 	mux.HandleFunc("/api/plans", a.wrap(a.plansSvc.HandlePlans))
 	mux.HandleFunc("/api/plans/", a.wrap(a.plansSvc.HandlePlans))
@@ -982,3 +995,7 @@ func (a *App) insertPlanLogTx(
 	a.plansSvc.InsertPlanLogTx(ctx, tx, planID, planName, userID, username, action, prevBal, targetBal, newBal, delta, sharePercent, consumedUSD, planPoolUSD, cycleKey, reason, nowStr)
 }
 func cpaCallerScope(apiKey string) string { return plans.CPACallerScope(apiKey) }
+
+func (a *App) ensureInspectionRunner(ctx context.Context) *AccountInspectionRunner {
+	return a.inspectionSvc.EnsureRunner(ctx)
+}

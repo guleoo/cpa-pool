@@ -1,4 +1,4 @@
-package app
+package inspection
 
 import (
 	"context"
@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"cpa-pool/backend/internal/app/core"
+	"cpa-pool/backend/internal/app/credentials"
 	"cpa-pool/backend/internal/pool"
 )
 
@@ -125,17 +127,17 @@ func defaultInspectionConfig() InspectionConfig {
 
 func validateInspectionThreshold(v float64) error {
 	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 100 {
-		return validationError("阈值必须在 0 到 100 之间")
+		return core.ValidationError("阈值必须在 0 到 100 之间")
 	}
 	return nil
 }
 
 func validateInspectionConfig(c *InspectionConfig) error {
 	if c.IntervalMinutes < 1 || c.IntervalMinutes > 1440 {
-		return validationError("最大检测间隔须为 1–1440 分钟的整数")
+		return core.ValidationError("最大检测间隔须为 1–1440 分钟的整数")
 	}
 	if c.MinIntervalSeconds < 1 || c.MinIntervalSeconds > c.IntervalMinutes*60 {
-		return validationError("最小检测间隔须为正整数秒且不超过最大间隔")
+		return core.ValidationError("最小检测间隔须为正整数秒且不超过最大间隔")
 	}
 	if err := validateInspectionThreshold(c.FiveHour); err != nil {
 		return err
@@ -147,11 +149,11 @@ func validateInspectionConfig(c *InspectionConfig) error {
 		c.Overrides = map[string]InspectionOverride{}
 	}
 	if len(c.Overrides) > 10000 {
-		return validationError("单凭证配置过多")
+		return core.ValidationError("单凭证配置过多")
 	}
 	for key, ov := range c.Overrides {
 		if strings.TrimSpace(ov.Identity.AuthIndex) != key || key == "" {
-			return validationError("单凭证配置身份无效")
+			return core.ValidationError("单凭证配置身份无效")
 		}
 		if ov.FiveHour != nil {
 			if err := validateInspectionThreshold(*ov.FiveHour); err != nil {
@@ -191,19 +193,19 @@ func cloneInspectionConfig(c InspectionConfig) InspectionConfig {
 
 func inspectionIdentityFromMap(m map[string]any) InspectionIdentity {
 	return InspectionIdentity{
-		ID:        credentialFirst(m, "id", "runtime_id"),
-		AuthIndex: credentialFirst(m, "auth_index", "authIndex"),
-		Name:      credentialFirst(m, "name", "file_name"),
-		Email:     credentialFirst(m, "email"),
+		ID:        credentials.First(m, "id", "runtime_id"),
+		AuthIndex: credentials.First(m, "auth_index", "authIndex"),
+		Name:      credentials.First(m, "name", "file_name"),
+		Email:     credentials.First(m, "email"),
 	}
 }
 
 func inspectionSameFile(a, b map[string]any) bool {
-	na, nb := credentialFirst(a, "name", "file_name"), credentialFirst(b, "name", "file_name")
+	na, nb := credentials.First(a, "name", "file_name"), credentials.First(b, "name", "file_name")
 	if na != "" && na == nb {
 		return true
 	}
-	pa, pb := credentialFirst(a, "path"), credentialFirst(b, "path")
+	pa, pb := credentials.First(a, "path"), credentials.First(b, "path")
 	if pa == "" || pb == "" {
 		return false
 	}
@@ -214,7 +216,7 @@ func inspectionAccountID(m map[string]any) (string, error) {
 	values := map[string]struct{}{}
 	collect := func(obj map[string]any) {
 		for _, k := range []string{"chatgpt_account_id", "account_id"} {
-			if s := strings.TrimSpace(credentialText(obj[k])); s != "" {
+			if s := strings.TrimSpace(credentials.Text(obj[k])); s != "" {
 				values[s] = struct{}{}
 			}
 		}
@@ -310,7 +312,7 @@ func parseCodexOfficialWindows(raw []byte) (codexOfficialWindows, error) {
 // AccountInspectionRunner implements the background Codex quota guard ported
 // from cpa-plugin (scheduler.hpp + plugin.cpp).
 type AccountInspectionRunner struct {
-	app *App
+	svc *Service
 
 	mu         sync.Mutex
 	runMu      sync.Mutex
@@ -344,9 +346,9 @@ type AccountInspectionRunner struct {
 	hasPersistHash             bool
 }
 
-func NewAccountInspectionRunner(app *App) *AccountInspectionRunner {
+func NewAccountInspectionRunner(svc *Service) *AccountInspectionRunner {
 	return &AccountInspectionRunner{
-		app:            app,
+		svc:            svc,
 		startTime:      time.Now(),
 		wakeCh:         make(chan struct{}, 1),
 		config:         defaultInspectionConfig(),
@@ -398,7 +400,7 @@ func (r *AccountInspectionRunner) signalWake() {
 
 func (r *AccountInspectionRunner) loadPersisted(ctx context.Context) {
 	var cfgRaw, ownersRaw, rowsRaw, eventsRaw, historyRaw string
-	err := r.app.readConn().QueryRowContext(ctx, `
+	err := r.svc.rt.ReadConn().QueryRowContext(ctx, `
 		SELECT config_json, owners_json, rows_json, events_json, history_json
 		FROM account_inspection_state WHERE id = 1
 	`).Scan(&cfgRaw, &ownersRaw, &rowsRaw, &eventsRaw, &historyRaw)
@@ -490,8 +492,8 @@ func (r *AccountInspectionRunner) persistLocked(ctx context.Context) error {
 	if r.hasPersistHash && sum == r.lastPersistHash {
 		return nil
 	}
-	nowStr := dbTime(time.Now())
-	_, err = r.app.db.ExecContext(ctx, `
+	nowStr := core.DBTime(time.Now())
+	_, err = r.svc.rt.DB.ExecContext(ctx, `
 		INSERT INTO account_inspection_state (id, config_json, owners_json, rows_json, events_json, history_json, updated_at)
 		VALUES (1, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
@@ -575,7 +577,7 @@ func (r *AccountInspectionRunner) loop(ctx context.Context) {
 		r.forceWake = false
 		r.mu.Unlock()
 
-		cfg, err := r.app.loadConfig(ctx)
+		cfg, err := r.svc.rt.LoadConfig(ctx)
 		if err != nil || strings.TrimSpace(cfg.Collector.CLIProxyURL) == "" || strings.TrimSpace(cfg.Collector.ManagementKey) == "" {
 			r.mu.Lock()
 			r.inventoryDue = r.tickSec() + r.limitsLocked().Maximum
@@ -624,7 +626,7 @@ func (r *AccountInspectionRunner) TriggerCheck() {
 }
 
 func (r *AccountInspectionRunner) listAuthFiles(ctx context.Context) ([]map[string]any, error) {
-	files, err := r.app.gateway().ListAuthFiles(ctx)
+	files, err := r.svc.rt.Gateway().ListAuthFiles(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -648,9 +650,9 @@ func (r *AccountInspectionRunner) fetchCodexQuota(ctx context.Context, raw map[s
 		return codexOfficialWindows{}, err
 	}
 	if account == "" {
-		name := credentialFirst(raw, "name", "file_name")
+		name := credentials.First(raw, "name", "file_name")
 		if name != "" {
-			if fileBody, dlErr := r.app.gateway().DownloadAuthFile(ctx, name); dlErr == nil {
+			if fileBody, dlErr := r.svc.rt.Gateway().DownloadAuthFile(ctx, name); dlErr == nil {
 				var detail map[string]any
 				if json.Unmarshal(fileBody, &detail) == nil && detail != nil {
 					if a2, aErr := inspectionAccountID(detail); aErr == nil && a2 != "" {
@@ -663,8 +665,8 @@ func (r *AccountInspectionRunner) fetchCodexQuota(ctx context.Context, raw map[s
 	if account != "" {
 		headers["Chatgpt-Account-Id"] = account
 	}
-	authIndex := credentialFirst(raw, "auth_index", "authIndex")
-	resp, err := r.app.gateway().ProxyAPICall(ctx, pool.ProxyAPICallRequest{
+	authIndex := credentials.First(raw, "auth_index", "authIndex")
+	resp, err := r.svc.rt.Gateway().ProxyAPICall(ctx, pool.ProxyAPICallRequest{
 		AuthIndex: authIndex,
 		Method:    http.MethodGet,
 		URL:       "https://chatgpt.com/backend-api/wham/usage",
@@ -703,7 +705,7 @@ func (r *AccountInspectionRunner) setStatus(ctx context.Context, raw map[string]
 			matches++
 		}
 	}
-	if matches != 1 || credentialBool(target["disabled"]) == disabled {
+	if matches != 1 || credentials.Bool(target["disabled"]) == disabled {
 		return nil, errors.New("凭证身份或状态已变化，保持状态")
 	}
 	if !disabled {
@@ -714,7 +716,7 @@ func (r *AccountInspectionRunner) setStatus(ctx context.Context, raw map[string]
 		if !exists || owner.Identity != inspectionIdentityFromMap(target) || owner.Phase != "owned" {
 			return nil, errors.New("启停归属不确定，需要人工处理")
 		}
-		if !ignoreExt && (strings.TrimSpace(owner.UpdatedAt) == "" || owner.UpdatedAt != credentialFirst(target, "updated_at")) {
+		if !ignoreExt && (strings.TrimSpace(owner.UpdatedAt) == "" || owner.UpdatedAt != credentials.First(target, "updated_at")) {
 			return nil, errors.New("托管凭证已被外部修改，暂停自动恢复")
 		}
 	}
@@ -724,7 +726,7 @@ func (r *AccountInspectionRunner) setStatus(ctx context.Context, raw map[string]
 			fileCount++
 		}
 	}
-	if fileCount != 1 || credentialBool(target["runtime_only"]) {
+	if fileCount != 1 || credentials.Bool(target["runtime_only"]) {
 		return nil, errors.New("共享文件或临时凭证不自动修改")
 	}
 
@@ -749,8 +751,8 @@ func (r *AccountInspectionRunner) setStatus(ctx context.Context, raw map[string]
 		r.mu.Unlock()
 	}
 
-	if err := r.app.gateway().SetAuthStatus(ctx, pool.AuthStatusUpdate{
-		Name:      credentialFirst(target, "id", "runtime_id", "name"),
+	if err := r.svc.rt.Gateway().SetAuthStatus(ctx, pool.AuthStatusUpdate{
+		Name:      credentials.First(target, "id", "runtime_id", "name"),
 		AuthIndex: wantID.AuthIndex,
 		Disabled:  disabled,
 	}); err != nil {
@@ -764,7 +766,7 @@ func (r *AccountInspectionRunner) setStatus(ctx context.Context, raw map[string]
 	var updated map[string]any
 	confirmed := 0
 	for _, candidate := range after {
-		if inspectionIdentityFromMap(candidate) == wantID && credentialBool(candidate["disabled"]) == disabled {
+		if inspectionIdentityFromMap(candidate) == wantID && credentials.Bool(candidate["disabled"]) == disabled {
 			updated = candidate
 			confirmed++
 		}
@@ -829,17 +831,17 @@ func (r *AccountInspectionRunner) inspectOne(ctx context.Context, raw map[string
 	}
 	r.mu.Unlock()
 
-	provider := pool.NormalizeProviderName(credentialFirst(raw, "provider", "type"))
+	provider := pool.NormalizeProviderName(credentials.First(raw, "provider", "type"))
 	if provider == "" {
 		provider = "codex"
 	}
 	row := InspectionRow{
 		Identity:          ident,
 		Provider:          provider,
-		Account:           credentialFirst(raw, "email", "account", "account_id", "name"),
-		Alias:             credentialFirst(raw, "note"),
-		Plan:              credentialSubscriptionPlan(raw, provider),
-		Disabled:          credentialBool(raw["disabled"]),
+		Account:           credentials.First(raw, "email", "account", "account_id", "name"),
+		Alias:             credentials.First(raw, "note"),
+		Plan:              credentials.SubscriptionPlan(raw, provider),
+		Disabled:          credentials.Bool(raw["disabled"]),
 		Managed:           true,
 		Owned:             hasOwner,
 		FiveHourThreshold: cfg.FiveHour,
@@ -872,7 +874,7 @@ func (r *AccountInspectionRunner) inspectOne(ctx context.Context, raw map[string
 		}
 	}
 
-	if id == "" || ident.ID == "" || ident.Name == "" || credentialBool(raw["runtime_only"]) || fileCount != 1 {
+	if id == "" || ident.ID == "" || ident.Name == "" || credentials.Bool(raw["runtime_only"]) || fileCount != 1 {
 		row.Status = "未确认"
 		row.Reason = "凭证身份不完整、共享文件或临时凭证，跳过"
 		finish()
@@ -884,7 +886,7 @@ func (r *AccountInspectionRunner) inspectOne(ctx context.Context, raw map[string
 		finish()
 		return
 	}
-	if hasOwner && !credentialBool(raw["disabled"]) {
+	if hasOwner && !credentials.Bool(raw["disabled"]) {
 		r.mu.Lock()
 		delete(r.owners, id)
 		if cfg.IgnoreExternalChanges {
@@ -907,8 +909,8 @@ func (r *AccountInspectionRunner) inspectOne(ctx context.Context, raw map[string
 			return
 		}
 	}
-	if !cfg.IgnoreExternalChanges && hasOwner && credentialBool(raw["disabled"]) {
-		if strings.TrimSpace(owner.UpdatedAt) == "" || owner.UpdatedAt != credentialFirst(raw, "updated_at") {
+	if !cfg.IgnoreExternalChanges && hasOwner && credentials.Bool(raw["disabled"]) {
+		if strings.TrimSpace(owner.UpdatedAt) == "" || owner.UpdatedAt != credentials.First(raw, "updated_at") {
 			row.Status = "未确认"
 			row.Reason = "托管凭证已被外部修改，暂停自动恢复，请人工处理"
 			finish()
@@ -928,8 +930,8 @@ func (r *AccountInspectionRunner) inspectOne(ctx context.Context, raw map[string
 		}
 		// Share observed Codex windows with unified pool_resource_windows.
 		if w.rawPayload != nil {
-			item := credentialItem{
-				ID:        credentialIdentity(raw).ID,
+			item := credentials.Item{
+				ID:        credentials.Identity(raw).ID,
 				Name:      ident.Name,
 				AuthIndex: ident.AuthIndex,
 				Provider:  "codex",
@@ -938,17 +940,17 @@ func (r *AccountInspectionRunner) inspectOne(ctx context.Context, raw map[string
 				Raw: raw,
 			}
 			windows := []map[string]any{}
-			credentialQuotaWindows(w.rawPayload, "", &windows)
+			credentials.QuotaWindows(w.rawPayload, "", &windows)
 			observed := time.Now()
-			if r.app.credentialWindowUsage(ctx, item, windows, observed) == nil {
-				r.app.observeCredentialWindowForecast(ctx, item, windows, observed)
+			if r.svc.deps.Credentials.WindowUsage(ctx, item, windows, observed) == nil {
+				r.svc.deps.Plans.ObserveCredentialWindowForecast(ctx, item, windows, observed)
 			}
 		}
 		fiveVal, weekVal = w.five, w.week
 		fiveReset, weekReset = w.fiveReset, w.weekReset
 	} else {
-		item := credentialItem{
-			ID:        credentialIdentity(raw).ID,
+		item := credentials.Item{
+			ID:        credentials.Identity(raw).ID,
 			Name:      ident.Name,
 			AuthIndex: ident.AuthIndex,
 			Provider:  provider,
@@ -956,8 +958,8 @@ func (r *AccountInspectionRunner) inspectOne(ctx context.Context, raw map[string
 			Disabled:  row.Disabled,
 			Raw: raw,
 		}
-		res := r.app.normalizeCredentialItemToPool(item)
-		obsWindows, obsErr := r.app.adapters().ObserveWindows(ctx, r.app.gateway(), res)
+		res := r.svc.deps.Credentials.NormalizeItemToPool(item)
+		obsWindows, obsErr := r.svc.rt.Adapters().ObserveWindows(ctx, r.svc.rt.Gateway(), res)
 		if obsErr != nil || len(obsWindows) == 0 {
 			row.Status = "未确认"
 			if obsErr != nil {
@@ -968,7 +970,7 @@ func (r *AccountInspectionRunner) inspectOne(ctx context.Context, raw map[string
 			finish()
 			return
 		}
-		_ = r.app.observePoolResourceWindows(ctx, res, obsWindows, nil, nil, time.Now())
+		_ = r.svc.deps.Plans.ObservePoolResourceWindows(ctx, res, obsWindows, nil, nil, time.Now())
 		fiveVal, weekVal = 100, 100
 		var hasPrimary, hasSecondary bool
 		for _, ow := range obsWindows {
@@ -1030,7 +1032,7 @@ func (r *AccountInspectionRunner) inspectOne(ctx context.Context, raw map[string
 		r.mu.Lock()
 		o := r.owners[id]
 		o.Phase = "owned"
-		o.UpdatedAt = credentialFirst(updated, "updated_at")
+		o.UpdatedAt = credentials.First(updated, "updated_at")
 		r.owners[id] = o
 		r.pushEventLocked(ident.Name, "自动禁用", why)
 		_ = r.persistLocked(ctx)
@@ -1097,8 +1099,8 @@ func (r *AccountInspectionRunner) Scan(ctx context.Context, force bool) {
 	} else {
 		seen := map[string]bool{}
 		for _, item := range files {
-			typ := strings.ToLower(credentialFirst(item, "type", "provider"))
-			if !r.app.adapters().For(typ).Capabilities().Inspection {
+			typ := strings.ToLower(credentials.First(item, "type", "provider"))
+			if !r.svc.rt.Adapters().For(typ).Capabilities().Inspection {
 				continue
 			}
 			r.mu.Lock()
@@ -1183,7 +1185,7 @@ func (r *AccountInspectionRunner) Scan(ctx context.Context, force bool) {
 }
 
 func (r *AccountInspectionRunner) State(ctx context.Context) InspectionStateResponse {
-	appCfg, err := r.app.loadConfig(ctx)
+	appCfg, err := r.svc.rt.LoadConfig(ctx)
 	cpaConfigured := err == nil && strings.TrimSpace(appCfg.Collector.CLIProxyURL) != "" && strings.TrimSpace(appCfg.Collector.ManagementKey) != ""
 
 	r.mu.Lock()
@@ -1243,49 +1245,52 @@ func (r *AccountInspectionRunner) SaveConfig(ctx context.Context, next Inspectio
 	return r.State(ctx), nil
 }
 
-func (a *App) ensureInspectionRunner(ctx context.Context) *AccountInspectionRunner {
-	if a.inspection == nil {
-		a.inspection = NewAccountInspectionRunner(a)
-		a.inspection.loadPersisted(ctx)
+func (svc *Service) ensureInspectionRunner(ctx context.Context) *AccountInspectionRunner {
+	svc.runnerMu.Lock()
+	if svc.runner == nil {
+		svc.runner = NewAccountInspectionRunner(svc)
+		svc.runner.loadPersisted(ctx)
 	}
-	return a.inspection
+	r := svc.runner
+	svc.runnerMu.Unlock()
+	return r
 }
 
-func (a *App) handleAccountInspection(w http.ResponseWriter, r *http.Request) error {
-	if _, err := a.adminUser(r.Context(), r); err != nil {
+func (svc *Service) handleAccountInspection(w http.ResponseWriter, r *http.Request) error {
+	if _, err := svc.rt.AdminUser(r.Context(), r); err != nil {
 		return err
 	}
-	runner := a.ensureInspectionRunner(r.Context())
+	runner := svc.ensureInspectionRunner(r.Context())
 	sub := strings.TrimPrefix(r.URL.Path, "/api/account-inspection")
 	switch sub {
 	case "/state":
-		if err := requireMethod(r, http.MethodGet); err != nil {
+		if err := core.RequireMethod(r, http.MethodGet); err != nil {
 			return err
 		}
-		writeJSON(w, http.StatusOK, runner.State(r.Context()))
+		core.WriteJSON(w, http.StatusOK, runner.State(r.Context()))
 		return nil
 	case "/settings":
-		if err := requireMethod(r, http.MethodPut); err != nil {
+		if err := core.RequireMethod(r, http.MethodPut); err != nil {
 			return err
 		}
 		var payload InspectionConfig
-		if err := decodeJSON(r, &payload); err != nil {
+		if err := core.DecodeJSON(r, &payload); err != nil {
 			return err
 		}
 		state, err := runner.SaveConfig(r.Context(), payload)
 		if err != nil {
 			return err
 		}
-		writeJSON(w, http.StatusOK, state)
+		core.WriteJSON(w, http.StatusOK, state)
 		return nil
 	case "/check":
-		if err := requireMethod(r, http.MethodPost); err != nil {
+		if err := core.RequireMethod(r, http.MethodPost); err != nil {
 			return err
 		}
 		runner.TriggerCheck()
-		writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
+		core.WriteJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
 		return nil
 	default:
-		return notFoundError("Not Found")
+		return core.NotFoundError("Not Found")
 	}
 }

@@ -1,4 +1,4 @@
-package app
+package inspection
 
 import (
 	"errors"
