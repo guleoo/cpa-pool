@@ -176,7 +176,7 @@ func (r *CollectorRunner) signalPending() {
 }
 
 func (r *CollectorRunner) remoteUsageLoop(ctx context.Context) {
-	timer := time.NewTicker(time.Second)
+	timer := time.NewTicker(15 * time.Second)
 	defer timer.Stop()
 	for {
 		cfg, err := r.app.loadConfig(ctx)
@@ -238,6 +238,7 @@ func (r *CollectorRunner) remoteUsageEnabled(ctx context.Context, cfg AppConfig)
 		message := "远程 usage 开关查询失败：" + err.Error()
 		return nil, &message
 	}
+	r.app.recordCPAVersion(cfg.Collector.CLIProxyURL, response)
 	current := parseRemoteUsageEnabled(response, payload)
 	if current != nil && *current {
 		return current, nil

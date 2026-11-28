@@ -45,6 +45,14 @@ type usageComputedCost struct {
 type UsageRecord struct {
 	statisticCost *usageComputedCost
 	ServiceTier   *string
+	AuthType      *string
+
+	RequestedModel *string
+	ResolvedModel  *string
+	ResponseModel  *string
+	FailStatusCode *int
+	FailSummary    *string
+	QuotaSettled   bool
 
 	KeyHash             string
 	RecordCount         int
@@ -407,8 +415,28 @@ func (a *App) usageOverview(w http.ResponseWriter, r *http.Request, filters Usag
 	return nil
 }
 
+func usageOverviewFromRecords(filters UsageFilters, records []UsageRecord, prices map[[2]string]ModelPrice, users map[string]userInfo, admin bool) map[string]any {
+	apiKeys := rankingFromRecords(records, prices, "api_key_description", users)
+	userRanking := map[string]any{"group_by": "user", "items": []any{}}
+	if admin {
+		userRanking = rankingFromRecords(records, prices, "user", users)
+	}
+	return map[string]any{
+		"summary":                     usageSummaryFromRecords(filters, records, prices),
+		"trends":                      trendPointsFromRecords(filters, records, prices),
+		"user_ranking":                userRanking,
+		"api_key_description_ranking": apiKeys,
+		"api_key_ranking":             apiKeys,
+		"model_ranking":               rankingFromRecords(records, prices, "model", users),
+		"distributions":               distributionsFromRecords(records, prices),
+	}
+}
+
 func (a *App) usageRecords(w http.ResponseWriter, r *http.Request, filters UsageFilters, user *AuthUser) error {
 	scope := accessScope(user, filters.Scope)
+	if a.checkUsageETag(r.Context(), w, r, "records", user, scope, false) {
+		return nil
+	}
 	scoped, err := a.scopedFilters(r.Context(), normalizedUsageFilters(filters), scope)
 	if err != nil {
 		return err
@@ -418,19 +446,23 @@ func (a *App) usageRecords(w http.ResponseWriter, r *http.Request, filters Usage
 	if pageSize > 200 {
 		pageSize = 200
 	}
+	a.usageMu.RLock()
 	records, err := a.pagedUsageRecords(r.Context(), scoped, page, pageSize)
 	if err != nil {
-		return err
-	}
-	users, err := a.userLookup(r.Context(), scope)
-	if err != nil {
+		a.usageMu.RUnlock()
 		return err
 	}
 	prices, err := a.priceMap(r.Context())
 	if err != nil {
+		a.usageMu.RUnlock()
 		return err
 	}
 	summary, err := a.filteredUsageSummary(r.Context(), scoped, prices)
+	a.usageMu.RUnlock()
+	if err != nil {
+		return err
+	}
+	users, err := a.userLookup(r.Context(), scope)
 	if err != nil {
 		return err
 	}
@@ -459,7 +491,7 @@ func (a *App) usageRecords(w http.ResponseWriter, r *http.Request, filters Usage
 
 func (a *App) usageRecordDetail(w http.ResponseWriter, r *http.Request, recordID int, user *AuthUser) error {
 	scope := accessScope(user, r.URL.Query().Get("scope"))
-	record, err := a.getUsageRecord(r.Context(), recordID)
+	record, err := a.getUsageRecordWithPayload(r.Context(), recordID)
 	if err != nil {
 		return err
 	}
@@ -499,8 +531,8 @@ func usageOptionFilters(filters UsageFilters) UsageFilters {
 }
 
 func (a *App) usageOptionsResponse(ctx context.Context, user *AuthUser, filters UsageFilters) (map[string]any, error) {
-	a.usageMu.Lock()
-	defer a.usageMu.Unlock()
+	a.usageMu.RLock()
+	defer a.usageMu.RUnlock()
 	scope := accessScope(user, filters.Scope)
 	scoped, err := a.scopedFilters(ctx, filters, scope)
 	if err != nil {
@@ -510,115 +542,110 @@ func (a *App) usageOptionsResponse(ctx context.Context, user *AuthUser, filters 
 	if err != nil {
 		return nil, err
 	}
-	snapshots, err := a.snapshotUsageRecords(ctx, scoped)
+	where, args := usageWhere(scoped)
+
+	usernameSet := map[string]bool{}
+	providerSet := map[string]bool{}
+	modelSet := map[string]bool{}
+	endpointSet := map[string]bool{}
+	descSet := map[string]bool{}
+	type sourceOption struct {
+		Key   string
+		Label string
+	}
+	sourceMap := map[string]sourceOption{}
+
+	addNonEmpty := func(set map[string]bool, value sql.NullString) {
+		if value.Valid && strings.TrimSpace(value.String) != "" {
+			set[value.String] = true
+		}
+	}
+
+	// Single scan over retained usage_records (no raw_json touched).
+	rows, err := a.readConn().QueryContext(ctx, `SELECT usage_username, provider, model, endpoint, api_key_description, source, auth, auth_type FROM usage_records `+where, args...)
 	if err != nil {
 		return nil, err
 	}
-	where, args := usageWhere(scoped)
-	users := []map[string]any{}
-	distinctStrings := func(column string) ([]string, error) {
-		rows, err := a.db.QueryContext(ctx, fmt.Sprintf(`SELECT DISTINCT %s FROM usage_records %s AND %s IS NOT NULL`, column, where, column), args...)
-		if err != nil {
+	for rows.Next() {
+		var username, provider, model, endpoint, desc, source, auth, authType sql.NullString
+		if err := rows.Scan(&username, &provider, &model, &endpoint, &desc, &source, &auth, &authType); err != nil {
+			rows.Close()
 			return nil, err
 		}
-		defer rows.Close()
-		var values []string
-		for rows.Next() {
-			var value sql.NullString
-			if err := rows.Scan(&value); err != nil {
-				return nil, err
-			}
-			if value.Valid && strings.TrimSpace(value.String) != "" {
-				values = append(values, value.String)
-			}
+		if scope.IsAdmin {
+			addNonEmpty(usernameSet, username)
 		}
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
-		seen := make(map[string]bool, len(values))
-		for _, value := range values {
-			seen[value] = true
-		}
-		for _, record := range snapshots {
-			var value *string
-			switch column {
-			case "usage_username":
-				value = record.UsageUsername
-			case "api_key_description":
-				value = record.APIKeyDescription
-			case "provider":
-				value = record.Provider
-			case "model":
-				value = record.Model
-			case "endpoint":
-				value = record.Endpoint
-			}
-			if value != nil && strings.TrimSpace(*value) != "" && !seen[*value] {
-				values = append(values, *value)
-				seen[*value] = true
-			}
-		}
-		sort.Strings(values)
-		return values, nil
-	}
-	distinctSourceOptions := func() ([]map[string]string, error) {
-		rows, err := a.db.QueryContext(ctx, `SELECT DISTINCT source, auth, CASE WHEN json_valid(raw_json) THEN json_object('auth_type',json_extract(raw_json,'$.auth_type')) ELSE '{}' END FROM usage_records `+where+` AND source IS NOT NULL`, args...)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		type sourceOption struct {
-			Key   string
-			Label string
-		}
-		values := map[string]sourceOption{}
-		for rows.Next() {
-			var source, auth, rawJSON sql.NullString
-			if err := rows.Scan(&source, &auth, &rawJSON); err != nil {
-				return nil, err
-			}
+		addNonEmpty(providerSet, provider)
+		addNonEmpty(modelSet, model)
+		addNonEmpty(endpointSet, endpoint)
+		addNonEmpty(descSet, desc)
+		if scope.IsAdmin && source.Valid {
 			sourceValue := strings.TrimSpace(source.String)
-			if !source.Valid || sourceValue == "" {
-				continue
-			}
-			record := UsageRecord{Source: &sourceValue, RawJSON: rawJSON.String}
-			if auth.Valid {
-				record.Auth = &auth.String
-			}
-			displaySource := redactedUsageSource(record.Source, usageRecordAuth(record), usageRedactionOptions{})
-			sourceKey := usageSourceKey(record.Source)
-			if displaySource == nil || sourceKey == nil {
-				continue
-			}
-			existing, ok := values[*sourceKey]
-			if !ok || (existing.Label == sourceValue && *displaySource != sourceValue) {
-				values[*sourceKey] = sourceOption{Key: *sourceKey, Label: *displaySource}
+			if sourceValue != "" {
+				var resolvedAuth *string
+				if authType.Valid && strings.TrimSpace(authType.String) != "" {
+					v := strings.TrimSpace(authType.String)
+					resolvedAuth = &v
+				} else if auth.Valid {
+					resolvedAuth = &auth.String
+				}
+				displaySource := redactedUsageSource(&sourceValue, resolvedAuth, usageRedactionOptions{})
+				sourceKey := usageSourceKey(&sourceValue)
+				if displaySource != nil && sourceKey != nil {
+					existing, ok := sourceMap[*sourceKey]
+					if !ok || (existing.Label == sourceValue && *displaySource != sourceValue) {
+						sourceMap[*sourceKey] = sourceOption{Key: *sourceKey, Label: *displaySource}
+					}
+				}
 			}
 		}
-		options := make([]sourceOption, 0, len(values))
-		for _, option := range values {
-			options = append(options, option)
-		}
-		sort.Slice(options, func(i, j int) bool {
-			if options[i].Label == options[j].Label {
-				return options[i].Key < options[j].Key
-			}
-			return options[i].Label < options[j].Label
-		})
-		sources := make([]map[string]string, 0, len(options))
-		for _, option := range options {
-			sources = append(sources, map[string]string{
-				"key":   option.Key,
-				"label": option.Label,
-			})
-		}
-		return sources, rows.Err()
 	}
-	if scope.IsAdmin {
-		usernames, err := distinctStrings("usage_username")
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	// Single distinct scan over columnar usage_snapshots (zero JSON parsing).
+	if scoped.SourceKey == nil && scoped.RequestID == nil {
+		snapWhere, snapArgs := snapshotWhere(scoped)
+		snapRows, err := a.readConn().QueryContext(ctx, `SELECT DISTINCT usage_username, provider, model, endpoint, api_key_description FROM usage_snapshots `+snapWhere+` AND requests > 0`, snapArgs...)
 		if err != nil {
 			return nil, err
 		}
+		for snapRows.Next() {
+			var username, provider, model, endpoint, desc sql.NullString
+			if err := snapRows.Scan(&username, &provider, &model, &endpoint, &desc); err != nil {
+				snapRows.Close()
+				return nil, err
+			}
+			if scope.IsAdmin {
+				addNonEmpty(usernameSet, username)
+			}
+			addNonEmpty(providerSet, provider)
+			addNonEmpty(modelSet, model)
+			addNonEmpty(endpointSet, endpoint)
+			addNonEmpty(descSet, desc)
+		}
+		if err := snapRows.Err(); err != nil {
+			snapRows.Close()
+			return nil, err
+		}
+		snapRows.Close()
+	}
+
+	sortedKeys := func(set map[string]bool) []string {
+		out := make([]string, 0, len(set))
+		for k := range set {
+			out = append(out, k)
+		}
+		sort.Strings(out)
+		return out
+	}
+
+	users := []map[string]any{}
+	if scope.IsAdmin {
+		usernames := sortedKeys(usernameSet)
 		userLookup, err := a.userLookup(ctx, scope)
 		if err != nil {
 			return nil, err
@@ -630,29 +657,31 @@ func (a *App) usageOptionsResponse(ctx context.Context, user *AuthUser, filters 
 			}
 		}
 	}
-	providers, err := distinctStrings("provider")
-	if err != nil {
-		return nil, err
-	}
-	models, err := distinctStrings("model")
-	if err != nil {
-		return nil, err
-	}
-	sources := []map[string]string{}
-	if scope.IsAdmin {
-		sources, err = distinctSourceOptions()
-		if err != nil {
-			return nil, err
+	providers := sortedKeys(providerSet)
+	models := sortedKeys(modelSet)
+	endpoints := sortedKeys(endpointSet)
+	descriptions := sortedKeys(descSet)
+
+	sources := make([]map[string]string, 0, len(sourceMap))
+	if scope.IsAdmin && len(sourceMap) > 0 {
+		options := make([]sourceOption, 0, len(sourceMap))
+		for _, option := range sourceMap {
+			options = append(options, option)
+		}
+		sort.Slice(options, func(i, j int) bool {
+			if options[i].Label == options[j].Label {
+				return options[i].Key < options[j].Key
+			}
+			return options[i].Label < options[j].Label
+		})
+		for _, option := range options {
+			sources = append(sources, map[string]string{
+				"key":   option.Key,
+				"label": option.Label,
+			})
 		}
 	}
-	endpoints, err := distinctStrings("endpoint")
-	if err != nil {
-		return nil, err
-	}
-	descriptions, err := distinctStrings("api_key_description")
-	if err != nil {
-		return nil, err
-	}
+
 	descriptionItems := make([]map[string]any, 0, len(descriptions))
 	for _, description := range descriptions {
 		value := description
@@ -684,14 +713,14 @@ func (a *App) statisticsUsageRecords(ctx context.Context, filters UsageFilters, 
 }
 
 func (a *App) statisticsUsageRecordsWithFilters(ctx context.Context, filters UsageFilters, orderBy string) ([]UsageRecord, UsageFilters, error) {
-	a.usageMu.Lock()
-	defer a.usageMu.Unlock()
+	a.usageMu.RLock()
+	defer a.usageMu.RUnlock()
 	filters, err := a.normalizeSnapshotFilters(ctx, filters)
 	if err != nil {
 		return nil, filters, err
 	}
 	filters.UncoveredOnly = filters.SourceKey == nil && filters.RequestID == nil
-	records, err := a.queryUsageRecords(ctx, filters, orderBy, usagePricingProjectionSQL())
+	records, err := a.queryUsageRecords(ctx, filters, orderBy)
 	if err != nil {
 		return nil, filters, err
 	}
@@ -727,25 +756,26 @@ func usageRecordUnpricedCount(record UsageRecord, unpriced bool) int {
 	return 0
 }
 
-func usageRecordSelectSQL(raw string) string {
+func usageRecordSelectSQL() string {
 	return `SELECT id, CAST(timestamp AS TEXT), usage_username, api_key_description, provider, model, reasoning_effort, endpoint, source,
  source_account, request_id, auth, auth_index, latency_ms, ttft_ms, failed, input_tokens, output_tokens, cached_tokens,
- cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, dedupe_key, ` + raw + `, api_key_hash FROM usage_records`
+ cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, dedupe_key, api_key_hash,
+ service_tier, auth_type, requested_model, resolved_model, response_model, fail_status_code, fail_summary FROM usage_records`
 }
 
 func (a *App) filteredUsageRecords(ctx context.Context, filters UsageFilters, orderBy string) ([]UsageRecord, error) {
-	return a.queryUsageRecords(ctx, filters, orderBy, "raw_json")
+	return a.queryUsageRecords(ctx, filters, orderBy)
 }
 
-func (a *App) queryUsageRecords(ctx context.Context, filters UsageFilters, orderBy, raw string) ([]UsageRecord, error) {
+func (a *App) queryUsageRecords(ctx context.Context, filters UsageFilters, orderBy string) ([]UsageRecord, error) {
 	where, args := usageWhere(filters)
-	query := usageRecordSelectSQL(raw) + " " + where
+	query := usageRecordSelectSQL() + " " + where
 	if strings.TrimSpace(orderBy) != "" {
 		query += " ORDER BY " + orderBy
 	} else {
 		query += " ORDER BY timestamp"
 	}
-	rows, err := a.db.QueryContext(ctx, query, args...)
+	rows, err := a.readConn().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -759,7 +789,7 @@ func (a *App) queryUsageRecords(ctx context.Context, filters UsageFilters, order
 
 func (a *App) pagedUsageRecords(ctx context.Context, filters UsageFilters, page, pageSize int) ([]UsageRecord, error) {
 	if hasUsagePostFilters(filters) {
-		records, err := a.filteredUsageRecords(ctx, filters, "timestamp DESC")
+		records, err := a.filteredUsageRecords(ctx, filters, "timestamp DESC, id DESC")
 		if err != nil {
 			return nil, err
 		}
@@ -775,9 +805,7 @@ func (a *App) pagedUsageRecords(ctx context.Context, filters UsageFilters, page,
 	}
 	where, args := usageWhere(filters)
 	args = append(args, pageSize, (page-1)*pageSize)
-	rows, err := a.db.QueryContext(ctx, `SELECT id, CAST(timestamp AS TEXT), usage_username, api_key_description, provider, model, reasoning_effort, endpoint, source,
-		source_account, request_id, auth, auth_index, latency_ms, ttft_ms, failed, input_tokens, output_tokens, cached_tokens,
-		cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, dedupe_key, raw_json, api_key_hash FROM usage_records `+where+` ORDER BY timestamp DESC LIMIT ? OFFSET ?`, args...)
+	rows, err := a.readConn().QueryContext(ctx, usageRecordSelectSQL()+` `+where+` ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -807,9 +835,7 @@ func applyUsagePostFilters(records []UsageRecord, filters UsageFilters) []UsageR
 }
 
 func (a *App) getUsageRecord(ctx context.Context, id int) (UsageRecord, error) {
-	rows, err := a.db.QueryContext(ctx, `SELECT id, CAST(timestamp AS TEXT), usage_username, api_key_description, provider, model, reasoning_effort, endpoint, source,
-		source_account, request_id, auth, auth_index, latency_ms, ttft_ms, failed, input_tokens, output_tokens, cached_tokens,
-		cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, dedupe_key, raw_json, api_key_hash FROM usage_records WHERE id = ?`, id)
+	rows, err := a.db.QueryContext(ctx, usageRecordSelectSQL()+` WHERE id = ?`, id)
 	if err != nil {
 		return UsageRecord{}, err
 	}
@@ -822,6 +848,29 @@ func (a *App) getUsageRecord(ctx context.Context, id int) (UsageRecord, error) {
 		return UsageRecord{}, notFoundError("usage 记录不存在")
 	}
 	return records[0], nil
+}
+
+func (a *App) getUsageRecordWithPayload(ctx context.Context, id int) (UsageRecord, error) {
+	rows, err := a.readConn().QueryContext(ctx, usageRecordSelectSQL()+` WHERE id = ?`, id)
+	if err != nil {
+		return UsageRecord{}, err
+	}
+	records, err := scanUsageRecords(rows)
+	rows.Close()
+	if err != nil {
+		return UsageRecord{}, err
+	}
+	if len(records) == 0 {
+		return UsageRecord{}, notFoundError("usage 记录不存在")
+	}
+	record := records[0]
+	var raw sql.NullString
+	if err := a.readConn().QueryRowContext(ctx, `SELECT raw_json FROM usage_record_payloads WHERE usage_record_id = ?`, id).Scan(&raw); err == nil && raw.Valid {
+		record.RawJSON = raw.String
+	} else {
+		record.RawJSON = "{}"
+	}
+	return record, nil
 }
 
 func usageWhere(filters UsageFilters) (string, []any) {
@@ -883,12 +932,19 @@ func scanUsageRecords(rows *sql.Rows) ([]UsageRecord, error) {
 	var records []UsageRecord
 	for rows.Next() {
 		var record UsageRecord
-		var timestamp, usageUsername, description, provider, model, reasoningEffort, endpoint, source, sourceAccount, requestID, auth, authIndex, latency sql.NullString
+		var timestamp, usageUsername, description, provider, model, reasoningEffort, endpoint, source, sourceAccount, requestID, auth, authIndex sql.NullString
+		var serviceTier, authType, requestedModel, resolvedModel, responseModel, failSummary sql.NullString
+		var failStatusCode sql.NullInt64
 		var latencyFloat, ttftFloat sql.NullFloat64
-		if err := rows.Scan(&record.ID, &timestamp, &usageUsername, &description, &provider, &model, &reasoningEffort, &endpoint, &source, &sourceAccount, &requestID, &auth, &authIndex, &latencyFloat, &ttftFloat, &record.Failed, &record.InputTokens, &record.OutputTokens, &record.CachedTokens, &record.CacheReadTokens, &record.CacheCreationTokens, &record.ReasoningTokens, &record.TotalTokens, &record.DedupeKey, &record.RawJSON, &record.KeyHash); err != nil {
+		if err := rows.Scan(
+			&record.ID, &timestamp, &usageUsername, &description, &provider, &model, &reasoningEffort, &endpoint, &source,
+			&sourceAccount, &requestID, &auth, &authIndex, &latencyFloat, &ttftFloat, &record.Failed,
+			&record.InputTokens, &record.OutputTokens, &record.CachedTokens, &record.CacheReadTokens,
+			&record.CacheCreationTokens, &record.ReasoningTokens, &record.TotalTokens, &record.DedupeKey, &record.KeyHash,
+			&serviceTier, &authType, &requestedModel, &resolvedModel, &responseModel, &failStatusCode, &failSummary,
+		); err != nil {
 			return nil, err
 		}
-		_ = latency
 		if parsed, ok := parseDBTime(timestamp.String); ok {
 			record.Timestamp = parsed
 		}
@@ -905,7 +961,19 @@ func scanUsageRecords(rows *sql.Rows) ([]UsageRecord, error) {
 		record.AuthIndex = nullableString(authIndex)
 		record.LatencyMS = nullableFloat(latencyFloat)
 		record.TTFTMS = nullableFloat(ttftFloat)
-		record.ServiceTier = usageServiceTier(record.RawJSON, record.Provider, record.Auth)
+		if serviceTier.Valid && strings.TrimSpace(serviceTier.String) != "" {
+			v := strings.ToLower(strings.TrimSpace(serviceTier.String))
+			record.ServiceTier = &v
+		}
+		if authType.Valid && strings.TrimSpace(authType.String) != "" {
+			v := strings.TrimSpace(authType.String)
+			record.AuthType = &v
+		}
+		record.RequestedModel = nullableString(requestedModel)
+		record.ResolvedModel = nullableString(resolvedModel)
+		record.ResponseModel = nullableString(responseModel)
+		record.FailStatusCode = nullableInt(failStatusCode)
+		record.FailSummary = nullableString(failSummary)
 		records = append(records, record)
 	}
 	return records, rows.Err()
@@ -1247,11 +1315,15 @@ func authIndexFromUsagePayload(parsed any) *string {
 }
 
 func usageRecordAuth(record UsageRecord) *string {
-	auth := rawJSONStringField(record.RawJSON, "auth_type")
-	if auth == nil {
-		auth = record.Auth
+	if record.AuthType != nil && strings.TrimSpace(*record.AuthType) != "" {
+		return record.AuthType
 	}
-	return auth
+	if record.RawJSON != "" {
+		if auth := rawJSONStringField(record.RawJSON, "auth_type"); auth != nil {
+			return auth
+		}
+	}
+	return record.Auth
 }
 
 func redactedUsageSource(source *string, authType *string, redaction usageRedactionOptions) *string {
@@ -1374,7 +1446,26 @@ func shouldRedactJSONField(key string, authType *string, redaction usageRedactio
 		strings.Contains(lower, "token")
 }
 
+func (a *App) loadPriceMapOnce(ctx context.Context, cache *map[[2]string]ModelPrice) (map[[2]string]ModelPrice, error) {
+	if cache != nil && *cache != nil {
+		return *cache, nil
+	}
+	prices, err := a.priceMap(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if cache != nil {
+		*cache = prices
+	}
+	return prices, nil
+}
+
 func (a *App) saveUsageMessage(ctx context.Context, raw []byte) (UsageRecord, bool, error) {
+	var prices map[[2]string]ModelPrice
+	return a.saveUsageMessageWithPrices(ctx, raw, &prices)
+}
+
+func (a *App) saveUsageMessageWithPrices(ctx context.Context, raw []byte, cachedPrices *map[[2]string]ModelPrice) (UsageRecord, bool, error) {
 	if err := lockUsageForCollector(ctx, &a.usageMu); err != nil {
 		return UsageRecord{}, false, err
 	}
@@ -1394,52 +1485,97 @@ func (a *App) saveUsageMessage(ctx context.Context, raw []byte) (UsageRecord, bo
 	if err != nil {
 		return UsageRecord{}, false, err
 	}
-	now := dbTime(time.Now())
-	result, err := a.db.ExecContext(ctx, `
+	nowTime := time.Now().In(appTimeLocation)
+	now := dbTime(nowTime)
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return UsageRecord{}, false, err
+	}
+	result, err := tx.ExecContext(ctx, `
 		INSERT INTO usage_records (
 			created_at, timestamp, usage_username, api_key_description, provider, model, endpoint,
 			reasoning_effort, source, source_account, request_id, auth, auth_index, latency_ms, ttft_ms, failed, input_tokens, output_tokens,
-			cached_tokens, cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, dedupe_key, raw_json, api_key_hash
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, now, dbTime(normalized.Timestamp), usageUsername, description, normalized.Provider, normalized.Model, normalized.Endpoint, normalized.ReasoningEffort, normalized.Source, normalized.SourceAccount, normalized.RequestID, normalized.Auth, normalized.AuthIndex, normalized.LatencyMS, normalized.TTFTMS, normalized.Failed, normalized.InputTokens, normalized.OutputTokens, normalized.CachedTokens, normalized.CacheReadTokens, normalized.CacheCreationTokens, normalized.ReasoningTokens, normalized.TotalTokens, normalized.DedupeKey, normalized.RawJSON, normalized.APIKeyHash)
+			cached_tokens, cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, dedupe_key, api_key_hash,
+			quota_settled, service_tier, auth_type, requested_model, resolved_model, response_model, fail_status_code, fail_summary
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
+	`, now, dbTime(normalized.Timestamp), usageUsername, description, normalized.Provider, normalized.Model, normalized.Endpoint, normalized.ReasoningEffort, normalized.Source, normalized.SourceAccount, normalized.RequestID, normalized.Auth, normalized.AuthIndex, normalized.LatencyMS, normalized.TTFTMS, normalized.Failed, normalized.InputTokens, normalized.OutputTokens, normalized.CachedTokens, normalized.CacheReadTokens, normalized.CacheCreationTokens, normalized.ReasoningTokens, normalized.TotalTokens, normalized.DedupeKey, normalized.APIKeyHash, normalized.ServiceTier, normalized.AuthType, normalized.RequestedModel, normalized.ResolvedModel, normalized.ResponseModel, normalized.FailStatusCode, normalized.FailSummary)
 	if err != nil {
+		_ = tx.Rollback()
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
 			record, getErr := a.usageRecordByDedupe(ctx, normalized.DedupeKey)
 			if getErr != nil {
 				return record, false, getErr
 			}
-			if getErr = a.applyAPIKeyQuotaCharge(ctx, record); getErr != nil {
+			if getErr = a.applyAPIKeyQuotaChargeWithPrices(ctx, record, cachedPrices); getErr != nil {
 				return record, false, getErr
 			}
-			getErr = a.applyQuotaCharge(ctx, record)
+			getErr = a.applyQuotaChargeWithPrices(ctx, record, cachedPrices)
 			if getErr == nil {
-				getErr = a.snapshotLateUsage(ctx, record, time.Now())
+				_, _ = a.db.ExecContext(ctx, `UPDATE usage_records SET quota_settled = 1 WHERE id = ?`, record.ID)
+				getErr = a.snapshotLateUsage(ctx, record, nowTime)
 			}
 			return record, false, getErr
 		}
 		return UsageRecord{}, false, err
 	}
 	id, _ := result.LastInsertId()
-	record, err := a.getUsageRecord(ctx, int(id))
-	if err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO usage_record_payloads (usage_record_id, raw_json) VALUES (?, ?)`, id, normalized.RawJSON); err != nil {
+		_ = tx.Rollback()
 		return UsageRecord{}, false, err
 	}
-	if err := a.applyAPIKeyQuotaCharge(ctx, record); err != nil {
+	if err := tx.Commit(); err != nil {
+		return UsageRecord{}, false, err
+	}
+	a.bumpUsageRev()
+	record := UsageRecord{
+		ID:                  int(id),
+		Timestamp:           normalized.Timestamp,
+		UsageUsername:       usageUsername,
+		APIKeyDescription:   description,
+		KeyHash:             normalized.APIKeyHash,
+		Provider:            normalized.Provider,
+		Model:               normalized.Model,
+		Endpoint:            normalized.Endpoint,
+		ReasoningEffort:     normalized.ReasoningEffort,
+		Source:              normalized.Source,
+		SourceAccount:       normalized.SourceAccount,
+		RequestID:           normalized.RequestID,
+		Auth:                normalized.Auth,
+		AuthIndex:           normalized.AuthIndex,
+		LatencyMS:           normalized.LatencyMS,
+		TTFTMS:              normalized.TTFTMS,
+		Failed:              normalized.Failed,
+		InputTokens:         normalized.InputTokens,
+		OutputTokens:        normalized.OutputTokens,
+		CachedTokens:        normalized.CachedTokens,
+		CacheReadTokens:     normalized.CacheReadTokens,
+		CacheCreationTokens: normalized.CacheCreationTokens,
+		ReasoningTokens:     normalized.ReasoningTokens,
+		TotalTokens:         normalized.TotalTokens,
+		DedupeKey:           normalized.DedupeKey,
+		RawJSON:             normalized.RawJSON,
+		ServiceTier:         stringPtrNonEmpty(normalized.ServiceTier),
+		AuthType:            stringPtrNonEmpty(normalized.AuthType),
+		RequestedModel:      normalized.RequestedModel,
+		ResolvedModel:       normalized.ResolvedModel,
+		ResponseModel:       normalized.ResponseModel,
+		FailStatusCode:      normalized.FailStatusCode,
+		FailSummary:         normalized.FailSummary,
+	}
+	if err := a.applyAPIKeyQuotaChargeWithPrices(ctx, record, cachedPrices); err != nil {
 		return record, false, err
 	}
-	if err := a.applyQuotaCharge(ctx, record); err != nil {
-		return UsageRecord{}, false, err
+	if err := a.settleUsageAfterInsertWithPrices(ctx, record, cachedPrices); err != nil {
+		return record, false, err
 	}
-	if err := a.snapshotLateUsage(ctx, record, time.Now()); err != nil {
+	if err := a.snapshotLateUsage(ctx, record, nowTime); err != nil {
 		return record, false, err
 	}
 	return record, true, nil
 }
 
 func (a *App) usageRecordByDedupe(ctx context.Context, dedupeKey string) (UsageRecord, error) {
-	rows, err := a.db.QueryContext(ctx, `SELECT id, CAST(timestamp AS TEXT), usage_username, api_key_description, provider, model, reasoning_effort, endpoint, source,
-		source_account, request_id, auth, auth_index, latency_ms, ttft_ms, failed, input_tokens, output_tokens, cached_tokens,
-		cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, dedupe_key, raw_json, api_key_hash FROM usage_records WHERE dedupe_key = ?`, dedupeKey)
+	rows, err := a.db.QueryContext(ctx, usageRecordSelectSQL()+` WHERE dedupe_key = ?`, dedupeKey)
 	if err != nil {
 		return UsageRecord{}, err
 	}
@@ -1478,6 +1614,13 @@ type normalizedUsage struct {
 	TotalTokens         int
 	DedupeKey           string
 	RawJSON             string
+	ServiceTier         string
+	AuthType            string
+	RequestedModel      *string
+	ResolvedModel       *string
+	ResponseModel       *string
+	FailStatusCode      *int
+	FailSummary         *string
 }
 
 func normalizeUsage(raw []byte) (normalizedUsage, error) {
@@ -1485,7 +1628,8 @@ func normalizeUsage(raw []byte) (normalizedUsage, error) {
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return normalizedUsage{}, errors.New("usage event must be a valid JSON object")
 	}
-	if _, ok := parsed.(map[string]any); !ok {
+	object, ok := parsed.(map[string]any)
+	if !ok {
 		return normalizedUsage{}, errors.New("usage event must be a valid JSON object")
 	}
 	timestampValue, milliseconds := usageTimestampValue(parsed)
@@ -1493,9 +1637,19 @@ func normalizeUsage(raw []byte) (normalizedUsage, error) {
 	if err != nil {
 		return normalizedUsage{}, err
 	}
-	canonical, err := json.Marshal(parsed)
-	if err != nil {
-		return normalizedUsage{}, err
+	var dedupeKey, rawJSONStr string
+	if executionID, ok := object["execution_id"].(string); ok && strings.TrimSpace(executionID) != "" {
+		identity := sha256.Sum256([]byte(strings.TrimSpace(executionID)))
+		dedupeKey = "cpa:execution:" + hex.EncodeToString(identity[:])
+		rawJSONStr = strings.TrimSpace(string(raw))
+	} else {
+		canonical, err := json.Marshal(parsed)
+		if err != nil {
+			return normalizedUsage{}, err
+		}
+		sum := sha256.Sum256(canonical)
+		dedupeKey = "raw:" + hex.EncodeToString(sum[:])
+		rawJSONStr = string(canonical)
 	}
 	apiKey := toString(findFirst(parsed, "api_key", "apiKey", "apikey", "key"))
 	if apiKey == nil {
@@ -1516,18 +1670,12 @@ func normalizeUsage(raw []byte) (normalizedUsage, error) {
 		}
 	}
 	source := toString(findFirst(parsed, "source", "origin"))
-	sum := sha256.Sum256(canonical)
-	dedupeKey := "raw:" + hex.EncodeToString(sum[:])
-	if object, ok := parsed.(map[string]any); ok {
-		if executionID, ok := object["execution_id"].(string); ok && strings.TrimSpace(executionID) != "" {
-			identity := sha256.Sum256([]byte(strings.TrimSpace(executionID)))
-			dedupeKey = "cpa:execution:" + hex.EncodeToString(identity[:])
-		}
-	}
+	provider := toString(findFirst(parsed, "provider", "provider_name"))
+	rawMeta := extractUsageRawMetadata(object, valueOr(provider, ""))
 	return normalizedUsage{
 		Timestamp:           timestamp,
 		APIKeyHash:          hashAPIKey(*apiKey),
-		Provider:            toString(findFirst(parsed, "provider", "provider_name")),
+		Provider:            provider,
 		Model:               toString(findFirst(parsed, "model", "model_name")),
 		Endpoint:            toString(findFirst(parsed, "endpoint", "path", "route")),
 		Source:              source,
@@ -1547,7 +1695,14 @@ func normalizeUsage(raw []byte) (normalizedUsage, error) {
 		ReasoningTokens:     reasoning,
 		TotalTokens:         total,
 		DedupeKey:           dedupeKey,
-		RawJSON:             string(canonical),
+		RawJSON:             rawJSONStr,
+		ServiceTier:         rawMeta.ServiceTier,
+		AuthType:            rawMeta.AuthType,
+		RequestedModel:      rawMeta.RequestedModel,
+		ResolvedModel:       rawMeta.ResolvedModel,
+		ResponseModel:       rawMeta.ResponseModel,
+		FailStatusCode:      rawMeta.FailStatusCode,
+		FailSummary:         rawMeta.FailSummary,
 	}, nil
 }
 

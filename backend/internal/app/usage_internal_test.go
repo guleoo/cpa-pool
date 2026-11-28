@@ -68,7 +68,7 @@ func TestNormalizeUsageKeepsLegacyTokenFallbacks(t *testing.T) {
 }
 
 func TestSaveUsageMessageStoresReasoningEffortAndTTFT(t *testing.T) {
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 	app, err := New()
 	if err != nil {
 		t.Fatalf("New() failed: %v", err)
@@ -98,7 +98,7 @@ func TestSaveUsageMessageStoresReasoningEffortAndTTFT(t *testing.T) {
 }
 
 func TestSaveUsageMessageIgnoresZeroTTFT(t *testing.T) {
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 	app, err := New()
 	if err != nil {
 		t.Fatalf("New() failed: %v", err)

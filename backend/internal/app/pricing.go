@@ -373,7 +373,7 @@ func (a *App) modelCatalogAPIKeys(ctx context.Context) ([]modelCatalogAPIKey, er
 		       u.username, u.nickname
 		FROM user_api_keys k
 		INNER JOIN users u ON u.id = k.user_id
-		WHERE u.disabled_at IS NULL AND u.quota_paused_at IS NULL
+		WHERE u.disabled_at IS NULL
 		ORDER BY lower(u.username), lower(k.description), k.api_key_hash
 	`)
 	if err != nil {
@@ -538,6 +538,7 @@ func (a *App) createPrice(ctx context.Context, payload modelPricePayload) (Model
 		return ModelPrice{}, err
 	}
 	id, _ := result.LastInsertId()
+	a.bumpUsageRev()
 	return a.getPrice(ctx, int(id))
 }
 
@@ -564,6 +565,7 @@ func (a *App) updatePrice(ctx context.Context, id int, payload modelPricePayload
 	if affected == 0 {
 		return ModelPrice{}, notFoundError("模型价格不存在")
 	}
+	a.bumpUsageRev()
 	return a.getPrice(ctx, id)
 }
 
@@ -576,6 +578,7 @@ func (a *App) deletePrice(ctx context.Context, id int) error {
 	if affected == 0 {
 		return notFoundError("模型价格不存在")
 	}
+	a.bumpUsageRev()
 	return nil
 }
 

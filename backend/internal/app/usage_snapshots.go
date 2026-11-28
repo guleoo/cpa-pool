@@ -3,16 +3,13 @@ package app
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"log"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// A row has exactly six grouping dimensions. Status and historical display
-// labels are measures inside the row; renaming a key never creates a new group.
+// Each columnar row in usage_snapshots holds one (day, user, key_hash, provider, model, endpoint, failed, description) bucket.
 type snapshotBucket struct {
 	Failed                                                                      bool
 	Requests, Input, Output, Cached, CacheRead, CacheCreation, Reasoning, Total int
@@ -44,7 +41,7 @@ func snapshotCutoff(now time.Time, days int) time.Time {
 }
 
 // Archiving and ingestion share the lock through billing completion. Querying
-// combined statistics uses it too so the move cannot double-count or lose rows.
+// combined statistics uses RLock so the move cannot double-count or lose rows.
 func (a *App) archiveUsage(ctx context.Context, now time.Time) error {
 	if err := lockUsageForCollector(ctx, &a.snapshotMu); err != nil {
 		return err
@@ -64,7 +61,7 @@ func (a *App) archiveUsage(ctx context.Context, now time.Time) error {
 		if err := lockUsageForCollector(ctx, &a.usageMu); err != nil {
 			return err
 		}
-		rows, err := a.db.QueryContext(ctx, usageRecordSelectSQL("raw_json")+` WHERE timestamp<? AND id>? ORDER BY id LIMIT 1000`, dbTime(cutoff), lastID)
+		rows, err := a.db.QueryContext(ctx, usageRecordSelectSQL()+` WHERE timestamp<? AND id>? ORDER BY id LIMIT 1000`, dbTime(cutoff), lastID)
 		if err != nil {
 			a.usageMu.Unlock()
 			return err
@@ -98,42 +95,68 @@ func (a *App) archiveUsageBatch(ctx context.Context, records []UsageRecord, pric
 	if err != nil {
 		return err
 	}
+
+	ids := make([]any, 0, len(records))
+	for _, r := range records {
+		ids = append(ids, r.ID)
+	}
+
+	// Batch-detect any records in this batch with pending user/key billing.
+	pendingBillingIDs := map[int]bool{}
+	pendingRows, err := tx.QueryContext(ctx, `
+		SELECT r.id FROM usage_records r WHERE r.id IN (`+snapshotIDMarks(len(ids))+`) AND (
+			EXISTS(
+				SELECT 1 FROM api_key_quota_hashes h JOIN api_key_quotas q ON q.id=h.quota_id
+				WHERE h.api_key_hash=r.api_key_hash AND q.started_at IS NOT NULL AND r.created_at>=q.started_at
+				  AND NOT EXISTS(SELECT 1 FROM api_key_quota_charges c WHERE c.dedupe_key=r.dedupe_key)
+			) OR EXISTS(
+				SELECT 1 FROM plan_members pm
+				JOIN plans p ON p.id=pm.plan_id
+				JOIN users u ON u.id=pm.user_id
+				WHERE u.username=r.usage_username AND p.enabled=1 AND r.quota_settled=0
+				  AND NOT EXISTS(SELECT 1 FROM plan_charges pc WHERE pc.dedupe_key=r.dedupe_key)
+			)
+		)
+	`, ids...)
+	if err != nil {
+		return err
+	}
+	for pendingRows.Next() {
+		var recID int
+		if err := pendingRows.Scan(&recID); err != nil {
+			pendingRows.Close()
+			return err
+		}
+		pendingBillingIDs[recID] = true
+	}
+	if err := pendingRows.Err(); err != nil {
+		pendingRows.Close()
+		return err
+	}
+	pendingRows.Close()
+
 	groups := map[snapshotKey][]snapshotBucket{}
+	archivedRecords := make([]UsageRecord, 0, len(records))
+	archivedIDs := make([]any, 0, len(records))
+	archivedDays := map[string]bool{}
+
 	for _, r := range records {
 		covered, exists := coveredByID[r.ID]
 		if !exists {
 			continue
 		}
-		// Billing can fail independently of ingestion. Never remove a pending charge.
-		var charge snapshotCharge
-		var unpriced bool
-		chargeErr := tx.QueryRowContext(ctx, `SELECT user_id, quota_month, amount_usd, monthly_deducted_usd, lifetime_deducted_usd, unpriced FROM user_quota_charges WHERE usage_record_id=?`, r.ID).Scan(&charge.UserID, &charge.Month, &charge.Amount, &charge.MonthlyDeducted, &charge.LifetimeDeducted, &unpriced)
-		if chargeErr != nil && chargeErr != sql.ErrNoRows {
-			return chargeErr
+		if pendingBillingIDs[r.ID] {
+			continue
 		}
-		if chargeErr == sql.ErrNoRows && r.UsageUsername != nil {
-			var limited bool
-			e := tx.QueryRowContext(ctx, `SELECT (u.quota_lifetime_usd IS NOT NULL OR u.quota_monthly_usd IS NOT NULL)
- AND (u.quota_started_at IS NULL OR r.created_at >= u.quota_started_at)
- FROM users u JOIN usage_records r ON r.id=? WHERE u.username=?`, r.ID, *r.UsageUsername).Scan(&limited)
-			if e != nil && e != sql.ErrNoRows {
-				return e
-			}
-			if limited {
-				continue
+		if r.KeyHash == "" {
+			var raw sql.NullString
+			if err := tx.QueryRowContext(ctx, `SELECT raw_json FROM usage_record_payloads WHERE usage_record_id=?`, r.ID).Scan(&raw); err == nil && raw.Valid {
+				r.RawJSON = raw.String
 			}
 		}
 		key, err := snapshotRecordKey(r)
 		if err != nil {
 			return err
-		}
-		keyHash := key.Key
-		var pendingKeyCharge bool
-		if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM api_key_quota_hashes h JOIN api_key_quotas q ON q.id=h.quota_id JOIN usage_records r ON r.id=? WHERE h.api_key_hash=? AND q.started_at IS NOT NULL AND r.created_at>=q.started_at AND NOT EXISTS(SELECT 1 FROM api_key_quota_charges c WHERE c.dedupe_key=r.dedupe_key))`, r.ID, keyHash).Scan(&pendingKeyCharge); e != nil {
-			return e
-		}
-		if pendingKeyCharge {
-			continue
 		}
 		buckets, index, err := snapshotRecordBucket(ctx, tx, groups, key, r, true, covered)
 		if err != nil {
@@ -143,64 +166,65 @@ func (a *App) archiveUsageBatch(ctx context.Context, records []UsageRecord, pric
 		if !covered {
 			accumulateSnapshotRecord(b, r, prices)
 		}
-		if chargeErr == nil {
-			if b.Charges == nil {
-				b.Charges = map[string]snapshotCharge{}
-			}
-			ck := strconv.Itoa(charge.UserID) + ":" + charge.Month
-			old := b.Charges[ck]
-			old.UserID = charge.UserID
-			old.Month = charge.Month
-			old.Records++
-			old.Amount = mathRound(old.Amount+charge.Amount, 8)
-			old.MonthlyDeducted = mathRound(old.MonthlyDeducted+charge.MonthlyDeducted, 8)
-			old.LifetimeDeducted = mathRound(old.LifetimeDeducted+charge.LifetimeDeducted, 8)
-			if unpriced {
-				old.Unpriced++
-			}
-			b.Charges[ck] = old
-		}
 		groups[key] = buckets
 		if _, err = tx.ExecContext(ctx, `INSERT INTO usage_archive_dedup(dedupe_key) VALUES (?)`, r.DedupeKey); err != nil {
 			return err
 		}
-		if err = archiveCredentialUsage(ctx, tx, []UsageRecord{r}, prices); err != nil {
+		archivedRecords = append(archivedRecords, r)
+		archivedIDs = append(archivedIDs, r.ID)
+		archivedDays[key.Day] = true
+	}
+
+	if len(archivedRecords) > 0 {
+		if err = archiveCredentialUsage(ctx, tx, archivedRecords, prices); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `DELETE FROM user_quota_charges WHERE usage_record_id=?`, r.ID); err != nil {
+		marks := snapshotIDMarks(len(archivedIDs))
+		if _, err = tx.ExecContext(ctx, `DELETE FROM usage_record_payloads WHERE usage_record_id IN (`+marks+`)`, archivedIDs...); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO usage_snapshot_days(day,details_complete,updated_at) VALUES(?,0,?) ON CONFLICT(day) DO UPDATE SET details_complete=0,updated_at=excluded.updated_at`, key.Day, dbTime(now)); err != nil {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM usage_records WHERE id IN (`+marks+`)`, archivedIDs...); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `DELETE FROM usage_records WHERE id=?`, r.ID); err != nil {
-			return err
+		nowStr := dbTime(now)
+		for day := range archivedDays {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO usage_snapshot_days(day,details_complete,updated_at) VALUES(?,0,?) ON CONFLICT(day) DO UPDATE SET details_complete=0,updated_at=excluded.updated_at`, day, nowStr); err != nil {
+				return err
+			}
 		}
 	}
+
 	if err := writeSnapshotGroups(ctx, tx, groups, now); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if len(archivedRecords) > 0 {
+		a.bumpUsageRev()
+	}
+	return nil
 }
 
-// A daily bucket cannot answer a partial historical day. Normalize only the
-// archived portion; the retained portion keeps its original time precision.
-func (a *App) normalizeSnapshotFilters(ctx context.Context, filters UsageFilters) (UsageFilters, error) {
-	if filters.SourceKey != nil || filters.RequestID != nil {
-		return filters, nil
-	}
+func (a *App) snapshotEndBoundary(ctx context.Context) (time.Time, bool, error) {
 	var last sql.NullString
-	if err := a.db.QueryRowContext(ctx, `SELECT max(day) FROM usage_snapshots`).Scan(&last); err != nil {
-		return filters, err
+	if err := a.readConn().QueryRowContext(ctx, `SELECT max(day) FROM usage_snapshots`).Scan(&last); err != nil {
+		return time.Time{}, false, err
 	}
-	if !last.Valid {
-		return filters, nil
+	if !last.Valid || strings.TrimSpace(last.String) == "" {
+		return time.Time{}, false, nil
 	}
 	lastDay, err := time.ParseInLocation("2006-01-02", last.String, appTimeLocation)
 	if err != nil {
-		return filters, err
+		return time.Time{}, false, err
 	}
-	endOfSnapshots := lastDay.AddDate(0, 0, 1)
+	return lastDay.AddDate(0, 0, 1), true, nil
+}
+
+func normalizeSnapshotFiltersWithBoundary(filters UsageFilters, endOfSnapshots time.Time, hasSnapshots bool) UsageFilters {
+	if !hasSnapshots || filters.SourceKey != nil || filters.RequestID != nil {
+		return filters
+	}
 	if filters.Start != nil && filters.Start.Before(endOfSnapshots) {
 		day := snapshotMidnight(*filters.Start)
 		filters.Start = &day
@@ -212,87 +236,144 @@ func (a *App) normalizeSnapshotFilters(ctx context.Context, filters UsageFilters
 		}
 		filters.End = &day
 	}
-	return filters, nil
+	return filters
 }
 
-func (a *App) snapshotUsageRecords(ctx context.Context, f UsageFilters) ([]UsageRecord, error) {
-	if f.SourceKey != nil || f.RequestID != nil {
-		return nil, nil
+// A daily bucket cannot answer a partial historical day. Normalize only the
+// archived portion; the retained portion keeps its original time precision.
+func (a *App) normalizeSnapshotFilters(ctx context.Context, filters UsageFilters) (UsageFilters, error) {
+	if filters.SourceKey != nil || filters.RequestID != nil {
+		return filters, nil
 	}
-	query := `SELECT day,usage_username,api_key_hash,provider,model,endpoint,aggregates_json FROM usage_snapshots WHERE 1=1`
+	endOfSnapshots, hasSnapshots, err := a.snapshotEndBoundary(ctx)
+	if err != nil {
+		return filters, err
+	}
+	return normalizeSnapshotFiltersWithBoundary(filters, endOfSnapshots, hasSnapshots), nil
+}
+
+func snapshotWhere(f UsageFilters) (string, []any) {
+	clauses := []string{"1=1"}
 	args := []any{}
 	if f.Start != nil {
-		query += ` AND day>=?`
+		clauses = append(clauses, "day>=?")
 		args = append(args, snapshotMidnight(*f.Start).Format("2006-01-02"))
 	}
 	if f.End != nil {
-		query += ` AND day<?`
+		clauses = append(clauses, "day<?")
 		args = append(args, f.End.In(appTimeLocation).Format("2006-01-02"))
 	}
 	if f.UsageUsername != nil {
-		query += ` AND usage_username=?`
+		clauses = append(clauses, "usage_username=?")
 		args = append(args, *f.UsageUsername)
 	}
 	if f.UnknownUser {
-		query += ` AND TRIM(COALESCE(usage_username, '')) IN ('', '未绑定')`
+		clauses = append(clauses, "TRIM(COALESCE(usage_username, '')) IN ('', '未绑定')")
 	}
 	if f.APIKeyHash != nil {
-		query += ` AND api_key_hash=?`
+		clauses = append(clauses, "api_key_hash=?")
 		args = append(args, *f.APIKeyHash)
 	}
+	if f.APIKeyDescription != nil {
+		clauses = append(clauses, "api_key_description=?")
+		args = append(args, *f.APIKeyDescription)
+	}
+	if f.UnknownKey {
+		clauses = append(clauses, "TRIM(COALESCE(api_key_description, '')) IN ('', '未绑定')")
+	}
 	if f.Provider != nil {
-		query += ` AND provider=?`
+		clauses = append(clauses, "provider=?")
 		args = append(args, *f.Provider)
 	}
 	if f.Model != nil {
-		query += ` AND model=?`
+		clauses = append(clauses, "model=?")
 		args = append(args, *f.Model)
 	}
 	if f.Endpoint != nil {
-		query += ` AND endpoint=?`
+		clauses = append(clauses, "endpoint=?")
 		args = append(args, *f.Endpoint)
 	}
-	query += ` ORDER BY day,usage_username,api_key_hash,provider,model,endpoint`
-	rows, err := a.db.QueryContext(ctx, query, args...)
+	if f.Failed != nil {
+		clauses = append(clauses, "failed=?")
+		args = append(args, *f.Failed)
+	}
+	return "WHERE " + strings.Join(clauses, " AND "), args
+}
+
+func (a *App) streamSnapshotUsageRecords(ctx context.Context, f UsageFilters, visit func(UsageRecord)) error {
+	if f.SourceKey != nil || f.RequestID != nil {
+		return nil
+	}
+	where, args := snapshotWhere(f)
+	query := `SELECT day, usage_username, api_key_hash, provider, model, endpoint, failed, api_key_description,
+		requests, input_tokens, output_tokens, cached_tokens, cache_read_tokens, cache_creation_tokens,
+		reasoning_tokens, total_tokens, cost_usd, unpriced_count, ttft_sum, ttft_count, first_at, last_at
+		FROM usage_snapshots ` + where + ` AND requests > 0`
+	rows, err := a.readConn().QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
-	result := []UsageRecord{}
 	for rows.Next() {
 		var key snapshotKey
-		var raw string
-		if err := rows.Scan(&key.Day, &key.User, &key.Key, &key.Provider, &key.Model, &key.Endpoint, &raw); err != nil {
-			return nil, err
-		}
-		var buckets []snapshotBucket
-		if err := json.Unmarshal([]byte(raw), &buckets); err != nil {
-			return nil, err
+		var failed bool
+		var desc, firstAtStr, lastAtStr string
+		var requests, input, output, cached, cacheRead, cacheCreation, reasoning, total, unpriced, ttftCount int
+		var cost, ttftSum float64
+		if err := rows.Scan(&key.Day, &key.User, &key.Key, &key.Provider, &key.Model, &key.Endpoint, &failed, &desc,
+			&requests, &input, &output, &cached, &cacheRead, &cacheCreation, &reasoning, &total,
+			&cost, &unpriced, &ttftSum, &ttftCount, &firstAtStr, &lastAtStr); err != nil {
+			return err
 		}
 		day, err := time.ParseInLocation("2006-01-02", key.Day, appTimeLocation)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		for _, b := range buckets {
-			if b.Requests == 0 || (f.Failed != nil && *f.Failed != b.Failed) {
-				continue
-			}
-			if f.APIKeyDescription != nil && b.Description != *f.APIKeyDescription {
-				continue
-			}
-			if f.UnknownKey && strings.TrimSpace(b.Description) != "" && strings.TrimSpace(b.Description) != "未绑定" {
-				continue
-			}
-			cost := b.Cost
-			ttft := b.TTFTSum
-			r := UsageRecord{Timestamp: day, UsageUsername: stringPtrNonEmpty(key.User), APIKeyDescription: stringPtrNonEmpty(b.Description), KeyHash: key.Key,
-				Provider: stringPtrNonEmpty(key.Provider), Model: stringPtrNonEmpty(key.Model), Endpoint: stringPtrNonEmpty(key.Endpoint), Failed: b.Failed, Snapshot: true, RecordCount: b.Requests,
-				InputTokens: b.Input, OutputTokens: b.Output, CachedTokens: b.Cached, CacheReadTokens: b.CacheRead, CacheCreationTokens: b.CacheCreation,
-				ReasoningTokens: b.Reasoning, TotalTokens: b.Total, FrozenCostUSD: &cost, UnpricedCount: b.Unpriced, TTFTMS: &ttft, TTFTSamples: b.TTFTCount, SnapshotFirstAt: &b.First, SnapshotLastAt: &b.Last}
-			result = append(result, r)
+		var firstPtr, lastPtr *time.Time
+		if t, ok := parseDBTime(firstAtStr); ok {
+			firstPtr = &t
 		}
+		if t, ok := parseDBTime(lastAtStr); ok {
+			lastPtr = &t
+		}
+		c := cost
+		ttft := ttftSum
+		r := UsageRecord{
+			Timestamp:           day,
+			UsageUsername:       stringPtrNonEmpty(key.User),
+			APIKeyDescription:   stringPtrNonEmpty(desc),
+			KeyHash:             key.Key,
+			Provider:            stringPtrNonEmpty(key.Provider),
+			Model:               stringPtrNonEmpty(key.Model),
+			Endpoint:            stringPtrNonEmpty(key.Endpoint),
+			Failed:              failed,
+			Snapshot:            true,
+			RecordCount:         requests,
+			InputTokens:         input,
+			OutputTokens:        output,
+			CachedTokens:        cached,
+			CacheReadTokens:     cacheRead,
+			CacheCreationTokens: cacheCreation,
+			ReasoningTokens:     reasoning,
+			TotalTokens:         total,
+			FrozenCostUSD:       &c,
+			UnpricedCount:       unpriced,
+			TTFTMS:              &ttft,
+			TTFTSamples:         ttftCount,
+			SnapshotFirstAt:     firstPtr,
+			SnapshotLastAt:      lastPtr,
+		}
+		visit(r)
 	}
-	return result, rows.Err()
+	return rows.Err()
+}
+
+func (a *App) snapshotUsageRecords(ctx context.Context, f UsageFilters) ([]UsageRecord, error) {
+	result := []UsageRecord{}
+	err := a.streamSnapshotUsageRecords(ctx, f, func(r UsageRecord) {
+		result = append(result, r)
+	})
+	return result, err
 }
 
 func stringPtrNonEmpty(s string) *string {
@@ -319,8 +400,6 @@ func (r *UsageSnapshotRunner) Start(ctx context.Context) {
 	r.done = make(chan struct{})
 	go func() {
 		defer close(r.done)
-		// Covered flags and snapshot rows commit together, so catch-up can run
-		// without blocking HTTP startup or exposing overlapping statistics.
 		r.tick(ctx, time.Now())
 		timer := time.NewTicker(30 * time.Second)
 		defer timer.Stop()
@@ -367,7 +446,7 @@ func (r *UsageSnapshotRunner) tick(ctx context.Context, now time.Time) {
 		return
 	}
 	var last string
-	if err = r.app.db.QueryRowContext(ctx, `SELECT last_run_day FROM usage_snapshot_state WHERE id=1`).Scan(&last); err != nil {
+	if err = r.app.readConn().QueryRowContext(ctx, `SELECT last_run_day FROM usage_snapshot_state WHERE id=1`).Scan(&last); err != nil {
 		r.logError(err)
 		return
 	}

@@ -133,10 +133,15 @@ func (a *App) updateAPIKeyQuota(ctx context.Context, userID int, hash string, li
 	// Accounting is already committed. A failed CPA call is visible in status
 	// and retried by the runner, without discarding the saved limit.
 	_ = a.syncAPIKeyQuotas(ctx, id)
+	a.bumpRouterRulesAndPushAsync(ctx)
 	return a.keySummaryByHash(ctx, hash, key.APIKey)
 }
 
 func (a *App) applyAPIKeyQuotaCharge(ctx context.Context, r UsageRecord) error {
+	return a.applyAPIKeyQuotaChargeWithPrices(ctx, r, nil)
+}
+
+func (a *App) applyAPIKeyQuotaChargeWithPrices(ctx context.Context, r UsageRecord, cachedPrices *map[[2]string]ModelPrice) error {
 	hash := r.KeyHash
 	if hash == "" {
 		n, err := normalizeUsage([]byte(r.RawJSON))
@@ -153,7 +158,7 @@ func (a *App) applyAPIKeyQuotaCharge(ctx context.Context, r UsageRecord) error {
 	if err != nil {
 		return err
 	}
-	prices, err := a.priceMap(ctx)
+	prices, err := a.loadPriceMapOnce(ctx, cachedPrices)
 	if err != nil {
 		return err
 	}
@@ -195,6 +200,7 @@ func (a *App) applyAPIKeyQuotaCharge(ctx context.Context, r UsageRecord) error {
 	}
 	if needsPause {
 		_ = a.syncAPIKeyQuotas(ctx, id)
+		a.bumpRouterRulesAndPushAsync(ctx)
 	}
 	return nil
 }
@@ -241,11 +247,7 @@ func (a *App) syncAPIKeyQuotas(ctx context.Context, onlyID string) error {
 		if e != nil {
 			return e
 		}
-		user, e = a.ensureQuotaMonth(ctx, user)
-		if e != nil {
-			return e
-		}
-		bindings[i].paused = bindings[i].paused || user.DisabledAt != nil || user.QuotaPausedAt != nil || !quotaHasAvailable(user)
+		bindings[i].paused = bindings[i].paused || user.DisabledAt != nil
 	}
 	cfg, err := a.apiKeySyncConfig(ctx)
 	if err == nil {
@@ -320,12 +322,10 @@ func (a *App) syncAPIKeyQuotas(ctx context.Context, onlyID string) error {
 }
 
 // Recover ingestion that committed its detail before a transient billing error.
-// Both ledgers are idempotent. Archived records retain a dedupe tombstone.
+// Uses the partial index on quota_settled = 0 so steady-state background ticks
+// touch 0 rows instead of scanning usage_records.
 func (a *App) recoverQuotaCharges(ctx context.Context) error {
-	rows, err := a.db.QueryContext(ctx, `SELECT r.id FROM usage_records r WHERE
- EXISTS(SELECT 1 FROM api_key_quota_hashes h JOIN api_key_quotas q ON q.id=h.quota_id WHERE h.api_key_hash=r.api_key_hash AND q.started_at IS NOT NULL AND r.created_at>=q.started_at AND NOT EXISTS(SELECT 1 FROM api_key_quota_charges c WHERE c.dedupe_key=r.dedupe_key)) OR
- EXISTS(SELECT 1 FROM users u WHERE u.username=r.usage_username AND (u.quota_lifetime_usd IS NOT NULL OR u.quota_monthly_usd IS NOT NULL) AND (u.quota_started_at IS NULL OR r.created_at>=u.quota_started_at) AND NOT EXISTS(SELECT 1 FROM user_quota_charges c WHERE c.usage_record_id=r.id))
- ORDER BY r.id LIMIT 500`)
+	rows, err := a.db.QueryContext(ctx, `SELECT id FROM usage_records WHERE quota_settled = 0 ORDER BY id LIMIT 500`)
 	if err != nil {
 		return err
 	}
@@ -354,6 +354,9 @@ func (a *App) recoverQuotaCharges(ctx context.Context) error {
 		if e = a.applyQuotaCharge(ctx, r); e != nil {
 			return e
 		}
+		if _, e = a.db.ExecContext(ctx, `UPDATE usage_records SET quota_settled = 1 WHERE id = ?`, id); e != nil {
+			return e
+		}
 	}
 	return nil
 }
@@ -377,15 +380,29 @@ func (r *APIKeyQuotaRunner) Start(parent context.Context) {
 				return
 			}
 			func() {
-				r.app.usageMu.Lock()
-				defer r.app.usageMu.Unlock()
 				runCtx, stop := context.WithTimeout(ctx, 25*time.Second)
 				defer stop()
-				if err := r.app.recoverQuotaCharges(runCtx); err != nil && ctx.Err() == nil {
-					log.Printf("recover API key billing: %v", err)
+
+				// Fast lock-free pre-check on readConn so idle 30s ticks never
+				// acquire usageMu.Lock() or block frontend reads / ingestion.
+				var hasUnsettled, hasSyncTargets bool
+				_ = r.app.readConn().QueryRowContext(runCtx, `SELECT EXISTS(SELECT 1 FROM usage_records WHERE quota_settled = 0)`).Scan(&hasUnsettled)
+				_ = r.app.readConn().QueryRowContext(runCtx, `SELECT EXISTS(SELECT 1 FROM api_key_quotas WHERE started_at IS NOT NULL OR remote_paused OR sync_error IS NOT NULL)`).Scan(&hasSyncTargets)
+				if !hasUnsettled && !hasSyncTargets {
+					return
 				}
-				if err := r.app.syncAPIKeyQuotas(runCtx, ""); err != nil && ctx.Err() == nil {
-					log.Printf("sync API key quotas: %v", err)
+
+				if hasUnsettled {
+					r.app.usageMu.Lock()
+					if err := r.app.recoverQuotaCharges(runCtx); err != nil && ctx.Err() == nil {
+						log.Printf("recover API key billing: %v", err)
+					}
+					r.app.usageMu.Unlock()
+				}
+				if hasSyncTargets {
+					if err := r.app.syncAPIKeyQuotasBackground(runCtx); err != nil && ctx.Err() == nil {
+						log.Printf("sync API key quotas: %v", err)
+					}
 				}
 			}()
 			select {
@@ -396,6 +413,126 @@ func (r *APIKeyQuotaRunner) Start(parent context.Context) {
 		}
 	}()
 }
+func (a *App) syncAPIKeyQuotasBackground(ctx context.Context) error {
+	// Read bindings under a brief read lock, perform remote CPA HTTP sync
+	// WITHOUT holding usageMu so frontend pages and usage ingestion never stall,
+	// then persist sync results directly.
+	a.usageMu.Lock()
+	rows, err := a.db.QueryContext(ctx, `SELECT q.id,k.api_key_hash,k.api_key,k.user_id,q.limit_usd IS NOT NULL AND q.used_usd>=q.limit_usd FROM api_key_quotas q JOIN api_key_quota_hashes h ON h.quota_id=q.id JOIN user_api_keys k ON k.api_key_hash=h.api_key_hash WHERE (q.started_at IS NOT NULL OR q.remote_paused OR q.sync_error IS NOT NULL)`)
+	if err != nil {
+		a.usageMu.Unlock()
+		return err
+	}
+	type binding struct {
+		keyQuotaSync
+		userID  int
+		problem error
+	}
+	var bindings []binding
+	for rows.Next() {
+		var b binding
+		var raw sql.NullString
+		if err = rows.Scan(&b.id, &b.hash, &raw, &b.userID, &b.paused); err != nil {
+			rows.Close()
+			a.usageMu.Unlock()
+			return err
+		}
+		b.raw = nullableString(raw)
+		bindings = append(bindings, b)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		a.usageMu.Unlock()
+		return err
+	}
+	if len(bindings) == 0 {
+		a.usageMu.Unlock()
+		return nil
+	}
+	for i := range bindings {
+		user, e := a.getUser(ctx, bindings[i].userID)
+		if e != nil {
+			a.usageMu.Unlock()
+			return e
+		}
+		bindings[i].paused = bindings[i].paused || user.DisabledAt != nil
+	}
+	a.usageMu.Unlock()
+
+	cfg, err := a.apiKeySyncConfig(ctx)
+	if err == nil {
+		a.remoteKeysMu.Lock()
+		var keys []string
+		keys, err = a.remoteAPIKeys(ctx, cfg)
+		if err == nil {
+			desired := make([]string, 0, len(keys))
+			seen := map[string]bool{}
+			changed := false
+			for _, raw := range keys {
+				hash := hashAPIKey(raw)
+				remove := false
+				for _, b := range bindings {
+					if b.hash == hash && b.paused {
+						remove = true
+						break
+					}
+				}
+				if remove {
+					changed = true
+					continue
+				}
+				desired = append(desired, raw)
+				seen[hash] = true
+			}
+			for i := range bindings {
+				b := &bindings[i]
+				if !b.paused && !seen[b.hash] {
+					if b.raw == nil {
+						b.problem = errors.New("密钥值缺失，无法恢复，请重新绑定")
+						continue
+					}
+					desired = append(desired, *b.raw)
+					seen[b.hash] = true
+					changed = true
+				}
+			}
+			if err == nil && changed {
+				err = a.putRemoteAPIKeys(ctx, cfg, desired)
+			}
+		}
+		a.remoteKeysMu.Unlock()
+	}
+
+	var problems []error
+	if err != nil {
+		problems = append(problems, err)
+	}
+	for _, b := range bindings {
+		issue := err
+		if issue == nil {
+			issue = b.problem
+		}
+		if b.problem != nil {
+			problems = append(problems, b.problem)
+		}
+		if issue != nil {
+			message := issue.Error()
+			if len(message) > 1000 {
+				message = message[:1000]
+			}
+			if _, e := a.db.ExecContext(ctx, `UPDATE api_key_quotas SET sync_error=? WHERE id=?`, message, b.id); e != nil {
+				return e
+			}
+		} else {
+			if _, e := a.db.ExecContext(ctx, `UPDATE api_key_quotas SET remote_paused=?,sync_error=NULL WHERE id=?`, b.paused, b.id); e != nil {
+				return e
+			}
+		}
+	}
+	return errors.Join(problems...)
+}
+
 func (r *APIKeyQuotaRunner) Stop() {
 	if r.cancel != nil {
 		r.cancel()

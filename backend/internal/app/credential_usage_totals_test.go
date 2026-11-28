@@ -2,15 +2,12 @@ package app
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
 	"testing"
 	"time"
-
-	backendMigrations "cpa-helper/backend/migrations"
 )
 
 func credentialTotalsMessage(t *testing.T, a *App, id, index, source, provider string, at time.Time, failed bool) UsageRecord {
@@ -145,24 +142,16 @@ func TestCredentialTotalsSurviveArchivePriceChangesAndRestart(t *testing.T) {
 
 func legacyCredentialTotalsDB(t *testing.T) *App {
 	t.Helper()
-	db, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
+	a := newSnapshotTestApp(t)
+	if _, err := a.db.Exec(`
+		INSERT INTO usage_snapshots(day,usage_username,api_key_hash,provider,model,endpoint,failed,api_key_description,requests,cost_usd,updated_at)
+		VALUES('2026-10-01','snapshot-member','','openai','snapshot-model','',0,'',2,0.00044,'2026-10-02T02:00:00+08:00');
+		INSERT INTO usage_archive_dedup(dedupe_key,credential_accounted,credential_legacy) VALUES('legacy-1',0,1),('legacy-2',0,1);
+		UPDATE credential_usage_coverage SET legacy_requests=2 WHERE id=1;
+	`); err != nil {
 		t.Fatal(err)
 	}
-	db.SetMaxOpenConns(1)
-	t.Cleanup(func() { db.Close() })
-	if _, err := db.Exec(`CREATE TABLE usage_archive_dedup(dedupe_key TEXT PRIMARY KEY);CREATE TABLE usage_snapshots(aggregates_json TEXT);INSERT INTO usage_snapshots VALUES('[{"Requests":2,"Cost":0.00044}]');INSERT INTO usage_archive_dedup VALUES('legacy-1'),('legacy-2');`); err != nil {
-		t.Fatal(err)
-	}
-	migration, err := backendMigrations.FS.ReadFile("202611180001_credential_usage_totals.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	up := strings.Split(string(migration), "-- +goose Down")[0]
-	if _, err := db.Exec(up); err != nil {
-		t.Fatal(err)
-	}
-	return &App{db: db}
+	return a
 }
 
 func TestCredentialLegacyBackfillClaimsOverlapOnceAndOnlyMarksCompleteWhenCovered(t *testing.T) {
@@ -224,10 +213,10 @@ func TestCredentialLegacyBackfillClaimsOverlapOnceAndOnlyMarksCompleteWhenCovere
 	if err != nil || coverage.Incomplete || requests != 2 || math.Abs(cost-.00044) > 1e-10 || firstText != dbTime(first) || lastText != dbTime(two.Timestamp) {
 		t.Fatalf("overlap/replay coverage=%+v requests=%d cost=%v dates=%s/%s err=%v", coverage, requests, cost, firstText, lastText, err)
 	}
-	var snapshot string
-	a.db.QueryRow(`SELECT aggregates_json FROM usage_snapshots`).Scan(&snapshot)
-	if snapshot != `[{"Requests":2,"Cost":0.00044}]` {
-		t.Fatal("legacy snapshot changed")
+	var snapRequests int
+	var snapCost float64
+	if err := a.db.QueryRow(`SELECT requests, cost_usd FROM usage_snapshots`).Scan(&snapRequests, &snapCost); err != nil || snapRequests != 2 || math.Abs(snapCost-0.00044) > 1e-10 {
+		t.Fatalf("legacy snapshot changed: %d/%v err=%v", snapRequests, snapCost, err)
 	}
 }
 
@@ -267,7 +256,7 @@ func TestCredentialTotalsRollbackWithSnapshotTransaction(t *testing.T) {
 	if err := a.archiveUsage(context.Background(), today); err == nil {
 		t.Fatal("expected snapshot write failure")
 	}
-	for table, want := range map[string]int{"usage_records": 1, "usage_archive_dedup": 0, "usage_snapshots": 0, "credential_usage_totals": 0, "api_key_quota_charges": 0, "user_quota_charges": 0} {
+	for table, want := range map[string]int{"usage_records": 1, "usage_archive_dedup": 0, "usage_snapshots": 0, "credential_usage_totals": 0, "api_key_quota_charges": 0} {
 		if got := snapshotCount(t, a, table); got != want {
 			t.Fatalf("%s=%d want%d after archive rollback", table, got, want)
 		}

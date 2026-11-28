@@ -367,6 +367,9 @@ func (a *App) handleSettings(w http.ResponseWriter, r *http.Request) error {
 		if payload.CPAEntryURL != nil {
 			cfg.CPAEntryURL = *payload.CPAEntryURL
 		}
+		if payload.CLIProxyURL != nil || payload.ManagementKey != nil {
+			a.clearCPAVersionCache()
+		}
 		if err := a.saveConfig(r.Context(), cfg); err != nil {
 			return err
 		}
@@ -419,6 +422,7 @@ func (a *App) handleUISettings(w http.ResponseWriter, r *http.Request) error {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"cpa_entry_url": cfg.CPAEntryURL,
+		"cpa_version":   a.resolveCPAVersion(r.Context(), cfg, false),
 	})
 	return nil
 }
@@ -491,13 +495,6 @@ func (a *App) testCurrentUserModelRequest(ctx context.Context, user *AuthUser, p
 	}
 	if apiKey.Quota.Exhausted {
 		return modelRequestTestResponse{}, conflictError("API KEY 额度已用尽")
-	}
-	quota, err := a.userQuotaStatus(ctx, user.ID)
-	if err != nil {
-		return modelRequestTestResponse{}, err
-	}
-	if !quota.CanCreateKeys {
-		return modelRequestTestResponse{}, conflictError("用户额度已用尽")
 	}
 	if apiKey.APIKey == nil || strings.TrimSpace(*apiKey.APIKey) == "" {
 		return modelRequestTestResponse{}, conflictError("当前 API KEY 缺少完整密钥，无法发起测试")
@@ -872,6 +869,7 @@ func (a *App) handleCollectorStatus(w http.ResponseWriter, r *http.Request) erro
 		"last_error":             state.LastError,
 		"remote_enabled":         state.RemoteEnabled,
 		"records_collected":      state.RecordsCollected,
+		"cpa_version":            a.resolveCPAVersion(r.Context(), cfg, true),
 	})
 	return nil
 }

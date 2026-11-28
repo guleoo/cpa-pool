@@ -96,8 +96,8 @@ func credentialUsageAggregateSQL(where string) string {
 	creation := "max(u.cache_creation_tokens,0)"
 	aggregateInput := "CASE WHEN " + claude + " THEN " + input + "+" + read + "+" + creation + " ELSE " + input + " END"
 	long := "p.threshold IS NOT NULL AND (" + aggregateInput + ")>p.threshold"
-	// Only requests that could use a Fast rate need JSON parsing at all.
-	tier := "CASE WHEN p.fast_enabled=1 AND NOT (coalesce(" + long + ",0)) THEN " + credentialUsageTierSQL() + " ELSE '' END"
+	// Use the materialized service_tier column directly (zero raw_json parsing).
+	tier := "lower(coalesce(u.service_tier,''))"
 	rates := make([]string, 0, 4)
 	for _, field := range []string{"input", "output", "cache", "creation"} {
 		rates = append(rates, "CASE WHEN is_long THEN coalesce(long_"+field+","+field+"_rate) WHEN fast_enabled=1 AND tier IN ('fast','priority') THEN coalesce(fast_"+field+","+field+"_rate) ELSE "+field+"_rate END AS effective_"+field)
@@ -140,7 +140,7 @@ func (a *App) accumulateCredentialDetails(ctx context.Context, items []credentia
 	}
 	detailCounts := make([]int, len(items))
 	arguments := append([]any{string(encoded)}, args...)
-	rows, err := a.db.QueryContext(ctx, credentialUsageAggregateSQL(where), arguments...)
+	rows, err := a.readConn().QueryContext(ctx, credentialUsageAggregateSQL(where), arguments...)
 	if err != nil {
 		return err
 	}
@@ -185,7 +185,7 @@ func (a *App) loadCredentialRecent(ctx context.Context, items []credentialItem, 
 	if remaining == 0 {
 		return nil
 	}
-	rows, err := a.db.QueryContext(ctx, `SELECT provider,auth_index,source_account,auth,source,failed FROM usage_records WHERE `+where+` ORDER BY timestamp DESC,id DESC`, args...)
+	rows, err := a.readConn().QueryContext(ctx, `SELECT provider,auth_index,source_account,auth,source,failed FROM usage_records WHERE `+where+` ORDER BY timestamp DESC,id DESC`, args...)
 	if err != nil {
 		return err
 	}

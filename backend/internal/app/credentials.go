@@ -1,21 +1,20 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
-	"mime/multipart"
 	"net/http"
-	"net/url"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"cpa-pool/backend/internal/pool"
 )
 
 type CredentialTarget struct {
@@ -60,6 +59,32 @@ type credentialItem struct {
 func (item credentialItem) target() CredentialTarget {
 	return CredentialTarget{ID: item.ID, Name: item.Name, AuthIndex: item.AuthIndex}
 }
+func extractObjectList(payload any, keys []string) []map[string]any {
+	if items, ok := payload.([]any); ok {
+		return mapItems(items)
+	}
+	object, ok := payload.(map[string]any)
+	if !ok {
+		return []map[string]any{}
+	}
+	for _, key := range keys {
+		if items, ok := object[key].([]any); ok {
+			return mapItems(items)
+		}
+	}
+	return []map[string]any{}
+}
+
+func mapItems(items []any) []map[string]any {
+	result := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		if object, ok := item.(map[string]any); ok {
+			result = append(result, object)
+		}
+	}
+	return result
+}
+
 func credentialText(v any) string {
 	if v == nil {
 		return ""
@@ -95,25 +120,18 @@ func (a *App) credentialInventory(ctx context.Context) ([]credentialItem, error)
 	return items, err
 }
 func (a *App) fetchCredentialInventory(ctx context.Context) ([]credentialItem, error) {
-	_, body, err := a.cpaManagementRequest(ctx, http.MethodGet, "/v0/management/auth-files", nil, nil)
+	rawFiles, err := a.gateway().ListAuthFiles(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var payload any
-	if json.Unmarshal(body, &payload) != nil {
-		return nil, validationError("凭证列表返回无效 JSON")
-	}
-	objects := extractKeeperObjects(payload, []string{"files", "items", "data"})
-	items := make([]credentialItem, 0, len(objects))
+	items := make([]credentialItem, 0, len(rawFiles))
 	counts := map[string]int{}
-	for _, m := range objects {
-		target := credentialIdentity(m)
-		if target.Name == "" {
+	for _, rf := range rawFiles {
+		if rf.Name == "" {
 			continue
 		}
-		counts[target.Name]++
-		priority, _ := strconv.Atoi(credentialText(m["priority"]))
-		items = append(items, credentialItem{ID: target.ID, Name: target.Name, AuthIndex: target.AuthIndex, Provider: strings.ToLower(credentialFirst(m, "provider", "type")), Account: credentialFirst(m, "email", "account", "account_id", "name"), Plan: credentialSubscriptionPlan(m, strings.ToLower(credentialFirst(m, "provider", "type"))), SubscriptionActiveUntil: credentialTokenSubscriptionUntil(m, strings.ToLower(credentialFirst(m, "provider", "type"))), Note: credentialFirst(m, "note"), Priority: priority, Disabled: credentialBool(m["disabled"]), RuntimeOnly: credentialBool(m["runtime_only"]), Status: credentialFirst(m, "status"), StatusMessage: credentialFirst(m, "status_message"), Created: credentialFirst(m, "created_at", "created"), Stats: credentialStats{Recent: []bool{}}, raw: m})
+		counts[rf.Name]++
+		items = append(items, rawAuthFileToCredentialItem(rf))
 	}
 	for i := range items {
 		items[i].FileCount = counts[items[i].Name]
@@ -230,19 +248,15 @@ func (a *App) handleCredentials(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 func (a *App) credentialAction(ctx context.Context, item credentialItem, action string, fields map[string]any) (any, error) {
-	query := url.Values{"name": {item.Name}}
-	body := map[string]any{"name": item.Name}
-	if item.AuthIndex != "" {
-		body["auth_index"] = item.AuthIndex
-	}
+	targetName := item.Name
 	if id := credentialFirst(item.raw, "id", "runtime_id"); id != "" {
-		body["name"] = id
+		targetName = id
 	}
 	var response []byte
 	var err error
 	switch action {
 	case "detail":
-		_, response, err = a.cpaManagementRequest(ctx, http.MethodGet, "/v0/management/auth-files/download", query, nil)
+		response, err = a.gateway().DownloadAuthFile(ctx, item.Name)
 	case "models":
 		return a.credentialModels(ctx, item)
 	case "quota", "reset-quota":
@@ -267,32 +281,34 @@ func (a *App) credentialAction(ctx context.Context, item credentialItem, action 
 		if item.RuntimeOnly {
 			return nil, validationError("运行时凭证不能删除")
 		}
-		_, response, err = a.cpaManagementRequest(ctx, http.MethodDelete, "/v0/management/auth-files", query, nil)
+		err = a.gateway().DeleteAuthFile(ctx, item.Name)
 	default:
 		if item.RuntimeOnly {
 			return nil, validationError("运行时凭证不能修改")
 		}
-		path := "/v0/management/auth-files/fields"
 		if action != "status" && item.FileCount > 1 && credentialFirst(item.raw, "id", "runtime_id") == "" {
 			return nil, validationError("共享认证文件缺少运行时凭证 ID，无法安全修改单个凭证字段")
 		}
 		if action == "refresh" {
-			body["expired"] = "2000-01-01T00:00:00Z"
-			body["last_refresh"] = "2000-01-01T00:00:00Z"
+			err = a.gateway().RefreshAuthFile(ctx, targetName, item.AuthIndex)
 		} else if action == "status" {
 			disabled, ok := fields["disabled"].(bool)
 			if !ok {
 				return nil, validationError("禁用状态必须是布尔值")
 			}
-			body["disabled"] = disabled
-			path = "/v0/management/auth-files/status"
+			err = a.gateway().SetAuthStatus(ctx, pool.AuthStatusUpdate{
+				Name:      targetName,
+				AuthIndex: item.AuthIndex,
+				Disabled:  disabled,
+			})
 		} else {
 			allowed := map[string]bool{"priority": true, "note": true, "prefix": true, "proxy_url": true, "base_url": true, "websockets": true, "using_api": true, "headers": true, "weight": true, "excluded_models": true, "disable_cooling": true, "request_retry": true}
+			patchFields := map[string]any{}
 			for k, v := range fields {
 				if !allowed[k] {
 					return nil, validationError("不支持的凭证字段：" + k)
 				}
-				body[k] = v
+				patchFields[k] = v
 			}
 			if len(fields) == 0 {
 				return nil, validationError("没有需要保存的字段")
@@ -303,16 +319,45 @@ func (a *App) credentialAction(ctx context.Context, item credentialItem, action 
 					return nil, validationError("优先级必须为整数")
 				}
 			}
+			err = a.gateway().PatchAuthFields(ctx, pool.AuthFieldsPatch{
+				Name:      targetName,
+				AuthIndex: item.AuthIndex,
+				Fields:    patchFields,
+			})
 		}
-		if action != "status" {
-			delete(body, "auth_index") // Fields treats every key except name as metadata.
-		}
-		_, response, err = a.cpaManagementRequest(ctx, http.MethodPatch, path, nil, body)
 	}
 	if err != nil {
 		return nil, err
 	}
 	a.credentialAliasChanged(item, action, fields)
+	if action == "status" || action == "priority" || action == "note" || action == "fields" || action == "delete" || action == "refresh" {
+		if action == "delete" {
+			res := a.normalizeCredentialItemToPool(item)
+			if res.ResourceKey != "" {
+				_, _ = a.db.ExecContext(ctx, `UPDATE pool_resources SET status = 'missing', updated_at = ? WHERE resource_key = ?`, dbTime(time.Now()), res.ResourceKey)
+				a.invalidateRouterSnapshotCache()
+			}
+		} else {
+			updated := item
+			if action == "status" {
+				if d, ok := fields["disabled"].(bool); ok {
+					updated.Disabled = d
+				}
+			}
+			if action == "note" || action == "fields" {
+				if n, ok := fields["note"].(string); ok {
+					updated.Note = n
+				}
+			}
+			if action == "priority" || action == "fields" {
+				if p, ok := fields["priority"].(float64); ok {
+					updated.Priority = int(p)
+				}
+			}
+			_ = a.ensurePoolResourceExists(ctx, a.normalizeCredentialItemToPool(updated))
+			a.invalidateRouterSnapshotCache()
+		}
+	}
 	var value any
 	if len(response) == 0 {
 		return map[string]any{"status": "ok"}, nil
@@ -353,20 +398,7 @@ func (a *App) importCredential(w http.ResponseWriter, r *http.Request) error {
 			return validationError("已存在同名凭证文件，请使用配置编辑")
 		}
 	}
-	var buffer bytes.Buffer
-	writer := multipart.NewWriter(&buffer)
-	part, err := writer.CreateFormFile("file", payload.Name)
-	if err != nil {
-		return err
-	}
-	if _, err = part.Write(payload.Content); err != nil {
-		return err
-	}
-	if err = writer.Close(); err != nil {
-		return err
-	}
-	_, _, err = a.cpaManagementRawRequest(r.Context(), http.MethodPost, "/v0/management/auth-files", nil, &buffer, writer.FormDataContentType())
-	if err != nil {
+	if err := a.gateway().ImportAuthFile(r.Context(), payload.Name, payload.Content); err != nil {
 		return err
 	}
 	a.credentialAliasChanged(credentialItem{}, "import", nil)
@@ -400,7 +432,7 @@ func (a *App) credentialQuota(ctx context.Context, item credentialItem) (any, er
 		headers = map[string]string{"Content-Type": "application/json", "Connect-Protocol-Version": "1"}
 		data = `{"metadata":{"ideName":"chisel","ideVersion":"3000.10.21","apiKey":"$TOKEN$","locale":"en","os":"darwin","extensionVersion":"3000.10.21","clientName":"chisel"}}`
 	case "meta":
-		_, raw, downloadErr := a.cpaManagementRequest(ctx, http.MethodGet, "/v0/management/auth-files/download", url.Values{"name": {item.Name}}, nil)
+		raw, downloadErr := a.gateway().DownloadAuthFile(ctx, item.Name)
 		if downloadErr != nil {
 			return nil, downloadErr
 		}
@@ -433,31 +465,21 @@ func (a *App) credentialQuota(ctx context.Context, item credentialItem) (any, er
 	default:
 		return nil, validationError("此平台尚不提供额度查询")
 	}
-	request := map[string]any{"authIndex": item.AuthIndex, "method": method, "url": target, "header": headers}
-	if data != "" {
-		request["data"] = data
-	}
-	_, raw, err := a.cpaManagementRequest(ctx, http.MethodPost, "/v0/management/api-call", nil, request)
+	proxyResp, err := a.gateway().ProxyAPICall(ctx, pool.ProxyAPICallRequest{
+		AuthIndex: item.AuthIndex,
+		Method:    method,
+		URL:       target,
+		Headers:   headers,
+		Data:      data,
+	})
 	if err != nil {
 		return nil, err
 	}
-	var result struct {
-		StatusCode int             `json:"status_code"`
-		Body       json.RawMessage `json:"body"`
-	}
-	if json.Unmarshal(raw, &result) != nil {
-		return nil, validationError("额度查询返回无效数据")
-	}
-	if result.StatusCode < 200 || result.StatusCode >= 300 {
-		return nil, validationError(fmt.Sprintf("额度查询失败（HTTP %d）", result.StatusCode))
-	}
-	body := result.Body
-	var text string
-	if json.Unmarshal(body, &text) == nil {
-		body = []byte(text)
+	if proxyResp.StatusCode < 200 || proxyResp.StatusCode >= 300 {
+		return nil, validationError(fmt.Sprintf("额度查询失败（HTTP %d）", proxyResp.StatusCode))
 	}
 	var decoded any
-	if json.Unmarshal(body, &decoded) != nil {
+	if json.Unmarshal(proxyResp.Body, &decoded) != nil {
 		return nil, validationError("额度响应不是 JSON")
 	}
 	windows := []map[string]any{}
@@ -466,6 +488,7 @@ func (a *App) credentialQuota(ctx context.Context, item credentialItem) (any, er
 	if err := a.credentialWindowUsage(ctx, item, windows, observed); err != nil {
 		return nil, err
 	}
+	a.observeCredentialWindowForecast(ctx, item, windows, observed)
 	plan, subscriptionUntil := credentialLiveSubscription(decoded, item.Provider)
 	return map[string]any{"plan_type": plan, "subscription_active_until": subscriptionUntil, "observed_at": apiDateTime(observed), "windows": windows, "available": len(windows) > 0, "credits_balance": credentialCreditsBalance(decoded, item.Provider), "reset_credits": a.credentialResetCredits(ctx, item, decoded)}, nil
 }

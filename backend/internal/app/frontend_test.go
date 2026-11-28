@@ -19,7 +19,7 @@ func TestDetectRepoRootFromPrefersProjectAncestor(t *testing.T) {
 	}
 
 	cwd := filepath.Join(root, "backend", "bin")
-	executablePath := filepath.Join(cwd, "cpa-helper.exe")
+	executablePath := filepath.Join(cwd, "cpa-helper-next.exe")
 	got, err := detectRepoRootFrom(cwd, executablePath)
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +32,7 @@ func TestDetectRepoRootFromPrefersProjectAncestor(t *testing.T) {
 func TestDetectRepoRootFromFallsBackToExecutableDir(t *testing.T) {
 	cwd := t.TempDir()
 	releaseDir := t.TempDir()
-	executablePath := filepath.Join(releaseDir, "cpa-helper.exe")
+	executablePath := filepath.Join(releaseDir, "cpa-helper-next.exe")
 
 	got, err := detectRepoRootFrom(cwd, executablePath)
 	if err != nil {

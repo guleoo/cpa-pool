@@ -6,16 +6,15 @@ import (
 	"strings"
 )
 
-// Stream only the fields used by the user list. Historical raw telemetry is
-// neither decoded nor retained, and only today's details need current pricing.
-// Keep the archive lock across detail and snapshot reads as before.
+// Stream only the fields used by the user list using columnar snapshots and
+// materialized scalar columns (zero raw_json, zero JSON decoding).
 func (a *App) streamUserUsageSummaries(ctx context.Context) (map[string]userUsageSummary, error) {
 	prices, err := a.priceMap(ctx)
 	if err != nil {
 		return nil, err
 	}
-	a.usageMu.Lock()
-	defer a.usageMu.Unlock()
+	a.usageMu.RLock()
+	defer a.usageMu.RUnlock()
 	todayStart, todayEnd := defaultTodayRange()
 	result := map[string]userUsageSummary{}
 	providerSeen := map[string]map[string]bool{}
@@ -75,15 +74,19 @@ func (a *App) streamUserUsageSummaries(ctx context.Context) (map[string]userUsag
 		}
 		result[username] = summary
 	}
-	snapshots, err := a.snapshotUsageRecords(ctx, UsageFilters{})
-	if err != nil {
+
+	if err := a.streamSnapshotUsageRecords(ctx, UsageFilters{}, add); err != nil {
 		return nil, err
 	}
-	for _, record := range snapshots {
-		add(record)
-	}
-	projection := "CASE WHEN timestamp>=? AND timestamp<? THEN " + usagePricingProjectionSQL() + " ELSE '{}' END"
-	rows, err := a.db.QueryContext(ctx, `SELECT CAST(timestamp AS TEXT),usage_username,provider,model,failed,input_tokens,output_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens,`+projection+` FROM usage_records WHERE snapshot_covered=0 AND usage_username IS NOT NULL AND trim(usage_username)<>'' ORDER BY timestamp,id`, dbTime(todayStart), dbTime(todayEnd))
+
+	rows, err := a.readConn().QueryContext(ctx, `
+		SELECT CAST(timestamp AS TEXT), usage_username, provider, model, failed,
+		       input_tokens, output_tokens, cached_tokens, cache_read_tokens,
+		       cache_creation_tokens, reasoning_tokens, total_tokens, service_tier
+		FROM usage_records
+		WHERE snapshot_covered = 0 AND usage_username IS NOT NULL AND trim(usage_username) <> ''
+		ORDER BY timestamp, id
+	`)
 	if err != nil {
 		return nil, err
 	}
@@ -91,17 +94,17 @@ func (a *App) streamUserUsageSummaries(ctx context.Context) (map[string]userUsag
 	for rows.Next() {
 		var r UsageRecord
 		var timestamp string
-		var username, provider, model sql.NullString
-		if err := rows.Scan(&timestamp, &username, &provider, &model, &r.Failed, &r.InputTokens, &r.OutputTokens, &r.CachedTokens, &r.CacheReadTokens, &r.CacheCreationTokens, &r.ReasoningTokens, &r.TotalTokens, &r.RawJSON); err != nil {
+		var username, provider, model, tier sql.NullString
+		if err := rows.Scan(&timestamp, &username, &provider, &model, &r.Failed, &r.InputTokens, &r.OutputTokens, &r.CachedTokens, &r.CacheReadTokens, &r.CacheCreationTokens, &r.ReasoningTokens, &r.TotalTokens, &tier); err != nil {
 			return nil, err
 		}
 		r.Timestamp, _ = parseDBTime(timestamp)
 		r.UsageUsername = nullableString(username)
 		r.Provider = nullableString(provider)
 		r.Model = nullableString(model)
-		// Price extraction is only relevant to today's estimates.
-		if !r.Timestamp.Before(todayStart) && r.Timestamp.Before(todayEnd) {
-			r.ServiceTier = usageServiceTier(r.RawJSON, r.Provider, nil)
+		if tier.Valid && strings.TrimSpace(tier.String) != "" {
+			v := strings.ToLower(strings.TrimSpace(tier.String))
+			r.ServiceTier = &v
 		}
 		add(r)
 	}

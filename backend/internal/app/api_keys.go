@@ -102,6 +102,8 @@ func (a *App) createAPIKeyForUser(ctx context.Context, userID int, username stri
 	if err != nil {
 		return UserApiKeySummary{}, err
 	}
+	a.bumpUsageRev()
+	a.bumpRouterRulesAndPushAsync(ctx)
 	summary, err := a.keySummaryByHash(ctx, apiKeyHash, &apiKey)
 	summary.UserName = &username
 	return summary, err
@@ -183,6 +185,10 @@ func (a *App) updateCurrentUserAPIKey(ctx context.Context, user *AuthUser, apiKe
 	})
 	if err != nil {
 		return UserApiKeySummary{}, err
+	}
+	a.bumpUsageRev()
+	if changingKey {
+		a.bumpRouterRulesAndPushAsync(ctx)
 	}
 	summary, err := a.keySummaryByHash(ctx, nextHash, nil)
 	name := user.Username

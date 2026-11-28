@@ -25,7 +25,8 @@ func TestCredentialWindowUsageRealCurrentPreviousScopesAndPrices(t *testing.T) {
 	}
 	add := func(id, index, source, model string, when time.Time, tokens int, tier string) {
 		t.Helper()
-		_, err := a.db.Exec(`INSERT INTO usage_records(created_at,timestamp,auth_index,source_account,provider,model,input_tokens,output_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens,failed,dedupe_key,raw_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, dbTime(when), dbTime(when), index, source, provider, model, tokens, 0, 0, 0, 0, 0, tokens, false, id, fmt.Sprintf(`{"service_tier":%q}`, tier))
+		normalizedTier := usageServiceTier(fmt.Sprintf(`{"service_tier":%q}`, tier), &provider, nil)
+		_, err := a.db.Exec(`INSERT INTO usage_records(created_at,timestamp,auth_index,source_account,provider,model,input_tokens,output_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens,failed,dedupe_key,service_tier) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, dbTime(when), dbTime(when), index, source, provider, model, tokens, 0, 0, 0, 0, 0, tokens, false, id, normalizedTier)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -62,7 +63,7 @@ func TestCredentialWindowUsageIncompleteExpiredRollingAndUnknown(t *testing.T) {
 		json.NewEncoder(w).Encode(map[string]any{"files": []any{}})
 	})
 	now := time.Date(2026, 11, 17, 12, 0, 0, 0, appTimeLocation)
-	_, err := a.db.Exec(`INSERT INTO usage_records(created_at,timestamp,auth_index,provider,model,input_tokens,output_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens,failed,dedupe_key,raw_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, dbTime(now.Add(-time.Hour)), dbTime(now.Add(-time.Hour)), "index", "openai", "gpt-5", 1, 0, 0, 0, 0, 0, 1, false, "partial", "{}")
+	_, err := a.db.Exec(`INSERT INTO usage_records(created_at,timestamp,auth_index,provider,model,input_tokens,output_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens,failed,dedupe_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, dbTime(now.Add(-time.Hour)), dbTime(now.Add(-time.Hour)), "index", "openai", "gpt-5", 1, 0, 0, 0, 0, 0, 1, false, "partial")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,10 +128,10 @@ func TestCredentialWindowUsageIncludesVerifiedSub2EmailWithSharedInventory(t *te
 	email := "ggbo21feifei@gmail.com"
 	add := func(prefix, provider, index string, at time.Time, count, tokens int, tier string) {
 		t.Helper()
-		raw := fmt.Sprintf(`{"migration_source":"sub2api","service_tier":%q}`, tier)
+		normalizedTier := usageServiceTier(fmt.Sprintf(`{"migration_source":"sub2api","service_tier":%q}`, tier), &provider, nil)
 		_, err := a.db.Exec(`WITH RECURSIVE n(x) AS(VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?)
- INSERT INTO usage_records(created_at,timestamp,provider,model,source,source_account,auth,auth_index,input_tokens,total_tokens,dedupe_key,raw_json)
- SELECT ?,?,?,'gpt-5',?,'cpa','cpa',NULLIF(?,''),?,?,?||x,? FROM n`, count, dbTime(at), dbTime(at), provider, email, index, tokens, tokens, prefix, raw)
+ INSERT INTO usage_records(created_at,timestamp,provider,model,source,source_account,auth,auth_index,input_tokens,total_tokens,dedupe_key,service_tier)
+ SELECT ?,?,?,'gpt-5',?,'cpa','cpa',NULLIF(?,''),?,?,?||x,? FROM n`, count, dbTime(at), dbTime(at), provider, email, index, tokens, tokens, prefix, normalizedTier)
 		if err != nil {
 			t.Fatal(err)
 		}

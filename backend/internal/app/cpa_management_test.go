@@ -36,7 +36,7 @@ func TestCPAManagementRequestUsesServerConfigurationAndProtectsErrors(t *testing
 		_, _ = io.WriteString(w, `{"ok":true}`)
 	}))
 	defer server.Close()
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
 	if err != nil {
 		t.Fatal(err)

@@ -94,7 +94,7 @@ func TestPricingModesServiceTierUsesExecutorSemantics(t *testing.T) {
 }
 
 func TestPricingModesPriceAPICRUDPreservesModesAndValidation(t *testing.T) {
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
 	if err != nil {
 		t.Fatal(err)
@@ -219,7 +219,22 @@ func TestPricingModesDetailRecomputesWhileChargesAndSnapshotsStayFrozen(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.db.Exec(`UPDATE users SET quota_lifetime_usd=100 WHERE id=1`); err != nil {
+	resKey := seedTestOpenAICompatResource(t, a, "openai")
+	enabledPlan := true
+	modePlan, err := a.createPlan(ctx, planSavePayload{
+		Name:                 "Pricing Modes Plan",
+		Enabled:              &enabledPlan,
+		ResourceKey:          resKey,
+		ResourceSharePercent: 100,
+		BudgetMode:           PlanBudgetFixed,
+		WindowKey:            PlanWindowNone,
+		BaselineUSD:          100,
+		CycleMode:            PlanCycleFixedCycle,
+		CycleDurationSeconds: 30 * 24 * 3600,
+		AllocationMode:       PlanAllocationFixed,
+		Members:              []planMemberInput{{UserID: 1, FixedBalanceUSD: 100}},
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	var retained UsageRecord
@@ -260,26 +275,11 @@ func TestPricingModesDetailRecomputesWhileChargesAndSnapshotsStayFrozen(t *testi
 	if cost, unpriced := recordCost(snapshots[0], prices); unpriced || cost != 1.075 {
 		t.Fatalf("historical snapshot repriced=%v %v", cost, unpriced)
 	}
-	var amount, balance float64
-	if err := a.db.QueryRow(`SELECT amount_usd FROM user_quota_charges WHERE usage_record_id=?`, retained.ID).Scan(&amount); err != nil || amount != 1.075 {
+	var amount, used float64
+	if err := a.db.QueryRow(`SELECT amount_usd FROM plan_charges WHERE dedupe_key=?`, retained.DedupeKey).Scan(&amount); err != nil || amount != 1.075 {
 		t.Fatalf("posted detail charge changed=%v err=%v", amount, err)
 	}
-	if err := a.db.QueryRow(`SELECT quota_lifetime_usd FROM users WHERE id=1`).Scan(&balance); err != nil || balance != 97.85 {
-		t.Fatalf("repricing changed balance=%v err=%v", balance, err)
-	}
-	var raw string
-	if err := a.db.QueryRow(`SELECT aggregates_json FROM usage_snapshots`).Scan(&raw); err != nil {
-		t.Fatal(err)
-	}
-	var buckets []snapshotBucket
-	if err := json.Unmarshal([]byte(raw), &buckets); err != nil {
-		t.Fatal(err)
-	}
-	for _, bucket := range buckets {
-		for _, charge := range bucket.Charges {
-			if charge.Amount != 1.075 || charge.LifetimeDeducted != 1.075 {
-				t.Fatalf("archived posted charge changed=%+v", charge)
-			}
-		}
+	if err := a.db.QueryRow(`SELECT used_usd FROM plan_members WHERE plan_id=? AND user_id=1`, modePlan.ID).Scan(&used); err != nil || math.Abs(used-2.15) > 1e-6 {
+		t.Fatalf("repricing changed plan used=%v err=%v", used, err)
 	}
 }

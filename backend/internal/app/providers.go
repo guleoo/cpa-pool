@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"cpa-pool/backend/internal/pool"
 )
 
 var providerSections = map[string]string{"gemini": "gemini-api-key", "interactions": "interactions-api-key", "codex": "codex-api-key", "xai": "xai-api-key", "meta": "meta-api-key", "claude": "claude-api-key", "vertex": "vertex-api-key", "openai": "openai-compatibility"}
@@ -47,13 +49,9 @@ func providerIdentity(kind string, record providerRecord) string {
 	return hex.EncodeToString(sum[:])
 }
 func (a *App) providerConfig(ctx context.Context) (map[string]any, error) {
-	_, body, err := a.cpaManagementRequest(ctx, http.MethodGet, "/v0/management/config", nil, nil)
+	config, err := a.gateway().GetManagementConfig(ctx)
 	if err != nil {
 		return nil, err
-	}
-	var config map[string]any
-	if err = json.Unmarshal(body, &config); err != nil {
-		return nil, appError("cpa_invalid_response", http.StatusBadGateway, "CPA 返回的配置无效")
 	}
 	if config == nil {
 		return nil, appError("cpa_invalid_response", 502, "CPA 返回的配置无效")
@@ -206,9 +204,27 @@ func (a *App) handleProviders(w http.ResponseWriter, r *http.Request) error {
 			list[index] = merged
 		}
 	}
-	_, _, err = a.cpaManagementRequest(r.Context(), http.MethodPut, "/v0/management/"+section, nil, list)
-	if err != nil {
+	rawItems := make([]map[string]any, len(list))
+	for i, rec := range list {
+		rawItems[i] = map[string]any(rec)
+	}
+	if err = a.gateway().PutProviderSection(r.Context(), section, rawItems); err != nil {
 		return err
+	}
+	// Mirror updated providers into pool_resources best-effort so Plan Mode sees changes immediately.
+	if updatedCfg, cfgErr := a.gateway().GetManagementConfig(r.Context()); cfgErr == nil {
+		var synced []pool.PoolResource
+		for _, pk := range providerKinds {
+			sec := providerSections[pk]
+			for _, rec := range providerList(updatedCfg, sec) {
+				res := a.adapters().NormalizeProvider(sec, rec)
+				if res.ResourceKey != "" {
+					synced = append(synced, res)
+				}
+			}
+		}
+		_ = a.upsertPoolResources(r.Context(), synced, map[string]bool{pool.KindProvider: true})
+		a.invalidateRouterSnapshotCache()
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 	return nil

@@ -74,8 +74,9 @@ func TestArchivedEndpointOverviewPreservesFiltersAndWeightedStatistics(t *testin
 	if n := snapshotCount(t, a, "usage_records"); n != 0 {
 		t.Fatalf("remaining details=%d, want0", n)
 	}
-	if n := snapshotCount(t, a, "usage_snapshots"); n != 2 {
-		t.Fatalf("six-dimensional snapshot rows=%d, want2", n)
+	var distinctGroups int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM (SELECT DISTINCT day, usage_username, api_key_hash, provider, model, endpoint FROM usage_snapshots)`).Scan(&distinctGroups); err != nil || distinctGroups != 2 {
+		t.Fatalf("six-dimensional snapshot groups=%d err=%v, want 2", distinctGroups, err)
 	}
 	after := call("", false)
 	for _, field := range []string{"total_records", "failed_records", "success_records", "total_tokens", "input_tokens", "output_tokens", "estimated_cost_usd", "average_ttft_ms"} {

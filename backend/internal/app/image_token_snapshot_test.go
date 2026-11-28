@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"math"
 	"testing"
 )
@@ -14,7 +13,22 @@ func TestImageTokenBillingFreezesAtArchiveAndDoesNotRecharge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.db.Exec(`UPDATE users SET quota_lifetime_usd=100 WHERE id=1`); err != nil {
+	resKey := seedTestOpenAICompatResource(t, a, "openai")
+	enabledPlan := true
+	imgPlan, err := a.createPlan(ctx, planSavePayload{
+		Name:                 "Image Plan",
+		Enabled:              &enabledPlan,
+		ResourceKey:          resKey,
+		ResourceSharePercent: 100,
+		BudgetMode:           PlanBudgetFixed,
+		WindowKey:            PlanWindowNone,
+		BaselineUSD:          100,
+		CycleMode:            PlanCycleFixedCycle,
+		CycleDurationSeconds: 30 * 24 * 3600,
+		AllocationMode:       PlanAllocationFixed,
+		Members:              []planMemberInput{{UserID: 1, FixedBalanceUSD: 100}},
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	raw := []byte(`{"timestamp":"2026-11-09T12:00:00+08:00","api_key":"sk-snapshot-one","provider":"openai","model":"gpt-image-2","endpoint":"/v1/images/generations","input_tokens":1000000,"cached_tokens":200000,"output_tokens":1000000,"total_tokens":2000000,"request_id":"image-token-archive"}`)
@@ -31,12 +45,12 @@ func TestImageTokenBillingFreezesAtArchiveAndDoesNotRecharge(t *testing.T) {
 	if unpriced || amount != 34.25 {
 		t.Fatalf("detail charge=%v unpriced=%v", amount, unpriced)
 	}
-	var balance float64
-	if err := a.db.QueryRow(`SELECT quota_lifetime_usd FROM users WHERE id=1`).Scan(&balance); err != nil {
+	var used float64
+	if err := a.db.QueryRow(`SELECT used_usd FROM plan_members WHERE plan_id=? AND user_id=1`, imgPlan.ID).Scan(&used); err != nil {
 		t.Fatal(err)
 	}
-	if balance != 65.75 {
-		t.Fatal(balance)
+	if math.Abs(used-34.25) > 1e-6 {
+		t.Fatal(used)
 	}
 	if err := a.archiveUsage(ctx, snapshotTestTime("2026-11-17T02:00:00+08:00")); err != nil {
 		t.Fatal(err)
@@ -62,29 +76,17 @@ func TestImageTokenBillingFreezesAtArchiveAndDoesNotRecharge(t *testing.T) {
 	if unpriced || amount != 34.25 {
 		t.Fatalf("snapshot changed after repricing: %v/%v", amount, unpriced)
 	}
-	var data string
-	if err := a.db.QueryRow(`SELECT aggregates_json FROM usage_snapshots`).Scan(&data); err != nil {
-		t.Fatal(err)
-	}
-	var buckets []snapshotBucket
-	if err := json.Unmarshal([]byte(data), &buckets); err != nil {
-		t.Fatal(err)
-	}
-	if len(buckets) != 1 || len(buckets[0].Charges) != 1 {
-		t.Fatal("image billing audit lost")
-	}
-	for _, charge := range buckets[0].Charges {
-		if math.Abs(charge.Amount-34.25) > 1e-8 || charge.LifetimeDeducted != 34.25 {
-			t.Fatal(charge)
-		}
+	var chargeAmount float64
+	if err := a.db.QueryRow(`SELECT amount_usd FROM plan_charges WHERE plan_id=?`, imgPlan.ID).Scan(&chargeAmount); err != nil || math.Abs(chargeAmount-34.25) > 1e-6 {
+		t.Fatalf("plan charge lost or altered: %v %v", chargeAmount, err)
 	}
 	if _, created, err := a.saveUsageMessage(ctx, raw); err != nil || created {
 		t.Fatal("archived image replay reinserted", created, err)
 	}
-	if err := a.db.QueryRow(`SELECT quota_lifetime_usd FROM users WHERE id=1`).Scan(&balance); err != nil {
+	if err := a.db.QueryRow(`SELECT used_usd FROM plan_members WHERE plan_id=? AND user_id=1`, imgPlan.ID).Scan(&used); err != nil {
 		t.Fatal(err)
 	}
-	if balance != 65.75 {
-		t.Fatal("archive or replay charged balance again", balance)
+	if math.Abs(used-34.25) > 1e-6 {
+		t.Fatal("archive or replay charged plan balance again", used)
 	}
 }

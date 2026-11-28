@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	backendApp "cpa-helper/backend/internal/app"
+	backendApp "cpa-pool/backend/internal/app"
 )
 
 type apiKeyCreateResponse struct {
@@ -17,7 +17,7 @@ type apiKeyCreateResponse struct {
 }
 
 func TestListAPIKeysReturnsEmptyArrayForFreshAccount(t *testing.T) {
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 
 	app, err := backendApp.New()
 	if err != nil {
@@ -43,7 +43,7 @@ func TestListAPIKeysReturnsEmptyArrayForFreshAccount(t *testing.T) {
 }
 
 func TestAccountModelRequestGuideUsesConfiguredURL(t *testing.T) {
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 
 	app, err := backendApp.New()
 	if err != nil {
@@ -93,7 +93,7 @@ func TestAccountModelRequestGuideUsesConfiguredURL(t *testing.T) {
 }
 
 func TestAccountModelRequestTestUsesCurrentUserAPIKey(t *testing.T) {
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 
 	var expectedAuth string
 	remoteKeys := []string{}
@@ -204,7 +204,7 @@ func TestAccountModelRequestTestUsesCurrentUserAPIKey(t *testing.T) {
 }
 
 func TestAccountModelRequestTestSupportsResponsesEndpoint(t *testing.T) {
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 
 	var expectedAuth string
 	remoteKeys := []string{}
@@ -307,7 +307,7 @@ func TestAccountModelRequestTestSupportsResponsesEndpoint(t *testing.T) {
 }
 
 func TestAccountModelRequestTestSupportsClaudeMessagesEndpoint(t *testing.T) {
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 
 	var expectedAPIKey string
 	remoteKeys := []string{}
@@ -418,7 +418,7 @@ func TestAccountModelRequestTestSupportsClaudeMessagesEndpoint(t *testing.T) {
 }
 
 func TestAccountModelRequestTestRejectsOtherUserAPIKey(t *testing.T) {
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 
 	cpa := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -472,7 +472,7 @@ func TestAccountModelRequestTestRejectsOtherUserAPIKey(t *testing.T) {
 }
 
 func TestCreateAPIKeyWithoutCPAConfigGuidesToSettings(t *testing.T) {
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 
 	app, err := backendApp.New()
 	if err != nil {
@@ -511,7 +511,7 @@ func TestCreateAPIKeyWithoutCPAConfigGuidesToSettings(t *testing.T) {
 }
 
 func TestCreateAPIKeyUsesPatchAppendWhenRemoteListIsEmpty(t *testing.T) {
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 
 	remoteKeys := []string{}
 	getCalls := 0

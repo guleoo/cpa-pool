@@ -3,13 +3,14 @@ package app_test
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
-	backendApp "cpa-helper/backend/internal/app"
+	backendApp "cpa-pool/backend/internal/app"
 )
 
 func TestNavigationSettingsPersistCPAEntryText(t *testing.T) {
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 	app, err := backendApp.NewWithOptions(context.Background(), backendApp.NewOptions{Migrate: true})
 	if err != nil {
 		t.Fatal(err)
@@ -81,4 +82,58 @@ func TestNavigationSettingsPersistCPAEntryText(t *testing.T) {
 	}, nil, nil)
 	requestJSONExpectStatus(t, handler, http.MethodGet, "/api/settings/ui", nil, memberCookies, http.StatusForbidden)
 	requestJSONExpectStatus(t, handler, http.MethodGet, "/api/settings/ui", nil, nil, http.StatusUnauthorized)
+}
+
+func TestCPAVersionCollectedForAdminOnly(t *testing.T) {
+	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
+	cpaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-CPA-VERSION", "8.1.4")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"usage-statistics-enabled":true}`))
+	}))
+	defer cpaServer.Close()
+
+	app, err := backendApp.NewWithOptions(context.Background(), backendApp.NewOptions{Migrate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Close)
+	handler := app.Routes()
+	adminCookies := requestJSON(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
+		"username": "admin", "password": "test-password", "nickname": "Administrator",
+	}, nil, nil)
+
+	requestJSON(t, handler, http.MethodPut, "/api/settings", map[string]any{
+		"cliaproxy_url":  cpaServer.URL,
+		"management_key": "test-mgmt-key",
+	}, adminCookies, nil)
+
+	var status struct {
+		CPAVersion string `json:"cpa_version"`
+	}
+	requestJSON(t, handler, http.MethodGet, "/api/collector/status", nil, adminCookies, &status)
+	if status.CPAVersion != "8.1.4" {
+		t.Fatalf("collector status cpa_version = %q, want %q", status.CPAVersion, "8.1.4")
+	}
+
+	var uiSettings struct {
+		CPAVersion string `json:"cpa_version"`
+	}
+	requestJSON(t, handler, http.MethodGet, "/api/settings/ui", nil, adminCookies, &uiSettings)
+	if uiSettings.CPAVersion != "8.1.4" {
+		t.Fatalf("ui settings cpa_version = %q, want %q", uiSettings.CPAVersion, "8.1.4")
+	}
+
+	requestJSON(t, handler, http.MethodPost, "/api/users", map[string]any{
+		"username": "member",
+		"password": "member-password",
+		"nickname": "Member",
+		"is_admin": false,
+	}, adminCookies, nil)
+	memberCookies := requestJSON(t, handler, http.MethodPost, "/api/auth/login", map[string]any{
+		"username": "member",
+		"password": "member-password",
+	}, nil, nil)
+	requestJSONExpectStatus(t, handler, http.MethodGet, "/api/collector/status", nil, memberCookies, http.StatusForbidden)
+	requestJSONExpectStatus(t, handler, http.MethodGet, "/api/settings/ui", nil, memberCookies, http.StatusForbidden)
 }

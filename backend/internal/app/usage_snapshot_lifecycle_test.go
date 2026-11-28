@@ -2,16 +2,11 @@ package app
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"math"
-	"path/filepath"
 	"testing"
 	"time"
-
-	backendMigrations "cpa-helper/backend/migrations"
-	"github.com/pressly/goose/v3"
 )
 
 func lifecycleExec(t *testing.T, a *App, query string, args ...any) {
@@ -30,22 +25,41 @@ func lifecycleCovered(t *testing.T, a *App) int {
 }
 func lifecycleBuckets(t *testing.T, a *App, day string) []snapshotBucket {
 	t.Helper()
-	rows, err := a.db.Query(`SELECT aggregates_json FROM usage_snapshots WHERE day=?`, day)
+	rows, err := a.db.Query(`
+		SELECT failed, api_key_description, requests, input_tokens, output_tokens, cached_tokens,
+		       cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens,
+		       cost_usd, unpriced_count, ttft_sum, ttft_count,
+		       first_at, last_at, charges_json
+		FROM usage_snapshots WHERE day=?
+	`, day)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
 	var out []snapshotBucket
 	for rows.Next() {
-		var raw string
-		if err := rows.Scan(&raw); err != nil {
+		var b snapshotBucket
+		var firstAt, lastAt, chargesJSON string
+		if err := rows.Scan(
+			&b.Failed, &b.Description, &b.Requests, &b.Input, &b.Output, &b.Cached,
+			&b.CacheRead, &b.CacheCreation, &b.Reasoning, &b.Total,
+			&b.Cost, &b.Unpriced, &b.TTFTSum, &b.TTFTCount,
+			&firstAt, &lastAt, &chargesJSON,
+		); err != nil {
 			t.Fatal(err)
 		}
-		var b []snapshotBucket
-		if err := json.Unmarshal([]byte(raw), &b); err != nil {
-			t.Fatal(err)
+		if firstAt != "" {
+			b.First, _ = parseDBTime(firstAt)
 		}
-		out = append(out, b...)
+		if lastAt != "" {
+			b.Last, _ = parseDBTime(lastAt)
+		}
+		if chargesJSON != "" && chargesJSON != "{}" {
+			if err := json.Unmarshal([]byte(chargesJSON), &b.Charges); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out = append(out, b)
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
@@ -69,7 +83,7 @@ func lifecycleSeed(t *testing.T, a *App, day time.Time, n int) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	stmt, err := tx.Prepare(`INSERT INTO usage_records(created_at,timestamp,usage_username,api_key_description,provider,model,input_tokens,output_tokens,total_tokens,dedupe_key,raw_json,api_key_hash) VALUES(?,?,'snapshot-member','snapshot-one','openai','snapshot-model',100,10,110,?,'{}',?)`)
+	stmt, err := tx.Prepare(`INSERT INTO usage_records(created_at,timestamp,usage_username,api_key_description,provider,model,input_tokens,output_tokens,total_tokens,dedupe_key,api_key_hash) VALUES(?,?,'snapshot-member','snapshot-one','openai','snapshot-model',100,10,110,?,?)`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,9 +160,8 @@ func TestSnapshotLifecycleRefreshRepricesCompleteAndAppendsOpaqueDay(t *testing.
 	if err := a.buildDailyUsageSnapshots(ctx, snapshotMidnight(now), now); err != nil {
 		t.Fatal(err)
 	}
-	historical := []snapshotBucket{{Description: "snapshot-one", Requests: 7, Cost: 5, Charges: map[string]snapshotCharge{"audit": {Records: 7, Amount: 5}}}}
-	raw, _ := json.Marshal(historical)
-	lifecycleExec(t, a, `INSERT INTO usage_snapshots(day,usage_username,api_key_hash,provider,model,endpoint,aggregates_json,updated_at) VALUES(?,'snapshot-member',?,'openai','snapshot-model','',?,?)`, opaqueDay, hashAPIKey("sk-snapshot-one"), string(raw), dbTime(now))
+	chargesRaw, _ := json.Marshal(map[string]snapshotCharge{"audit": {Records: 7, Amount: 5}})
+	lifecycleExec(t, a, `INSERT INTO usage_snapshots(day,usage_username,api_key_hash,provider,model,endpoint,failed,api_key_description,requests,cost_usd,charges_json,updated_at) VALUES(?,'snapshot-member',?,'openai','snapshot-model','',0,'snapshot-one',7,5,?,?)`, opaqueDay, hashAPIKey("sk-snapshot-one"), string(chargesRaw), dbTime(now))
 	lifecycleExec(t, a, `INSERT INTO usage_snapshot_days(day,details_complete,updated_at) VALUES(?,0,?)`, opaqueDay, dbTime(now))
 	lifecycleSeed(t, a, opaque, 1)
 	saveSnapshotMessage(t, a, snapshotMessage("refresh-today", "sk-snapshot-one", "openai", now.Format(time.RFC3339), false))
@@ -187,7 +200,24 @@ func TestSnapshotLifecycleCoveredPurgePreservesFrozenCostAndBilling(t *testing.T
 	now := snapshotMidnight(time.Now()).Add(2 * time.Hour)
 	old := now.AddDate(0, 0, -10)
 	day := old.Format("2006-01-02")
-	lifecycleExec(t, a, `UPDATE users SET quota_lifetime_usd=10 WHERE id=1`)
+	resKey := seedTestOpenAICompatResource(t, a, "openai")
+	enabledPlan := true
+	lifePlan, err := a.createPlan(ctx, planSavePayload{
+		Name:                 "Lifecycle Plan",
+		Enabled:              &enabledPlan,
+		ResourceKey:          resKey,
+		ResourceSharePercent: 100,
+		BudgetMode:           PlanBudgetFixed,
+		WindowKey:            PlanWindowNone,
+		BaselineUSD:          10,
+		CycleMode:            PlanCycleFixedCycle,
+		CycleDurationSeconds: 30 * 24 * 3600,
+		AllocationMode:       PlanAllocationFixed,
+		Members:              []planMemberInput{{UserID: 1, FixedBalanceUSD: 10}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	raw := snapshotMessage("purge-billed", "sk-snapshot-one", "openai", old.Format(time.RFC3339), false)
 	var payload map[string]any
 	if err := json.Unmarshal(raw, &payload); err != nil {
@@ -196,29 +226,29 @@ func TestSnapshotLifecycleCoveredPurgePreservesFrozenCostAndBilling(t *testing.T
 	payload["source"] = "account@example.com"
 	raw, _ = json.Marshal(payload)
 	saveSnapshotMessage(t, a, raw)
-	var balance float64
-	if err := a.db.QueryRow(`SELECT quota_lifetime_usd FROM users WHERE id=1`).Scan(&balance); err != nil {
+	var usedBefore float64
+	if err := a.db.QueryRow(`SELECT used_usd FROM plan_members WHERE plan_id=? AND user_id=1`, lifePlan.ID).Scan(&usedBefore); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.buildDailyUsageSnapshots(ctx, snapshotMidnight(now), now); err != nil {
 		t.Fatal(err)
 	}
-	if snapshotCount(t, a, "user_quota_charges") != 1 {
-		t.Fatal("daily generation removed charge ledger")
+	if snapshotCount(t, a, "plan_charges") != 1 {
+		t.Fatal("daily generation removed plan charge ledger")
 	}
 	lifecycleExec(t, a, `UPDATE model_prices SET input_usd_per_million=2000,output_usd_per_million=2000`)
 	lifecycleExec(t, a, `CREATE TRIGGER fail_covered_purge BEFORE DELETE ON usage_records BEGIN SELECT RAISE(ABORT,'fail covered purge'); END`)
 	if err := a.archiveUsage(ctx, now); err == nil {
 		t.Fatal("expected purge rollback")
 	}
-	if snapshotCount(t, a, "usage_archive_dedup") != 0 || snapshotCount(t, a, "credential_usage_totals") != 0 || snapshotCount(t, a, "user_quota_charges") != 1 {
+	if snapshotCount(t, a, "usage_archive_dedup") != 0 || snapshotCount(t, a, "credential_usage_totals") != 0 || snapshotCount(t, a, "plan_charges") != 1 {
 		t.Fatal("purge partially committed")
 	}
 	lifecycleExec(t, a, `DROP TRIGGER fail_covered_purge`)
 	if err := a.archiveUsage(ctx, now); err != nil {
 		t.Fatal(err)
 	}
-	if snapshotCount(t, a, "usage_records") != 0 || snapshotCount(t, a, "usage_archive_dedup") != 1 || snapshotCount(t, a, "user_quota_charges") != 0 {
+	if snapshotCount(t, a, "usage_records") != 0 || snapshotCount(t, a, "usage_archive_dedup") != 1 || snapshotCount(t, a, "plan_charges") != 1 {
 		t.Fatal("purge missing durable transition")
 	}
 	if n, cost := lifecycleTotals(t, a, day); n != 1 || math.Abs(cost-.00022) > 1e-9 {
@@ -228,10 +258,6 @@ func TestSnapshotLifecycleCoveredPurgePreservesFrozenCostAndBilling(t *testing.T
 	var credentialCost float64
 	if err := a.db.QueryRow(`SELECT requests,cost_usd FROM credential_usage_totals WHERE source='account@example.com'`).Scan(&credentialRequests, &credentialCost); err != nil || credentialRequests != 1 || math.Abs(credentialCost-.22) > 1e-9 {
 		t.Fatal("credential deletion totals", credentialRequests, credentialCost, err)
-	}
-	b := lifecycleBuckets(t, a, day)
-	if len(b) != 1 || len(b[0].Charges) != 1 {
-		t.Fatal("missing audit", b)
 	}
 	var complete bool
 	if err := a.db.QueryRow(`SELECT details_complete FROM usage_snapshot_days WHERE day=?`, day).Scan(&complete); err != nil || complete {
@@ -243,9 +269,9 @@ func TestSnapshotLifecycleCoveredPurgePreservesFrozenCostAndBilling(t *testing.T
 	if _, created, err := a.saveUsageMessage(ctx, raw); err != nil || created {
 		t.Fatal("deleted replay", created, err)
 	}
-	var after float64
-	if err := a.db.QueryRow(`SELECT quota_lifetime_usd FROM users WHERE id=1`).Scan(&after); err != nil || after != balance {
-		t.Fatal("lifecycle charged twice", balance, after, err)
+	var usedAfter float64
+	if err := a.db.QueryRow(`SELECT used_usd FROM plan_members WHERE plan_id=? AND user_id=1`, lifePlan.ID).Scan(&usedAfter); err != nil || usedAfter != usedBefore {
+		t.Fatal("lifecycle charged twice", usedBefore, usedAfter, err)
 	}
 }
 
@@ -255,7 +281,25 @@ func TestSnapshotLifecyclePendingBillingSurvivesCoveredPurge(t *testing.T) {
 	now := snapshotMidnight(time.Now()).Add(2 * time.Hour)
 	old := now.AddDate(0, 0, -10)
 	saveSnapshotMessage(t, a, snapshotMessage("pending-covered", "sk-snapshot-one", "openai", old.Format(time.RFC3339), false))
-	lifecycleExec(t, a, `UPDATE users SET quota_lifetime_usd=10 WHERE id=1`)
+	resKey := seedTestOpenAICompatResource(t, a, "openai")
+	enabledPlan := true
+	pendPlan, err := a.createPlan(ctx, planSavePayload{
+		Name:                 "Pending Plan",
+		Enabled:              &enabledPlan,
+		ResourceKey:          resKey,
+		ResourceSharePercent: 100,
+		BudgetMode:           PlanBudgetFixed,
+		WindowKey:            PlanWindowNone,
+		BaselineUSD:          10,
+		CycleMode:            PlanCycleFixedCycle,
+		CycleDurationSeconds: 30 * 24 * 3600,
+		AllocationMode:       PlanAllocationFixed,
+		Members:              []planMemberInput{{UserID: 1, FixedBalanceUSD: 10}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycleExec(t, a, `UPDATE usage_records SET quota_settled=0`)
 	if err := a.buildDailyUsageSnapshots(ctx, snapshotMidnight(now), now); err != nil {
 		t.Fatal(err)
 	}
@@ -263,11 +307,12 @@ func TestSnapshotLifecyclePendingBillingSurvivesCoveredPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	if snapshotCount(t, a, "usage_records") != 1 || lifecycleCovered(t, a) != 1 {
-		t.Fatal("pending user bill removed")
+		t.Fatal("pending plan bill removed")
 	}
-	lifecycleExec(t, a, `UPDATE users SET quota_lifetime_usd=NULL WHERE id=1`)
+	lifecycleExec(t, a, `DELETE FROM plans WHERE id=?`, pendPlan.ID)
 	lifecycleExec(t, a, `INSERT INTO api_key_quotas(id,limit_usd,used_usd,started_at) VALUES('pending',5,0,'2000-01-01T00:00:00+08:00')`)
 	lifecycleExec(t, a, `INSERT INTO api_key_quota_hashes(api_key_hash,quota_id) VALUES(?,'pending')`, hashAPIKey("sk-snapshot-one"))
+	lifecycleExec(t, a, `UPDATE usage_records SET quota_settled=0`)
 	if err := a.archiveUsage(ctx, now); err != nil {
 		t.Fatal(err)
 	}
@@ -372,54 +417,4 @@ func TestSnapshotLifecycleRefreshLargeDayAndStartupBeforeSchedule(t *testing.T) 
 		t.Fatal("snapshot cancellation blocked")
 	}
 	a.snapshotMu.Unlock()
-}
-
-func TestSnapshotLifecycleMigrationPreservesOpaqueHistory(t *testing.T) {
-	ctx := context.Background()
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "upgrade.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	goose.SetBaseFS(backendMigrations.FS)
-	if err := goose.SetDialect("sqlite3"); err != nil {
-		t.Fatal(err)
-	}
-	if err := goose.UpToContext(ctx, db, ".", 202611180001); err != nil {
-		t.Fatal(err)
-	}
-	raw := `[{"Requests":7,"Cost":5,"Charges":{"audit":{"Records":7}}}]`
-	if _, err := db.Exec(`INSERT INTO usage_snapshots(day,usage_username,api_key_hash,provider,model,endpoint,aggregates_json,updated_at) VALUES('2026-11-01','member','hash','openai','model','',?,'2026-11-17T02:00:00+08:00')`, raw); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO usage_records(created_at,timestamp,dedupe_key,raw_json) VALUES('2026-11-17T00:00:00+08:00','2026-11-02T00:00:00+08:00','retained','{}')`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO usage_archive_dedup(dedupe_key,credential_accounted,credential_legacy) VALUES('deleted',1,1)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`UPDATE usage_snapshot_state SET last_run_day='2026-11-17' WHERE id=1`); err != nil {
-		t.Fatal(err)
-	}
-	if err := goose.UpContext(ctx, db, "."); err != nil {
-		t.Fatal(err)
-	}
-	var complete, covered bool
-	var stored, last string
-	var accounted, legacy int
-	if err := db.QueryRow(`SELECT details_complete FROM usage_snapshot_days WHERE day='2026-11-01'`).Scan(&complete); err != nil || complete {
-		t.Fatal("legacy day allowed rebuild", complete, err)
-	}
-	if err := db.QueryRow(`SELECT aggregates_json FROM usage_snapshots`).Scan(&stored); err != nil || stored != raw {
-		t.Fatal("legacy snapshot altered", stored, err)
-	}
-	if err := db.QueryRow(`SELECT snapshot_covered FROM usage_records`).Scan(&covered); err != nil || covered {
-		t.Fatal("retained record incorrectly covered", covered, err)
-	}
-	if err := db.QueryRow(`SELECT credential_accounted,credential_legacy FROM usage_archive_dedup WHERE dedupe_key='deleted'`).Scan(&accounted, &legacy); err != nil || accounted != 1 || legacy != 1 {
-		t.Fatal("dedupe identity flags changed", err)
-	}
-	if err := db.QueryRow(`SELECT last_run_day FROM usage_snapshot_state WHERE id=1`).Scan(&last); err != nil || last != "" {
-		t.Fatal("new lifecycle catch-up suppressed", last, err)
-	}
 }

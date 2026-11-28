@@ -102,37 +102,37 @@ type UserApiKeySummary struct {
 }
 
 type UserSummaryResponse struct {
-	ID                    int                     `json:"id"`
-	Username              string                  `json:"username"`
-	IsAdmin               bool                    `json:"is_admin"`
-	Nickname              string                  `json:"nickname"`
-	DisabledAt            *time.Time              `json:"disabled_at"`
-	PasswordSet           bool                    `json:"password_set"`
-	CreatedAt             time.Time               `json:"created_at"`
-	UpdatedAt             time.Time               `json:"updated_at"`
-	APIKeys               []UserApiKeySummary     `json:"api_keys"`
-	KeyCount              int                     `json:"key_count"`
-	Records               int                     `json:"records"`
-	SuccessRecords        int                     `json:"success_records"`
-	FailedRecords         int                     `json:"failed_records"`
-	TotalTokens           int                     `json:"total_tokens"`
-	TodayRecords          int                     `json:"today_records"`
-	TodaySuccessRecords   int                     `json:"today_success_records"`
-	TodayFailedRecords    int                     `json:"today_failed_records"`
-	TodayInputTokens      int                     `json:"today_input_tokens"`
-	TodayOutputTokens     int                     `json:"today_output_tokens"`
-	TodayCachedTokens     int                     `json:"today_cached_tokens"`
-	TodayReasoningTokens  int                     `json:"today_reasoning_tokens"`
-	TodayTotalTokens      int                     `json:"today_total_tokens"`
-	TodayEstimatedCostUSD float64                 `json:"today_estimated_cost_usd"`
-	TodayUnpricedRecords  int                     `json:"today_unpriced_records"`
-	FirstSeenAt           *time.Time              `json:"first_seen_at"`
-	LastSeenAt            *time.Time              `json:"last_seen_at"`
-	LastProvider          *string                 `json:"last_provider"`
-	LastModel             *string                 `json:"last_model"`
-	Providers             []string                `json:"providers"`
-	Models                []string                `json:"models"`
-	Quota                 UserQuotaStatusResponse `json:"quota"`
+	ID                    int                 `json:"id"`
+	Username              string              `json:"username"`
+	IsAdmin               bool                `json:"is_admin"`
+	Nickname              string              `json:"nickname"`
+	DisabledAt            *time.Time          `json:"disabled_at"`
+	PasswordSet           bool                `json:"password_set"`
+	CreatedAt             time.Time           `json:"created_at"`
+	UpdatedAt             time.Time           `json:"updated_at"`
+	APIKeys               []UserApiKeySummary `json:"api_keys"`
+	KeyCount              int                 `json:"key_count"`
+	Records               int                 `json:"records"`
+	SuccessRecords        int                 `json:"success_records"`
+	FailedRecords         int                 `json:"failed_records"`
+	TotalTokens           int                 `json:"total_tokens"`
+	TodayRecords          int                 `json:"today_records"`
+	TodaySuccessRecords   int                 `json:"today_success_records"`
+	TodayFailedRecords    int                 `json:"today_failed_records"`
+	TodayInputTokens      int                 `json:"today_input_tokens"`
+	TodayOutputTokens     int                 `json:"today_output_tokens"`
+	TodayCachedTokens     int                 `json:"today_cached_tokens"`
+	TodayReasoningTokens  int                 `json:"today_reasoning_tokens"`
+	TodayTotalTokens      int                 `json:"today_total_tokens"`
+	TodayEstimatedCostUSD float64             `json:"today_estimated_cost_usd"`
+	TodayUnpricedRecords  int                 `json:"today_unpriced_records"`
+	FirstSeenAt           *time.Time          `json:"first_seen_at"`
+	LastSeenAt            *time.Time          `json:"last_seen_at"`
+	LastProvider          *string             `json:"last_provider"`
+	LastModel             *string             `json:"last_model"`
+	Providers             []string            `json:"providers"`
+	Models                []string            `json:"models"`
+	Plans                 []UserPlanBrief     `json:"plans"`
 }
 
 func (a *App) handleUsers(w http.ResponseWriter, r *http.Request) error {
@@ -236,21 +236,6 @@ func (a *App) handleUserByPath(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		writeNoContent(w)
-		return nil
-	}
-	if len(parts) == 2 && parts[1] == "quota" {
-		if err := requireMethod(r, http.MethodPut); err != nil {
-			return err
-		}
-		var payload userQuotaPayload
-		if err := decodeJSON(r, &payload); err != nil {
-			return err
-		}
-		status, err := a.updateUserQuota(r.Context(), userID, payload)
-		if err != nil {
-			return err
-		}
-		writeJSON(w, http.StatusOK, status)
 		return nil
 	}
 	if len(parts) == 2 && parts[1] == "api-keys" {
@@ -398,13 +383,13 @@ func (a *App) listUsers(ctx context.Context) ([]UserSummaryResponse, error) {
 			keysByUser[*key.UserID] = append(keysByUser[*key.UserID], key)
 		}
 	}
+	plansByUser, err := a.loadUserPlansBriefMap(ctx)
+	if err != nil {
+		return nil, err
+	}
 	responses := make([]UserSummaryResponse, 0, len(users))
 	for _, user := range users {
-		quota, err := a.userQuotaStatus(ctx, user.ID)
-		if err != nil {
-			return nil, err
-		}
-		responses = append(responses, userSummaryResponse(user, keysByUser[user.ID], usage[user.Username], quota))
+		responses = append(responses, userSummaryResponse(user, keysByUser[user.ID], usage[user.Username], plansByUser[user.ID]))
 	}
 	sort.Slice(responses, func(i, j int) bool { return responses[i].ID < responses[j].ID })
 	return responses, nil
@@ -442,7 +427,7 @@ func (a *App) createUser(ctx context.Context, payload userPayload) (UserSummaryR
 	if err != nil {
 		return UserSummaryResponse{}, err
 	}
-	return userSummaryResponse(user, nil, emptyUserUsageSummary(), quotaStatusFromUser(user)), nil
+	return userSummaryResponse(user, nil, emptyUserUsageSummary(), nil), nil
 }
 
 func (a *App) updateUser(ctx context.Context, id int, payload userPayload) (UserSummaryResponse, error) {
@@ -480,6 +465,7 @@ func (a *App) updateUser(ctx context.Context, id int, payload userPayload) (User
 			return UserSummaryResponse{}, err
 		}
 	}
+	a.bumpUsageRev()
 	users, err := a.listUsers(ctx)
 	if err != nil {
 		return UserSummaryResponse{}, err
@@ -512,6 +498,9 @@ func (a *App) disableUser(ctx context.Context, id int) error {
 		}
 	}
 	_, err = a.db.ExecContext(ctx, `UPDATE users SET disabled_at = ?, updated_at = ? WHERE id = ?`, dbTime(time.Now()), dbTime(time.Now()), id)
+	if err == nil {
+		a.bumpRouterRulesAndPushAsync(ctx)
+	}
 	return err
 }
 
@@ -524,13 +513,6 @@ func (a *App) enableUser(ctx context.Context, id int) error {
 	}
 	if user.DisabledAt == nil {
 		return nil
-	}
-	user, err = a.ensureQuotaMonth(ctx, user)
-	if err != nil {
-		return err
-	}
-	if !quotaHasAvailable(user) {
-		return conflictError("用户额度已用尽，请补充额度后再恢复 API KEY")
 	}
 	keys, err := a.userAPIKeys(ctx, id)
 	if err != nil {
@@ -560,7 +542,10 @@ func (a *App) enableUser(ctx context.Context, id int) error {
 		}
 		restored = append(restored, key.APIKeyHash)
 	}
-	_, err = a.db.ExecContext(ctx, `UPDATE users SET disabled_at = NULL, quota_paused_at = NULL, quota_pause_reason = NULL, quota_sync_error = NULL, updated_at = ? WHERE id = ?`, dbTime(time.Now()), id)
+	_, err = a.db.ExecContext(ctx, `UPDATE users SET disabled_at = NULL, updated_at = ? WHERE id = ?`, dbTime(time.Now()), id)
+	if err == nil {
+		a.bumpRouterRulesAndPushAsync(ctx)
+	}
 	return err
 }
 
@@ -611,6 +596,8 @@ func (a *App) bindUserAPIKey(ctx context.Context, userID int, payload userAPIKey
 	if err := a.upsertUserAPIKey(ctx, user.ID, apiKeyHash, *apiKey, description); err != nil {
 		return UserApiKeySummary{}, err
 	}
+	a.bumpUsageRev()
+	a.bumpRouterRulesAndPushAsync(ctx)
 	return a.keySummaryByHash(ctx, apiKeyHash, nil)
 }
 
@@ -633,7 +620,7 @@ func (a *App) removeUserAPIKey(ctx context.Context, userID int, apiKeyHash strin
 	if err != nil {
 		return err
 	}
-	return a.withAPIKeyTransaction(ctx, func(tx *sql.Tx) (func(context.Context) error, error) {
+	err = a.withAPIKeyTransaction(ctx, func(tx *sql.Tx) (func(context.Context) error, error) {
 		undo, err := a.removeRemoteAPIKeyForMutation(ctx, cfg, apiKeyHash)
 		if err != nil {
 			return undo, err
@@ -643,6 +630,11 @@ func (a *App) removeUserAPIKey(ctx context.Context, userID int, apiKeyHash strin
 		}
 		return undo, nil
 	})
+	if err == nil {
+		a.bumpUsageRev()
+		a.bumpRouterRulesAndPushAsync(ctx)
+	}
+	return err
 }
 
 func (a *App) currentUserAPIKeys(ctx context.Context, user *AuthUser) ([]UserApiKeySummary, error) {
@@ -728,9 +720,7 @@ func (a *App) generateUniqueAPIKey(ctx context.Context) (string, error) {
 }
 
 const userSelectColumns = `id, username, is_admin, nickname, CAST(disabled_at AS TEXT), password_hash, password_salt,
-	CAST(created_at AS TEXT), CAST(updated_at AS TEXT), quota_lifetime_usd, quota_monthly_usd,
-	CAST(quota_started_at AS TEXT), quota_month, quota_month_used_usd, CAST(quota_paused_at AS TEXT),
-	quota_pause_reason, quota_sync_error, quota_unpriced_records`
+	CAST(created_at AS TEXT), CAST(updated_at AS TEXT)`
 
 func (a *App) allUsers(ctx context.Context) ([]UserRecord, error) {
 	rows, err := a.db.QueryContext(ctx, `SELECT `+userSelectColumns+` FROM users ORDER BY id`)
@@ -755,14 +745,10 @@ type userScanner interface {
 
 func scanUser(scanner userScanner) (UserRecord, error) {
 	var user UserRecord
-	var disabledAt, passwordHash, passwordSalt, createdAt, updatedAt, quotaStartedAt, quotaPausedAt, quotaPauseReason, quotaSyncError sql.NullString
-	var quotaLifetime, quotaMonthly, quotaMonthUsed sql.NullFloat64
-	var quotaUnpriced sql.NullInt64
+	var disabledAt, passwordHash, passwordSalt, createdAt, updatedAt sql.NullString
 	err := scanner.Scan(
 		&user.ID, &user.Username, &user.IsAdmin, &user.Nickname, &disabledAt,
-		&passwordHash, &passwordSalt, &createdAt, &updatedAt, &quotaLifetime,
-		&quotaMonthly, &quotaStartedAt, &user.QuotaMonth, &quotaMonthUsed,
-		&quotaPausedAt, &quotaPauseReason, &quotaSyncError, &quotaUnpriced,
+		&passwordHash, &passwordSalt, &createdAt, &updatedAt,
 	)
 	if err != nil {
 		return UserRecord{}, err
@@ -770,18 +756,6 @@ func scanUser(scanner userScanner) (UserRecord, error) {
 	user.DisabledAt = timePtr(disabledAt)
 	user.PasswordHash = nullableString(passwordHash)
 	user.PasswordSalt = nullableString(passwordSalt)
-	user.QuotaLifetimeUSD = nullableFloat(quotaLifetime)
-	user.QuotaMonthlyUSD = nullableFloat(quotaMonthly)
-	user.QuotaStartedAt = timePtr(quotaStartedAt)
-	if quotaMonthUsed.Valid {
-		user.QuotaMonthUsedUSD = quotaMonthUsed.Float64
-	}
-	user.QuotaPausedAt = timePtr(quotaPausedAt)
-	user.QuotaPauseReason = nullableString(quotaPauseReason)
-	user.QuotaSyncError = nullableString(quotaSyncError)
-	if quotaUnpriced.Valid {
-		user.QuotaUnpricedRecords = int(quotaUnpriced.Int64)
-	}
 	if parsed, ok := parseDBTime(createdAt.String); ok {
 		user.CreatedAt = parsed
 	}
@@ -1017,9 +991,12 @@ func displayUserName(user UserRecord) string {
 	return "未知用户"
 }
 
-func userSummaryResponse(user UserRecord, keys []UserApiKeySummary, usage userUsageSummary, quota UserQuotaStatusResponse) UserSummaryResponse {
+func userSummaryResponse(user UserRecord, keys []UserApiKeySummary, usage userUsageSummary, plans []UserPlanBrief) UserSummaryResponse {
 	if usage.Providers == nil {
 		usage = emptyUserUsageSummary()
+	}
+	if plans == nil {
+		plans = []UserPlanBrief{}
 	}
 	return UserSummaryResponse{
 		ID:                    user.ID,
@@ -1052,6 +1029,6 @@ func userSummaryResponse(user UserRecord, keys []UserApiKeySummary, usage userUs
 		LastModel:             usage.LastModel,
 		Providers:             usage.Providers,
 		Models:                usage.Models,
-		Quota:                 quota,
+		Plans:                 plans,
 	}
 }

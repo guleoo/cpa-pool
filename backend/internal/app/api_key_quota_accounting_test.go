@@ -155,8 +155,8 @@ func TestAPIKeyAccountingTracksFromFirstLimitAcrossRotationAndArchive(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !quotaIsUnlimited(owner) || owner.QuotaLifetimeUSD != nil || owner.QuotaMonthlyUSD != nil || owner.QuotaMonthUsedUSD != 0 {
-		t.Fatal("key limit changed the unlimited user quota")
+	if owner.QuotaLifetimeUSD != nil || owner.QuotaMonthlyUSD != nil || owner.QuotaMonthUsedUSD != 0 {
+		t.Fatal("key limit mutated legacy user quota columns")
 	}
 	if err := a.archiveUsage(ctx, time.Now()); err != nil {
 		t.Fatal(err)

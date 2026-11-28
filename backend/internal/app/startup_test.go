@@ -10,19 +10,19 @@ import (
 	"path/filepath"
 	"testing"
 
-	backendMigrations "cpa-helper/backend/migrations"
+	backendMigrations "cpa-pool/backend/migrations"
 )
 
 func TestCheckStartupDoesNotCreateMissingDatabase(t *testing.T) {
 	dataDir := t.TempDir()
-	t.Setenv("CPA_HELPER_DATA_DIR", dataDir)
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", dataDir)
 
 	_, err := CheckStartup(context.Background())
 	if !errors.Is(err, ErrDatabaseNotInitialized) {
 		t.Fatalf("CheckStartup error = %v, want ErrDatabaseNotInitialized", err)
 	}
 
-	dbPath := filepath.Join(dataDir, "db", "cpa_helper.sqlite3")
+	dbPath := filepath.Join(dataDir, "db", "cpa_pool.sqlite3")
 	if _, statErr := os.Stat(dbPath); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("startup check created database file or returned unexpected stat error: %v", statErr)
 	}
@@ -30,7 +30,7 @@ func TestCheckStartupDoesNotCreateMissingDatabase(t *testing.T) {
 
 func TestMigrateMakesStartupCheckReady(t *testing.T) {
 	dataDir := t.TempDir()
-	t.Setenv("CPA_HELPER_DATA_DIR", dataDir)
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", dataDir)
 
 	report, err := Migrate(context.Background())
 	if err != nil {
@@ -51,12 +51,12 @@ func TestMigrateMakesStartupCheckReady(t *testing.T) {
 
 func TestCheckStartupDoesNotCreateVersionTableForUnmigratedDatabase(t *testing.T) {
 	dataDir := t.TempDir()
-	t.Setenv("CPA_HELPER_DATA_DIR", dataDir)
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", dataDir)
 	dbDir := filepath.Join(dataDir, "db")
 	if err := os.MkdirAll(dbDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	dbPath := filepath.Join(dbDir, "cpa_helper.sqlite3")
+	dbPath := filepath.Join(dbDir, "cpa_pool.sqlite3")
 	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +89,7 @@ func TestCheckStartupDoesNotCreateVersionTableForUnmigratedDatabase(t *testing.T
 }
 
 func TestReadyEndpointReportsMigrationVersion(t *testing.T) {
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 	app, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
 	if err != nil {
 		t.Fatalf("NewWithOptions failed: %v", err)
@@ -102,5 +102,29 @@ func TestReadyEndpointReportsMigrationVersion(t *testing.T) {
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("ready status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestLegacyEnvFallbackResolvesCleanPoolDB(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("CPA_POOL_DATA_DIR", "")
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", dataDir)
+	wantPath := filepath.Join(dataDir, "db", "cpa_pool.sqlite3")
+
+	report, err := Migrate(context.Background())
+	if err != nil {
+		t.Fatalf("Migrate with legacy env fallback failed: %v", err)
+	}
+	if report.DBPath != wantPath {
+		t.Fatalf("DBPath = %q, want %q", report.DBPath, wantPath)
+	}
+
+	app, err := NewWithOptions(context.Background(), NewOptions{RequireReady: true})
+	if err != nil {
+		t.Fatalf("NewWithOptions with legacy env fallback failed: %v", err)
+	}
+	defer app.Close()
+	if _, err := app.Readiness(context.Background()); err != nil {
+		t.Fatalf("Readiness with legacy env fallback failed: %v", err)
 	}
 }

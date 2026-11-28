@@ -205,7 +205,7 @@ func waitCollector(t *testing.T, condition func() bool) {
 }
 func newSubscriptionTestApp(t *testing.T, upstream string) (*App, *CollectorRunner) {
 	t.Helper()
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
 	if err != nil {
 		t.Fatal(err)
@@ -353,14 +353,29 @@ func TestCollectorPendingRecoversSQLFailuresAndIdempotentCharges(t *testing.T) {
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	now := dbTime(time.Now().Add(-time.Minute))
-	if _, err := a.db.Exec(`UPDATE users SET quota_lifetime_usd=10,quota_started_at=? WHERE id=1`, now); err != nil {
-		t.Fatal(err)
-	}
 	keyHash := hashAPIKey("sk-snapshot-one")
 	if _, err := a.db.Exec(`INSERT INTO api_key_quotas(id,limit_usd,started_at) VALUES('spool-quota',5,?)`, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.db.Exec(`INSERT INTO api_key_quota_hashes(api_key_hash,quota_id) VALUES(?,'spool-quota')`, keyHash); err != nil {
+		t.Fatal(err)
+	}
+	resKey := seedTestOpenAICompatResource(t, a, "openai")
+	enabledPlan := true
+	spoolPlan, err := a.createPlan(ctx, planSavePayload{
+		Name:                 "Spool Plan",
+		Enabled:              &enabledPlan,
+		ResourceKey:          resKey,
+		ResourceSharePercent: 100,
+		BudgetMode:           PlanBudgetFixed,
+		WindowKey:            PlanWindowNone,
+		BaselineUSD:          10,
+		CycleMode:            PlanCycleFixedCycle,
+		CycleDurationSeconds: 7 * 24 * 3600,
+		AllocationMode:       PlanAllocationFixed,
+		Members:              []planMemberInput{{UserID: 1, FixedBalanceUSD: 10}},
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	r := NewCollectorRunner(a)
@@ -411,14 +426,14 @@ func TestCollectorPendingRecoversSQLFailuresAndIdempotentCharges(t *testing.T) {
 		t.Fatal(err)
 	}
 	restarted.drainPending(ctx, cfg, newPendingUsageAttempts())
-	var keyUsed, balance float64
-	var keyCharges, userCharges int
+	var keyUsed, planUsed float64
+	var keyCharges, planCharges int
 	a.db.QueryRow(`SELECT used_usd FROM api_key_quotas WHERE id='spool-quota'`).Scan(&keyUsed)
-	a.db.QueryRow(`SELECT quota_lifetime_usd FROM users WHERE id=1`).Scan(&balance)
+	a.db.QueryRow(`SELECT used_usd FROM plan_members WHERE plan_id=? AND user_id=1`, spoolPlan.ID).Scan(&planUsed)
 	a.db.QueryRow(`SELECT count(*) FROM api_key_quota_charges`).Scan(&keyCharges)
-	a.db.QueryRow(`SELECT count(*) FROM user_quota_charges`).Scan(&userCharges)
-	if keyUsed != 4 || balance != 6 || keyCharges != 2 || userCharges != 2 || usageCount(a) != 2 {
-		t.Fatalf("replay changed billing key=%v balance=%v keyCharges=%d userCharges=%d rows=%d", keyUsed, balance, keyCharges, userCharges, usageCount(a))
+	a.db.QueryRow(`SELECT count(*) FROM plan_charges WHERE plan_id=?`, spoolPlan.ID).Scan(&planCharges)
+	if keyUsed != 4 || planUsed != 4 || keyCharges != 2 || planCharges != 2 || usageCount(a) != 2 {
+		t.Fatalf("replay changed billing key=%v planUsed=%v keyCharges=%d planCharges=%d rows=%d", keyUsed, planUsed, keyCharges, planCharges, usageCount(a))
 	}
 	files, _ = restarted.spool.list()
 	state, _ = a.collectorState(ctx)

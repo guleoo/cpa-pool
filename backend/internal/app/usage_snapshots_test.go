@@ -14,7 +14,7 @@ import (
 
 func newSnapshotTestApp(t *testing.T) *App {
 	t.Helper()
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
 	if err != nil {
 		t.Fatal(err)
@@ -82,8 +82,9 @@ func TestUsageSnapshotsGroupBySixDimensionsAndRetainBoundary(t *testing.T) {
 	if n := snapshotCount(t, a, "usage_records"); n != 1 {
 		t.Fatalf("retained=%d want1", n)
 	}
-	if n := snapshotCount(t, a, "usage_snapshots"); n != 3 {
-		t.Fatalf("groups=%d want3", n)
+	var distinctGroups int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM (SELECT DISTINCT day, usage_username, api_key_hash, provider, model, endpoint FROM usage_snapshots)`).Scan(&distinctGroups); err != nil || distinctGroups != 3 {
+		t.Fatalf("groups=%d err=%v want 3", distinctGroups, err)
 	}
 	if n := snapshotCount(t, a, "usage_archive_dedup"); n != 4 {
 		t.Fatalf("dedupe=%d want4", n)
@@ -99,8 +100,8 @@ func TestUsageSnapshotsGroupBySixDimensionsAndRetainBoundary(t *testing.T) {
 	if err := a.archiveUsage(ctx, now); err != nil {
 		t.Fatal(err)
 	}
-	if n := snapshotCount(t, a, "usage_snapshots"); n != 3 {
-		t.Fatal(n)
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM (SELECT DISTINCT day, usage_username, api_key_hash, provider, model, endpoint FROM usage_snapshots)`).Scan(&distinctGroups); err != nil || distinctGroups != 3 {
+		t.Fatal(distinctGroups, err)
 	}
 	_, created, err := a.saveUsageMessage(ctx, old)
 	if err != nil || created {
@@ -114,8 +115,8 @@ func TestUsageSnapshotsGroupBySixDimensionsAndRetainBoundary(t *testing.T) {
 	if err := a.archiveUsage(ctx, now); err != nil {
 		t.Fatal(err)
 	}
-	if n := snapshotCount(t, a, "usage_snapshots"); n != 3 {
-		t.Fatal(n)
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM (SELECT DISTINCT day, usage_username, api_key_hash, provider, model, endpoint FROM usage_snapshots)`).Scan(&distinctGroups); err != nil || distinctGroups != 3 {
+		t.Fatal(distinctGroups, err)
 	}
 	success := false
 	filtered, err := a.snapshotUsageRecords(ctx, UsageFilters{Failed: &success})
@@ -129,17 +130,17 @@ func TestUsageSnapshotsGroupBySixDimensionsAndRetainBoundary(t *testing.T) {
 	if count != 4 {
 		t.Fatalf("success=%d", count)
 	}
-	rows, err := a.db.Query(`SELECT aggregates_json FROM usage_snapshots`)
+	rows, err := a.db.Query(`SELECT api_key_description, charges_json FROM usage_snapshots`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var raw string
-		if err = rows.Scan(&raw); err != nil {
+		var desc, charges string
+		if err = rows.Scan(&desc, &charges); err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(raw, "sk-snapshot") {
+		if strings.Contains(desc, "sk-snapshot") || strings.Contains(charges, "sk-snapshot") {
 			t.Fatal("snapshot contains raw API key")
 		}
 	}
@@ -148,44 +149,43 @@ func TestUsageSnapshotsGroupBySixDimensionsAndRetainBoundary(t *testing.T) {
 func TestUsageSnapshotsFreezeCostAndPreserveBilling(t *testing.T) {
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
-	if _, err := a.db.Exec(`UPDATE users SET quota_lifetime_usd=10 WHERE id=1`); err != nil {
+	resKey := seedTestOpenAICompatResource(t, a, "openai")
+	enabledPlan := true
+	snapPlan, err := a.createPlan(ctx, planSavePayload{
+		Name:                 "Snapshot Plan",
+		Enabled:              &enabledPlan,
+		ResourceKey:          resKey,
+		ResourceSharePercent: 100,
+		BudgetMode:           PlanBudgetFixed,
+		WindowKey:            PlanWindowNone,
+		BaselineUSD:          10,
+		CycleMode:            PlanCycleFixedCycle,
+		CycleDurationSeconds: 30 * 24 * 3600,
+		AllocationMode:       PlanAllocationFixed,
+		Members:              []planMemberInput{{UserID: 1, FixedBalanceUSD: 10}},
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	raw := snapshotMessage("billing", "sk-snapshot-one", "openai", "2026-11-08T23:00:00+08:00", false)
 	saveSnapshotMessage(t, a, raw)
 	var before float64
-	if err := a.db.QueryRow(`SELECT quota_lifetime_usd FROM users WHERE id=1`).Scan(&before); err != nil {
+	if err := a.db.QueryRow(`SELECT used_usd FROM plan_members WHERE plan_id=? AND user_id=1`, snapPlan.ID).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	if snapshotCount(t, a, "user_quota_charges") != 1 {
-		t.Fatal("charge missing")
+	if snapshotCount(t, a, "plan_charges") != 1 {
+		t.Fatal("plan charge missing")
 	}
 	if err := a.archiveUsage(ctx, snapshotTestTime("2026-11-17T02:00:00+08:00")); err != nil {
 		t.Fatal(err)
 	}
 	var after float64
-	a.db.QueryRow(`SELECT quota_lifetime_usd FROM users WHERE id=1`).Scan(&after)
+	a.db.QueryRow(`SELECT used_usd FROM plan_members WHERE plan_id=? AND user_id=1`, snapPlan.ID).Scan(&after)
 	if before != after {
-		t.Fatalf("balance changed %f -> %f", before, after)
+		t.Fatalf("plan used changed %f -> %f", before, after)
 	}
-	if snapshotCount(t, a, "user_quota_charges") != 0 {
-		t.Fatal("archived charge FK retained")
-	}
-	var data string
-	if err := a.db.QueryRow(`SELECT aggregates_json FROM usage_snapshots`).Scan(&data); err != nil {
-		t.Fatal(err)
-	}
-	var buckets []snapshotBucket
-	if err := json.Unmarshal([]byte(data), &buckets); err != nil {
-		t.Fatal(err)
-	}
-	if len(buckets[0].Charges) != 1 {
-		t.Fatal("billing audit summary missing")
-	}
-	for _, charge := range buckets[0].Charges {
-		if charge.Records != 1 || math.Abs(charge.LifetimeDeducted-(10-before)) > 1e-8 {
-			t.Fatal(charge)
-		}
+	if snapshotCount(t, a, "plan_charges") != 1 {
+		t.Fatal("archived plan charge lost")
 	}
 	if _, err := a.db.Exec(`UPDATE model_prices SET input_usd_per_million=2000,output_usd_per_million=2000`); err != nil {
 		t.Fatal(err)
@@ -206,7 +206,7 @@ func TestUsageSnapshotsFreezeCostAndPreserveBilling(t *testing.T) {
 	if created || err != nil {
 		t.Fatal(created, err)
 	}
-	a.db.QueryRow(`SELECT quota_lifetime_usd FROM users WHERE id=1`).Scan(&after)
+	a.db.QueryRow(`SELECT used_usd FROM plan_members WHERE plan_id=? AND user_id=1`, snapPlan.ID).Scan(&after)
 	if after != before {
 		t.Fatal("replay charged again")
 	}
@@ -235,8 +235,25 @@ func TestUsageSnapshotBatchRollbackAndPendingBilling(t *testing.T) {
 		t.Fatal("partial archive committed")
 	}
 	a.db.Exec(`DROP TRIGGER fail_archive`)
-	// An uncharged request belonging to a quota-controlled user must survive.
-	a.db.Exec(`UPDATE users SET quota_lifetime_usd=10 WHERE id=1`)
+	// An uncharged request belonging to a plan-controlled user must survive.
+	resKey := seedTestOpenAICompatResource(t, a, "openai")
+	enabledPlan := true
+	if _, err := a.createPlan(ctx, planSavePayload{
+		Name:                 "Pending Billing Plan",
+		Enabled:              &enabledPlan,
+		ResourceKey:          resKey,
+		ResourceSharePercent: 100,
+		BudgetMode:           PlanBudgetFixed,
+		WindowKey:            PlanWindowNone,
+		BaselineUSD:          10,
+		CycleMode:            PlanCycleFixedCycle,
+		CycleDurationSeconds: 30 * 24 * 3600,
+		AllocationMode:       PlanAllocationFixed,
+		Members:              []planMemberInput{{UserID: 1, FixedBalanceUSD: 10}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a.db.Exec(`UPDATE usage_records SET quota_settled=0`)
 	if err := a.archiveUsage(ctx, now); err != nil {
 		t.Fatal(err)
 	}
@@ -295,8 +312,9 @@ func TestUsageSnapshotsPreserveRenamedKeyLabelsWithoutExtraGroups(t *testing.T) 
 	if err := a.archiveUsage(ctx, snapshotTestTime("2026-11-17T02:00:00+08:00")); err != nil {
 		t.Fatal(err)
 	}
-	if n := snapshotCount(t, a, "usage_snapshots"); n != 1 {
-		t.Fatalf("renaming created %d snapshot groups", n)
+	var distinctGroups int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM (SELECT DISTINCT day, usage_username, api_key_hash, provider, model, endpoint FROM usage_snapshots)`).Scan(&distinctGroups); err != nil || distinctGroups != 1 {
+		t.Fatalf("renaming created %d snapshot groups (err=%v)", distinctGroups, err)
 	}
 	for _, label := range []string{"snapshot-one", "renamed"} {
 		records, err := a.snapshotUsageRecords(ctx, UsageFilters{APIKeyDescription: &label})
@@ -351,7 +369,7 @@ func TestUsageSnapshotMultipleBatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stmt, err := tx.Prepare(`INSERT INTO usage_records(created_at,timestamp,usage_username,api_key_description,provider,model,input_tokens,output_tokens,total_tokens,dedupe_key,raw_json,api_key_hash) VALUES(?,?,'snapshot-member','batch','openai','snapshot-model',1,1,2,?,'{}',?)`)
+	stmt, err := tx.Prepare(`INSERT INTO usage_records(created_at,timestamp,usage_username,api_key_description,provider,model,input_tokens,output_tokens,total_tokens,dedupe_key,api_key_hash) VALUES(?,?,'snapshot-member','batch','openai','snapshot-model',1,1,2,?,?)`)
 	if err != nil {
 		t.Fatal(err)
 	}

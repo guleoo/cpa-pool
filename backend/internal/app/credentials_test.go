@@ -13,7 +13,7 @@ import (
 
 func credentialTestApp(t *testing.T, remote http.HandlerFunc) (*App, http.Handler, []*http.Cookie) {
 	t.Helper()
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 	server := httptest.NewServer(remote)
 	t.Cleanup(server.Close)
 	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
@@ -170,9 +170,12 @@ func TestCredentialsUsageProjectsPricingAndAvoidsAmbiguousIdentity(t *testing.T)
 	a, _, _ := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"files": []any{}})
 	})
-	_, err := a.db.Exec(`INSERT INTO usage_records(created_at,timestamp,auth_index,provider,model,input_tokens,output_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens,failed,dedupe_key,raw_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, "2026-11-17T00:00:00+08:00", "2026-11-17T01:00:00+08:00", "a", "openai", "gpt-5", 100, 20, 0, 0, 0, 0, 120, false, "credential-test", `{"request_service_tier":"priority","long_payload":"`+strings.Repeat("x", 100000)+`"}`)
+	res, err := a.db.Exec(`INSERT INTO usage_records(created_at,timestamp,auth_index,provider,model,input_tokens,output_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens,failed,dedupe_key,service_tier) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, "2026-11-17T00:00:00+08:00", "2026-11-17T01:00:00+08:00", "a", "openai", "gpt-5", 100, 20, 0, 0, 0, 0, 120, false, "credential-test", "fast")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if id, idErr := res.LastInsertId(); idErr == nil && id > 0 {
+		_, _ = a.db.Exec(`INSERT INTO usage_record_payloads(usage_record_id, raw_json) VALUES (?, ?)`, id, `{"request_service_tier":"priority","long_payload":"`+strings.Repeat("x", 100000)+`"}`)
 	}
 	_, err = a.db.Exec(`INSERT INTO model_prices(provider,model,input_usd_per_million,output_usd_per_million,cache_read_usd_per_million,cache_creation_usd_per_million,source,auto_synced,updated_at) VALUES('openai','gpt-5',1,2,0,0,'manual',0,'2026-11-17')`)
 	if err != nil {

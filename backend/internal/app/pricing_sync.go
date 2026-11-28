@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"cpa-helper/backend/internal/pricecatalog"
+	"cpa-pool/backend/internal/pricecatalog"
 )
 
 type modelPriceSyncCandidate struct {
@@ -254,6 +254,9 @@ func (a *App) applySyncedModelPrices(ctx context.Context, items []ModelPriceCata
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
+	}
+	if created > 0 || updated > 0 {
+		a.bumpUsageRev()
 	}
 	candidates := []modelPriceSyncCandidateSet{}
 	itemByID := map[string]ModelPriceCatalogItem{}

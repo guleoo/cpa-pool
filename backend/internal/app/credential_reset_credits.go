@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"cpa-pool/backend/internal/pool"
 )
 
 const credentialResetCreditsURL = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits"
@@ -167,31 +169,21 @@ func (a *App) credentialCodexRequest(ctx context.Context, item credentialItem, m
 	if err != nil {
 		return nil, err
 	}
-	request := map[string]any{"authIndex": item.AuthIndex, "method": method, "url": target, "header": headers}
-	if data != "" {
-		request["data"] = data
-	}
-	_, raw, err := a.cpaManagementRequest(ctx, http.MethodPost, "/v0/management/api-call", nil, request)
+	proxyResp, err := a.gateway().ProxyAPICall(ctx, pool.ProxyAPICallRequest{
+		AuthIndex: item.AuthIndex,
+		Method:    method,
+		URL:       target,
+		Headers:   headers,
+		Data:      data,
+	})
 	if err != nil {
 		return nil, err
 	}
-	var response struct {
-		StatusCode int             `json:"status_code"`
-		Body       json.RawMessage `json:"body"`
-	}
-	if json.Unmarshal(raw, &response) != nil {
-		return nil, validationError("额度查询返回无效数据")
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, validationError(fmt.Sprintf("额度查询失败（HTTP %d）", response.StatusCode))
-	}
-	body := response.Body
-	var text string
-	if json.Unmarshal(body, &text) == nil {
-		body = []byte(text)
+	if proxyResp.StatusCode < 200 || proxyResp.StatusCode >= 300 {
+		return nil, validationError(fmt.Sprintf("额度查询失败（HTTP %d）", proxyResp.StatusCode))
 	}
 	var decoded any
-	if json.Unmarshal(body, &decoded) != nil {
+	if json.Unmarshal(proxyResp.Body, &decoded) != nil {
 		return nil, validationError("额度响应不是 JSON")
 	}
 	return decoded, nil
@@ -274,7 +266,7 @@ func (a *App) resetCredentialQuota(ctx context.Context, item credentialItem, fie
 	}
 	// The provider resets its rate limit first; clear CPA's local cooldown only
 	// for the two explicit successful outcomes, as the reference project does.
-	if _, _, err = a.cpaManagementRequest(ctx, http.MethodPost, "/v0/management/reset-quota", nil, map[string]string{"auth_index": item.AuthIndex}); err != nil {
+	if err = a.gateway().ClearRoutingCooldown(ctx, item.AuthIndex); err != nil {
 		return nil, validationError("额度已重置，CPA 冷却状态清除失败，请刷新确认")
 	}
 	return map[string]string{"status": "ok"}, nil

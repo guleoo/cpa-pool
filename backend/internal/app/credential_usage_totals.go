@@ -297,18 +297,18 @@ func (m *credentialUsageMatcher) detailCandidatesSQL() (string, []any) {
 // The shared archive lock makes the move invisible to this combined read.
 func (a *App) loadCredentialUsage(ctx context.Context, items []credentialItem) (credentialUsageCoverage, error) {
 	coverage := credentialUsageCoverage{}
-	if err := lockUsageForCollector(ctx, &a.usageMu); err != nil {
+	if err := rLockUsageForCollector(ctx, &a.usageMu); err != nil {
 		return coverage, err
 	}
-	defer a.usageMu.Unlock()
-	if err := a.db.QueryRowContext(ctx, `SELECT legacy_requests<>(SELECT count(*) FROM usage_archive_dedup WHERE credential_legacy=1 AND credential_accounted=1)
+	defer a.usageMu.RUnlock()
+	if err := a.readConn().QueryRowContext(ctx, `SELECT legacy_requests<>(SELECT count(*) FROM usage_archive_dedup WHERE credential_legacy=1 AND credential_accounted=1)
  OR EXISTS(SELECT 1 FROM usage_archive_dedup WHERE credential_accounted=0)
  FROM credential_usage_coverage WHERE id=1`).Scan(&coverage.Incomplete); err != nil {
 		return coverage, err
 	}
 	matcher := newCredentialUsageMatcher(items)
 	totals := newCredentialUsageAccumulator(items)
-	rows, err := a.db.QueryContext(ctx, `SELECT provider,auth_index,source_account,auth_label,source,requests,failed,input_tokens,output_tokens,cached_tokens,total_tokens,cost_usd,unpriced,first_at,last_at FROM credential_usage_totals`)
+	rows, err := a.readConn().QueryContext(ctx, `SELECT provider,auth_index,source_account,auth_label,source,requests,failed,input_tokens,output_tokens,cached_tokens,total_tokens,cost_usd,unpriced,first_at,last_at FROM credential_usage_totals`)
 	if err != nil {
 		return coverage, err
 	}

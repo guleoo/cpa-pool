@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 )
 
 type apiKeyTestCPA struct {
@@ -94,7 +93,7 @@ func (c *apiKeyTestCPA) snapshot() ([]string, []string) {
 
 func newCustomAPIKeyTestApp(t *testing.T, remote *apiKeyTestCPA) *App {
 	t.Helper()
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 	cpa := httptest.NewServer(remote)
 	t.Cleanup(cpa.Close)
 	app, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
@@ -147,7 +146,7 @@ func TestCustomAPIKeyCreateAndRotatePreserveBindingAndUsage(t *testing.T) {
 				t.Fatalf("old usage: inserted=%v err=%v", inserted, err)
 			}
 			var originalStoredRaw string
-			if err := app.db.QueryRow(`SELECT raw_json FROM usage_records WHERE request_id = 'before-rotation'`).Scan(&originalStoredRaw); err != nil {
+			if err := app.db.QueryRow(`SELECT p.raw_json FROM usage_records u JOIN usage_record_payloads p ON p.usage_record_id = u.id WHERE u.request_id = 'before-rotation'`).Scan(&originalStoredRaw); err != nil {
 				t.Fatal(err)
 			}
 			var updated UserApiKeySummary
@@ -189,7 +188,7 @@ func TestCustomAPIKeyCreateAndRotatePreserveBindingAndUsage(t *testing.T) {
 				t.Fatalf("usage ownership snapshots = %d, err=%v", snapshots, err)
 			}
 			var storedRaw string
-			if err := app.db.QueryRow(`SELECT raw_json FROM usage_records WHERE request_id = 'before-rotation'`).Scan(&storedRaw); err != nil || storedRaw != originalStoredRaw {
+			if err := app.db.QueryRow(`SELECT p.raw_json FROM usage_records u JOIN usage_record_payloads p ON p.usage_record_id = u.id WHERE u.request_id = 'before-rotation'`).Scan(&storedRaw); err != nil || storedRaw != originalStoredRaw {
 				t.Fatalf("historical raw usage changed: %q, err=%v", storedRaw, err)
 			}
 			var listed []UserApiKeySummary
@@ -303,26 +302,19 @@ func TestCustomAPIKeyInputValidationAndBlankCompatibility(t *testing.T) {
 	}
 }
 
-func TestCustomAPIKeyPausedQuotaAllowsOnlyDescriptionChanges(t *testing.T) {
+func TestCustomAPIKeyAllowsUserKeyMutationsWithoutFixedUserBalance(t *testing.T) {
 	remote := &apiKeyTestCPA{}
 	app := newCustomAPIKeyTestApp(t, remote)
 	ctx := context.Background()
 	user := &AuthUser{ID: seedQuotaTestUser(t, app, "member"), Username: "member"}
-	seedQuotaTestAPIKey(t, app, user.ID, "paused-key")
-	if _, err := app.db.Exec(`UPDATE users SET quota_lifetime_usd = 0, quota_paused_at = ? WHERE id = ?`, dbTime(time.Now()), user.ID); err != nil {
-		t.Fatal(err)
-	}
-	_, err := app.createAPIKeyForUser(ctx, user.ID, user.Username, apiKeyPayload{APIKey: "bypass-key", Description: stringPtr("VSCode")})
-	requireAPIKeyErrorStatus(t, err, http.StatusConflict)
-	_, err = app.updateCurrentUserAPIKey(ctx, user, hashAPIKey("paused-key"), apiKeyPayload{APIKey: "bypass-key"})
-	requireAPIKeyErrorStatus(t, err, http.StatusConflict)
-	updated, err := app.updateCurrentUserAPIKey(ctx, user, hashAPIKey("paused-key"), apiKeyPayload{Description: stringPtr("Allowed")})
-	if err != nil || updated.Description != "Allowed" || updated.APIKey == nil || *updated.APIKey != "paused-key" {
+	seedQuotaTestAPIKey(t, app, user.ID, "existing-key")
+	updated, err := app.updateCurrentUserAPIKey(ctx, user, hashAPIKey("existing-key"), apiKeyPayload{Description: stringPtr("Allowed")})
+	if err != nil || updated.Description != "Allowed" || updated.APIKey == nil || *updated.APIKey != "existing-key" {
 		t.Fatalf("description-only update failed: %#v, err=%v", updated, err)
 	}
-	keys, methods := remote.snapshot()
-	if len(keys) != 0 || len(methods) != 0 {
-		t.Fatal("quota-paused operations contacted CPA")
+	created, err := app.createAPIKeyForUser(ctx, user.ID, user.Username, apiKeyPayload{APIKey: "second-key", Description: stringPtr("VSCode")})
+	if err != nil || created.APIKey == nil || *created.APIKey != "second-key" {
+		t.Fatalf("create key without fixed user balance failed: %#v, err=%v", created, err)
 	}
 }
 

@@ -112,11 +112,64 @@ func TestUsagePresentationFieldsAreExplicitAndRespectRedaction(t *testing.T) {
 		}
 	}
 	member := usagePresentationFields(r, usageRedactionOptions{MaskSource: true, MaskAuthIndex: true})
-	if member["fail_summary"].(*string) != nil {
-		t.Fatalf("member diagnostic must not leak upstream account data")
+	memberSummary := member["fail_summary"].(*string)
+	if memberSummary == nil || *memberSummary == "" {
+		t.Fatalf("member should receive sanitized fail_summary")
+	}
+	for _, secret := range []string{"sk-secret123", "auth-secret", "another-secret", "account@example.com"} {
+		if strings.Contains(*memberSummary, secret) {
+			t.Fatalf("member fail_summary leaked %q: %q", secret, *memberSummary)
+		}
 	}
 	invalid := usagePresentationFields(UsageRecord{RawJSON: `{"fail_status_code":-1,"requested_model":{"api_key":"secret"}}`}, usageRedactionOptions{})
 	if invalid["requested_model"].(*string) != nil || invalid["fail_status_code"].(*int) != nil {
 		t.Fatalf("invalid presentation=%v", invalid)
+	}
+}
+
+func TestUsagePresentationExtractsCPAv8NestedFailWithRedaction(t *testing.T) {
+	// Successful CPA v8.1.4 records carry fail: {status_code: 200, body: ""} — must NOT produce fail_status_code/fail_summary.
+	okRaw := `{"failed":false,"fail":{"status_code":200,"body":""}}`
+	okItem := usagePresentationFields(UsageRecord{RawJSON: okRaw}, usageRedactionOptions{})
+	if okItem["fail_status_code"].(*int) != nil || okItem["fail_summary"].(*string) != nil {
+		t.Fatalf("successful record must not expose fail fields: %+v", okItem)
+	}
+
+	// Failed CPA v8.1.4 record with nested fail.status_code + fail.body containing secrets & proxy credentials.
+	failRaw := `{"failed":true,"source":"user@example.com","api_key":"sk-live-999","fail":{"status_code":502,"body":"Post \"http://proxyuser:proxypass@10.0.0.1:8080/v1\": Bearer secret-tok sk-live-999 user@example.com","code":"stream_truncated"}}`
+	adminItem := usagePresentationFields(UsageRecord{RawJSON: failRaw}, usageRedactionOptions{})
+	if adminItem["fail_status_code"].(*int) == nil || *adminItem["fail_status_code"].(*int) != 502 {
+		t.Fatalf("nested fail_status_code = %v, want 502", adminItem["fail_status_code"])
+	}
+	summaryPtr := adminItem["fail_summary"].(*string)
+	if summaryPtr == nil || *summaryPtr == "" {
+		t.Fatalf("expected non-empty fail_summary from nested fail.body")
+	}
+	for _, secret := range []string{"proxyuser:proxypass", "secret-tok", "sk-live-999", "user@example.com"} {
+		if strings.Contains(*summaryPtr, secret) {
+			t.Fatalf("leaked secret %q in fail_summary %q", secret, *summaryPtr)
+		}
+	}
+
+	// Non-admin can also see fail_status_code and sanitized fail_summary without leaking secrets.
+	memberItem := usagePresentationFields(UsageRecord{RawJSON: failRaw}, usageRedactionOptions{MaskSource: true, MaskAuthIndex: true})
+	if memberItem["fail_status_code"].(*int) == nil || *memberItem["fail_status_code"].(*int) != 502 {
+		t.Fatalf("member fail_status_code = %v, want 502", memberItem["fail_status_code"])
+	}
+	memberSummaryPtr := memberItem["fail_summary"].(*string)
+	if memberSummaryPtr == nil || *memberSummaryPtr == "" {
+		t.Fatalf("member expected sanitized fail_summary")
+	}
+	for _, secret := range []string{"proxyuser:proxypass", "secret-tok", "sk-live-999", "user@example.com"} {
+		if strings.Contains(*memberSummaryPtr, secret) {
+			t.Fatalf("member leaked secret %q in fail_summary %q", secret, *memberSummaryPtr)
+		}
+	}
+
+	// Fallback to fail.code when fail.body is empty.
+	codeOnlyRaw := `{"failed":true,"fail":{"status_code":499,"body":"","code":"stream_truncated"}}`
+	codeOnlyItem := usagePresentationFields(UsageRecord{RawJSON: codeOnlyRaw}, usageRedactionOptions{})
+	if codeOnlyItem["fail_summary"].(*string) == nil || *codeOnlyItem["fail_summary"].(*string) != "stream_truncated" {
+		t.Fatalf("code fallback fail_summary = %v, want stream_truncated", codeOnlyItem["fail_summary"])
 	}
 }

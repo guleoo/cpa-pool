@@ -8,22 +8,59 @@ import (
 	"strings"
 )
 
-var usageDiagnosticSecret = regexp.MustCompile(`(?i)(bearer\s+)[^\s,;"'<>]+|\bsk-[a-zA-Z0-9_-]+|((?:api[_-]?key|token|password|secret)\s*[=:]\s*)[^\s,;"'<>]+`)
+var usageDiagnosticSecret = regexp.MustCompile(`(?i)(bearer\s+)[^\s,;"'<>]+|\bsk-[a-zA-Z0-9_-]+|((?:api[_-]?key|token|password|secret)\s*[=:]\s*)[^\s,;"'<>]+|(://)[^/\s@]+@|\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b`)
 
-// Only explicitly supported presentation fields leave raw telemetry. Never
-// expose an arbitrary nested payload in a list response.
-func usagePresentationFields(record UsageRecord, redaction usageRedactionOptions) map[string]any {
-	var raw map[string]any
-	_ = json.Unmarshal([]byte(record.RawJSON), &raw)
-	text := func(keys ...string) *string {
+type usageRawMetadata struct {
+	ServiceTier    string
+	AuthType       string
+	RequestedModel *string
+	ResolvedModel  *string
+	ResponseModel  *string
+	FailStatusCode *int
+	FailSummary    *string
+}
+
+func extractUsageRawMetadata(raw map[string]any, provider string) usageRawMetadata {
+	if raw == nil {
+		return usageRawMetadata{}
+	}
+	readStr := func(keys ...string) *string {
 		for _, key := range keys {
-			if value, ok := raw[key].(string); ok && strings.TrimSpace(value) != "" {
-				value = strings.TrimSpace(value)
-				return &value
+			if value, ok := raw[key].(string); ok {
+				if trimmed := strings.TrimSpace(value); trimmed != "" {
+					return &trimmed
+				}
 			}
 		}
 		return nil
 	}
+	readLower := func(keys ...string) string {
+		if v := readStr(keys...); v != nil {
+			return strings.ToLower(*v)
+		}
+		return ""
+	}
+	requestTier := readLower("request_service_tier", "requestServiceTier")
+	responseTier := readLower("response_service_tier", "responseServiceTier")
+	serviceTier := readLower("service_tier", "serviceTier")
+	identity := strings.ToLower(provider + " " + readLower("provider") + " " + readLower("executor_type", "executorType") + " " + readLower("auth_provider_snapshot", "authProviderSnapshot") + " " + readLower("auth_type", "authType"))
+	order := []string{responseTier, serviceTier, requestTier}
+	if strings.Contains(identity, "codex") {
+		order = []string{requestTier, serviceTier, responseTier}
+	}
+	effectiveTier := ""
+	for _, t := range order {
+		if t != "" {
+			effectiveTier = t
+			break
+		}
+	}
+
+	authType := ""
+	if v := readStr("auth_type", "authType"); v != nil {
+		authType = *v
+	}
+
 	var code *int
 	for _, key := range []string{"fail_status_code", "failStatusCode"} {
 		if n, ok := raw[key].(float64); ok && n >= 100 && n <= 599 && n == float64(int(n)) {
@@ -32,33 +69,188 @@ func usagePresentationFields(record UsageRecord, redaction usageRedactionOptions
 			break
 		}
 	}
-	var summary *string
-	// Upstream messages may include credential/account data. Restrict textual
-	// diagnostics to admin scope, and remove common credential representations.
-	if !redaction.MaskSource && !redaction.MaskAuthIndex {
-		if value := text("fail_summary", "failSummary"); value != nil {
-			sanitized := *value
-			for _, key := range []string{"api_key", "apiKey", "authorization", "access_token", "refresh_token", "source"} {
-				if secret, ok := raw[key].(string); ok && secret != "" {
-					sanitized = strings.ReplaceAll(sanitized, secret, "[redacted]")
+
+	rawSummary := readStr("fail_summary", "failSummary")
+	// CPA v8.1.4+ emits nested fail: { status_code, body, code } on every record
+	// (with status_code: 200, body: "" on success). Only extract on actual failures
+	// so the hot path for successful requests pays zero string/regex CPU cost.
+	if (code == nil || rawSummary == nil) && raw["fail"] != nil {
+		if failObj, ok := raw["fail"].(map[string]any); ok {
+			isFailed, _ := raw["failed"].(bool)
+			var nestedCode *int
+			if n, ok := failObj["status_code"].(float64); ok && n >= 100 && n <= 599 && n == float64(int(n)) {
+				v := int(n)
+				nestedCode = &v
+			}
+			nestedBody, _ := failObj["body"].(string)
+			nestedBody = strings.TrimSpace(nestedBody)
+			nestedErrCode, _ := failObj["code"].(string)
+			nestedErrCode = strings.TrimSpace(nestedErrCode)
+
+			if isFailed || nestedBody != "" || nestedErrCode != "" || (nestedCode != nil && *nestedCode >= 400) {
+				if code == nil && nestedCode != nil {
+					code = nestedCode
+				}
+				if rawSummary == nil {
+					if nestedBody != "" {
+						rawSummary = &nestedBody
+					} else if nestedErrCode != "" {
+						rawSummary = &nestedErrCode
+					}
 				}
 			}
-			sanitized = usageDiagnosticSecret.ReplaceAllString(sanitized, "[redacted]")
-			if len(sanitized) > 2048 {
-				sanitized = sanitized[:2048]
-			}
-			summary = &sanitized
 		}
 	}
-	return map[string]any{"requested_model": text("requested_model", "requestedModel"), "resolved_model": text("resolved_model", "resolvedModel"), "response_model": text("response_model", "responseModel"), "fail_status_code": code, "fail_summary": summary}
+
+	var summary *string
+	if rawSummary != nil {
+		sanitized := *rawSummary
+		// Cap length before redaction to keep CPU bounded on large upstream error bodies.
+		if len(sanitized) > 2048 {
+			sanitized = sanitized[:2048]
+			for len(sanitized) > 0 && (sanitized[len(sanitized)-1]&0xc0) == 0x80 {
+				sanitized = sanitized[:len(sanitized)-1]
+			}
+		}
+		for _, key := range []string{"api_key", "apiKey", "authorization", "access_token", "refresh_token", "source", "source_account", "auth_index", "authIndex"} {
+			if secret, ok := raw[key].(string); ok && secret != "" {
+				sanitized = strings.ReplaceAll(sanitized, secret, "[redacted]")
+			}
+		}
+		sanitized = usageDiagnosticSecret.ReplaceAllString(sanitized, "[redacted]")
+		if len(sanitized) > 2048 {
+			sanitized = sanitized[:2048]
+		}
+		summary = &sanitized
+	}
+
+	resolvedModel := readStr("resolved_model", "resolvedModel", "analytics_model")
+	return usageRawMetadata{
+		ServiceTier:    effectiveTier,
+		AuthType:       authType,
+		RequestedModel: readStr("requested_model", "requestedModel"),
+		ResolvedModel:  resolvedModel,
+		ResponseModel:  readStr("response_model", "responseModel"),
+		FailStatusCode: code,
+		FailSummary:    summary,
+	}
 }
 
-// Summaries scan only pricing and metric fields. Raw telemetry can contain large
-// payloads: SQLite projects just the tier identity before crossing into Go.
+// Only explicitly supported presentation fields leave raw telemetry. Never
+// expose an arbitrary nested payload in a list response.
+func usagePresentationFields(record UsageRecord, redaction usageRedactionOptions) map[string]any {
+	reqModel := record.RequestedModel
+	resModel := record.ResolvedModel
+	respModel := record.ResponseModel
+	code := record.FailStatusCode
+	summary := record.FailSummary
+
+	// Fallback for in-memory structs constructed in unit tests with RawJSON only.
+	if record.RawJSON != "" && reqModel == nil && resModel == nil && respModel == nil && code == nil && summary == nil {
+		var raw map[string]any
+		if json.Unmarshal([]byte(record.RawJSON), &raw) == nil && raw != nil {
+			meta := extractUsageRawMetadata(raw, valueOr(record.Provider, ""))
+			reqModel = meta.RequestedModel
+			resModel = meta.ResolvedModel
+			respModel = meta.ResponseModel
+			code = meta.FailStatusCode
+			summary = meta.FailSummary
+		}
+	}
+
+	_ = redaction
+	return map[string]any{
+		"requested_model":  reqModel,
+		"resolved_model":   resModel,
+		"response_model":   respModel,
+		"fail_status_code": code,
+		"fail_summary":     summary,
+	}
+}
+
+// Summaries push aggregation down into SQLite using materialized scalar columns
+// without touching raw_json or performing unnecessary sorting.
 func (a *App) filteredUsageSummary(ctx context.Context, filters UsageFilters, prices map[[2]string]ModelPrice) (map[string]any, error) {
-	projection := usagePricingProjectionSQL()
 	where, args := usageWhere(filters)
-	rows, err := a.db.QueryContext(ctx, `SELECT provider,model,source,failed,input_tokens,output_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens,ttft_ms,`+projection+` FROM usage_records `+where+` ORDER BY timestamp, id`, args...)
+	hasLongContext := false
+	for _, p := range prices {
+		if p.LongContextThresholdTokens != nil {
+			hasLongContext = true
+			break
+		}
+	}
+
+	// Fast path: SQLite GROUP BY pushdown when no source_key post-filter and no
+	// model uses a per-request long-context threshold.
+	if filters.SourceKey == nil && !hasLongContext {
+		rows, err := a.readConn().QueryContext(ctx, `
+			SELECT provider, model, service_tier, failed,
+			       COUNT(*),
+			       SUM(MAX(input_tokens, 0)),
+			       SUM(MAX(output_tokens, 0)),
+			       SUM(MAX(cached_tokens, 0)),
+			       SUM(MAX(cache_read_tokens, 0)),
+			       SUM(MAX(cache_creation_tokens, 0)),
+			       SUM(MAX(reasoning_tokens, 0)),
+			       SUM(MAX(total_tokens, 0)),
+			       SUM(CASE WHEN ttft_ms > 0 THEN ttft_ms ELSE 0 END),
+			       SUM(CASE WHEN ttft_ms > 0 THEN 1 ELSE 0 END)
+			FROM usage_records `+where+`
+			GROUP BY provider, model, service_tier, failed`, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var summary usageSummaryAccumulator
+		for rows.Next() {
+			var provider, model, tier sql.NullString
+			var failed bool
+			var count, input, output, cached, cacheRead, cacheCreation, reasoning, total, ttftCount int
+			var ttftSum float64
+			if err := rows.Scan(&provider, &model, &tier, &failed, &count, &input, &output, &cached, &cacheRead, &cacheCreation, &reasoning, &total, &ttftSum, &ttftCount); err != nil {
+				return nil, err
+			}
+			r := UsageRecord{
+				Provider:            nullableString(provider),
+				Model:               nullableString(model),
+				Failed:              failed,
+				InputTokens:         input,
+				OutputTokens:        output,
+				CachedTokens:        cached,
+				CacheReadTokens:     cacheRead,
+				CacheCreationTokens: cacheCreation,
+				ReasoningTokens:     reasoning,
+				TotalTokens:         total,
+			}
+			if tier.Valid && strings.TrimSpace(tier.String) != "" {
+				v := strings.ToLower(strings.TrimSpace(tier.String))
+				r.ServiceTier = &v
+			}
+			summary.count += count
+			if failed {
+				summary.failed += count
+			}
+			summary.input += usageAggregateInputTokens(r)
+			summary.output += output
+			summary.cached += cached
+			summary.reasoning += reasoning
+			summary.total += usageAggregateTotalTokens(r)
+			amount, unpriced := recordCost(r, prices)
+			summary.cost = mathRound(summary.cost+amount, 8)
+			if unpriced {
+				summary.unpriced += count
+			}
+			summary.ttftTotal += ttftSum
+			summary.ttftCount += ttftCount
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return summary.response(filters), nil
+	}
+
+	// Exact per-row streaming path (still zero raw_json, zero ORDER BY).
+	rows, err := a.readConn().QueryContext(ctx, `SELECT provider,model,source,service_tier,failed,input_tokens,output_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens,ttft_ms FROM usage_records `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -66,9 +258,9 @@ func (a *App) filteredUsageSummary(ctx context.Context, filters UsageFilters, pr
 	var summary usageSummaryAccumulator
 	for rows.Next() {
 		var r UsageRecord
-		var provider, model, source sql.NullString
+		var provider, model, source, tier sql.NullString
 		var ttft sql.NullFloat64
-		if err := rows.Scan(&provider, &model, &source, &r.Failed, &r.InputTokens, &r.OutputTokens, &r.CachedTokens, &r.CacheReadTokens, &r.CacheCreationTokens, &r.ReasoningTokens, &r.TotalTokens, &ttft, &r.RawJSON); err != nil {
+		if err := rows.Scan(&provider, &model, &source, &tier, &r.Failed, &r.InputTokens, &r.OutputTokens, &r.CachedTokens, &r.CacheReadTokens, &r.CacheCreationTokens, &r.ReasoningTokens, &r.TotalTokens, &ttft); err != nil {
 			return nil, err
 		}
 		r.Provider = nullableString(provider)
@@ -81,7 +273,10 @@ func (a *App) filteredUsageSummary(ctx context.Context, filters UsageFilters, pr
 				continue
 			}
 		}
-		r.ServiceTier = usageServiceTier(r.RawJSON, r.Provider, nil)
+		if tier.Valid && strings.TrimSpace(tier.String) != "" {
+			v := strings.ToLower(strings.TrimSpace(tier.String))
+			r.ServiceTier = &v
+		}
 		summary.add(r, prices)
 	}
 	if err := rows.Err(); err != nil {

@@ -2,7 +2,7 @@ package app
 
 import (
 	"context"
-	"cpa-helper/backend/internal/pricecatalog"
+	"cpa-pool/backend/internal/pricecatalog"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -55,7 +55,9 @@ func TestPriceSyncOnlyNativeAvailableModelsAndProtectsManualPrices(t *testing.T)
 		t.Fatal(err)
 	}
 	a.db.Exec(`UPDATE model_prices SET source='litellm',auto_synced=1 WHERE id=?`, old.ID)
-	a.db.Exec(`INSERT INTO usage_snapshots(day,usage_username,api_key_hash,provider,model,endpoint,aggregates_json,updated_at) VALUES('2020-01-01','','','openai','model','','[{"Requests":1,"Cost":123.456}]','2020-01-02')`)
+	if _, err := a.db.Exec(`INSERT INTO usage_snapshots(day,usage_username,api_key_hash,provider,model,endpoint,failed,api_key_description,requests,cost_usd,updated_at) VALUES('2020-01-01','','','openai','model','',0,'',1,123.456,'2020-01-02')`); err != nil {
+		t.Fatal(err)
+	}
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -107,10 +109,11 @@ func TestPriceSyncOnlyNativeAvailableModelsAndProtectsManualPrices(t *testing.T)
 	if _, err := a.getPrice(ctx, old.ID); err != nil {
 		t.Fatal("unavailable old automatic price deleted")
 	}
-	var snapshot string
-	a.db.QueryRow(`SELECT aggregates_json FROM usage_snapshots`).Scan(&snapshot)
-	if snapshot != `[{"Requests":1,"Cost":123.456}]` {
-		t.Fatal("frozen snapshot modified")
+	var snapRequests int
+	var snapCost float64
+	a.db.QueryRow(`SELECT requests, cost_usd FROM usage_snapshots`).Scan(&snapRequests, &snapCost)
+	if snapRequests != 1 || snapCost != 123.456 {
+		t.Fatalf("frozen snapshot modified: %d/%v", snapRequests, snapCost)
 	}
 	empty.Store(true)
 	before := calls.Load()

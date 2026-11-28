@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"path/filepath"
 	"reflect"
@@ -11,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	backendApp "cpa-helper/backend/internal/app"
+	backendApp "cpa-pool/backend/internal/app"
 )
 
 type usageRecordsResponse struct {
@@ -81,7 +82,7 @@ type usageDistributionItem struct {
 
 func TestUsageRecordsReturnBeijingOffsetTimes(t *testing.T) {
 	dataDir := t.TempDir()
-	t.Setenv("CPA_HELPER_DATA_DIR", dataDir)
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", dataDir)
 
 	app, err := backendApp.New()
 	if err != nil {
@@ -120,7 +121,7 @@ func TestUsageRecordsReturnBeijingOffsetTimes(t *testing.T) {
 
 func TestUsageRecordsExposeReasoningEffortTTFTAndSummaryAverage(t *testing.T) {
 	dataDir := t.TempDir()
-	t.Setenv("CPA_HELPER_DATA_DIR", dataDir)
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", dataDir)
 
 	app, err := backendApp.New()
 	if err != nil {
@@ -230,7 +231,7 @@ func TestUsageRecordsExposeReasoningEffortTTFTAndSummaryAverage(t *testing.T) {
 
 func TestUsageOverviewIncludesModelDistribution(t *testing.T) {
 	dataDir := t.TempDir()
-	t.Setenv("CPA_HELPER_DATA_DIR", dataDir)
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", dataDir)
 
 	app, err := backendApp.New()
 	if err != nil {
@@ -263,7 +264,7 @@ func TestUsageOverviewIncludesModelDistribution(t *testing.T) {
 
 func TestUsageOptionsRespectDateRange(t *testing.T) {
 	dataDir := t.TempDir()
-	t.Setenv("CPA_HELPER_DATA_DIR", dataDir)
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", dataDir)
 
 	app, err := backendApp.New()
 	if err != nil {
@@ -346,7 +347,7 @@ func TestUsageOptionsRespectDateRange(t *testing.T) {
 
 func TestUsageRecordsFilterBySourceForAdmin(t *testing.T) {
 	dataDir := t.TempDir()
-	t.Setenv("CPA_HELPER_DATA_DIR", dataDir)
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", dataDir)
 
 	app, err := backendApp.New()
 	if err != nil {
@@ -398,7 +399,7 @@ func TestUsageRecordsFilterBySourceForAdmin(t *testing.T) {
 
 func TestUsageResponsesRedactAPIKeySourceWithoutChangingStoredRecord(t *testing.T) {
 	dataDir := t.TempDir()
-	t.Setenv("CPA_HELPER_DATA_DIR", dataDir)
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", dataDir)
 
 	app, err := backendApp.New()
 	if err != nil {
@@ -467,7 +468,7 @@ func TestUsageResponsesRedactAPIKeySourceWithoutChangingStoredRecord(t *testing.
 
 func TestUsageDetailRedactsSourceWhenRawJSONAuthTypeIsAPIKey(t *testing.T) {
 	dataDir := t.TempDir()
-	t.Setenv("CPA_HELPER_DATA_DIR", dataDir)
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", dataDir)
 
 	app, err := backendApp.New()
 	if err != nil {
@@ -508,7 +509,7 @@ func TestUsageDetailRedactsSourceWhenRawJSONAuthTypeIsAPIKey(t *testing.T) {
 
 func TestUsageRecordDetailRedactsAccountSourceForNonAdminOnly(t *testing.T) {
 	dataDir := t.TempDir()
-	t.Setenv("CPA_HELPER_DATA_DIR", dataDir)
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", dataDir)
 
 	app, err := backendApp.New()
 	if err != nil {
@@ -651,21 +652,36 @@ func seedUsageRecordWithValues(t *testing.T, dataDir string, seed usageRecordSee
 	provider := valueOrDefault(seed.Provider, "openai")
 	model := valueOrDefault(seed.Model, "gpt-5.5")
 	endpoint := valueOrDefault(seed.Endpoint, "/v1/chat/completions")
+	var rawMap map[string]any
+	_ = json.Unmarshal([]byte(seed.RawJSON), &rawMap)
+	authType := ""
+	var authIndex any
+	if v, ok := rawMap["auth_type"].(string); ok && strings.TrimSpace(v) != "" {
+		authType = strings.TrimSpace(v)
+	}
+	if v, ok := rawMap["auth_index"].(string); ok && strings.TrimSpace(v) != "" {
+		authIndex = strings.TrimSpace(v)
+	}
 	result, err := db.Exec(`
 		INSERT INTO usage_records (
 			created_at, timestamp, usage_username, api_key_description, provider, model,
-			reasoning_effort, endpoint, source, request_id, auth, latency_ms, ttft_ms, failed, input_tokens,
-			output_tokens, cached_tokens, reasoning_tokens, total_tokens, dedupe_key, raw_json
+			reasoning_effort, endpoint, source, request_id, auth, auth_index, auth_type, latency_ms, ttft_ms, failed, input_tokens,
+			output_tokens, cached_tokens, reasoning_tokens, total_tokens, dedupe_key
 		) VALUES (
-			?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1000, ?, 0, ?, ?, 0, 0, ?, ?, ?
+			?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1000, ?, 0, ?, ?, 0, 0, ?, ?
 		)
-	`, seed.Timestamp, seed.Timestamp, seed.Username, description, provider, model, nullableSeedString(seed.ReasoningEffort), endpoint, seed.Source, seed.RequestID, seed.Auth, nullableSeedFloat(seed.TTFTMS), seed.InputTokens, seed.OutputTokens, seed.TotalTokens, seed.DedupeKey, seed.RawJSON)
+	`, seed.Timestamp, seed.Timestamp, seed.Username, description, provider, model, nullableSeedString(seed.ReasoningEffort), endpoint, seed.Source, seed.RequestID, seed.Auth, authIndex, authType, nullableSeedFloat(seed.TTFTMS), seed.InputTokens, seed.OutputTokens, seed.TotalTokens, seed.DedupeKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	id, err := result.LastInsertId()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if seed.RawJSON != "" {
+		if _, err := db.Exec(`INSERT INTO usage_record_payloads(usage_record_id, raw_json) VALUES (?, ?)`, id, seed.RawJSON); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return int(id)
 }
@@ -711,7 +727,7 @@ func storedUsageSourceAndRawJSON(t *testing.T, dataDir string, id int) (string, 
 	defer db.Close()
 
 	var source, rawJSON string
-	if err := db.QueryRow(`SELECT source, raw_json FROM usage_records WHERE id = ?`, id).Scan(&source, &rawJSON); err != nil {
+	if err := db.QueryRow(`SELECT u.source, COALESCE(p.raw_json, '') FROM usage_records u LEFT JOIN usage_record_payloads p ON p.usage_record_id = u.id WHERE u.id = ?`, id).Scan(&source, &rawJSON); err != nil {
 		t.Fatal(err)
 	}
 	return source, rawJSON
@@ -720,7 +736,7 @@ func storedUsageSourceAndRawJSON(t *testing.T, dataDir string, id int) (string, 
 func openUsageTestDB(t *testing.T, dataDir string) *sql.DB {
 	t.Helper()
 
-	db, err := sql.Open("sqlite", filepath.Join(dataDir, "db", "cpa_helper.sqlite3")+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")
+	db, err := sql.Open("sqlite", filepath.Join(dataDir, "db", "cpa_pool.sqlite3")+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}

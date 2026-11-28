@@ -26,9 +26,12 @@ func TestUnboundAPIKeysCombineDetailsSnapshotsAndExcludeRotatedBindings(t *testi
 	unseenHash := hashAPIKey("configured-only")
 	add := func(hash, id, stamp, raw string) {
 		t.Helper()
-		_, err := a.db.Exec(`INSERT INTO usage_records(created_at,timestamp,api_key_hash,dedupe_key,raw_json) VALUES(?,?,?,?,?)`, stamp, stamp, hash, id, raw)
+		res, err := a.db.Exec(`INSERT INTO usage_records(created_at,timestamp,api_key_hash,dedupe_key) VALUES(?,?,?,?)`, stamp, stamp, hash, id)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if recID, idErr := res.LastInsertId(); idErr == nil && recID > 0 {
+			_, _ = a.db.Exec(`INSERT INTO usage_record_payloads(usage_record_id, raw_json) VALUES (?, ?)`, recID, raw)
 		}
 	}
 	add(observedHash, "detail-1", "2026-11-17T10:00:00+08:00", `{"api_key":"`+fullKey+`","authorization":"Bearer NEVER_RETURN"}`)
@@ -39,13 +42,7 @@ func TestUnboundAPIKeysCombineDetailsSnapshotsAndExcludeRotatedBindings(t *testi
 	add("", "unknown-key", "2026-11-18T12:00:00+08:00", `{}`)
 	snapshot := func(hash string, count int, first, last string) {
 		t.Helper()
-		from, _ := parseInputTime(first)
-		to, _ := parseInputTime(last)
-		raw, err := json.Marshal([]snapshotBucket{{Requests: count, First: from, Last: to, Description: "NEVER_RETURN_DESCRIPTION"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = a.db.Exec(`INSERT INTO usage_snapshots(day,usage_username,api_key_hash,provider,model,endpoint,aggregates_json,updated_at) VALUES(?,?,?,?,?,?,?,?)`, first[:10], "former-owner", hash, "openai", "gpt-test", "", string(raw), first)
+		_, err := a.db.Exec(`INSERT INTO usage_snapshots(day,usage_username,api_key_hash,provider,model,endpoint,failed,api_key_description,requests,first_at,last_at,updated_at) VALUES(?,?,?,?,?,?,0,?,?,?,?,?)`, first[:10], "former-owner", hash, "openai", "gpt-test", "", "NEVER_RETURN_DESCRIPTION", count, first, last, first)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -163,10 +160,10 @@ func TestDeleteUnboundAPIKeyRequiresAdminConfirmationAndPreservesOtherKeysAndHis
 	requestJSONForPricingTest(t, handler, http.MethodPost, "/api/users", map[string]any{"username": "member", "password": "member-password", "nickname": "Member"}, admin, nil)
 	member := requestJSONForPricingTest(t, handler, http.MethodPost, "/api/auth/login", map[string]any{"username": "member", "password": "member-password"}, nil, nil)
 	hash := hashAPIKey(target)
-	if _, err := a.db.Exec(`INSERT INTO usage_records(created_at,timestamp,api_key_hash,dedupe_key,raw_json) VALUES('2026-11-17','2026-11-17',?,'delete-target','{}')`, hash); err != nil {
+	if _, err := a.db.Exec(`INSERT INTO usage_records(created_at,timestamp,api_key_hash,dedupe_key) VALUES('2026-11-17','2026-11-17',?,'delete-target')`, hash); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.db.Exec(`INSERT INTO usage_snapshots(day,usage_username,api_key_hash,provider,model,endpoint,aggregates_json,updated_at) VALUES('2026-10-01','former-owner',?,'openai','model','','[]','2026-11-18')`, hash); err != nil {
+	if _, err := a.db.Exec(`INSERT INTO usage_snapshots(day,usage_username,api_key_hash,provider,model,endpoint,failed,api_key_description,requests,updated_at) VALUES('2026-10-01','former-owner',?,'openai','model','',0,'',0,'2026-11-18')`, hash); err != nil {
 		t.Fatal(err)
 	}
 	boundHash, oldHash := hashAPIKey("bound-key"), hashAPIKey("old-bound-key")
@@ -395,8 +392,22 @@ func TestBindUnboundAPIKeyOnlyChangesFutureOwnersAndPreservesQuotaAndHistoricalC
 	if err != nil {
 		t.Fatal(err)
 	}
-	lifetime, monthly := 50.0, 0.0
-	if _, err := a.updateUserQuota(ctx, owner.ID, userQuotaPayload{LifetimeQuotaUSD: &lifetime, MonthlyQuotaUSD: &monthly}); err != nil {
+	resKey := seedTestOpenAICompatResource(t, a, "openai")
+	enabled := true
+	ownerPlan, err := a.createPlan(ctx, planSavePayload{
+		Name:                 "Target Plan",
+		Enabled:              &enabled,
+		ResourceKey:          resKey,
+		ResourceSharePercent: 100,
+		BudgetMode:           PlanBudgetFixed,
+		WindowKey:            PlanWindowNone,
+		BaselineUSD:          50,
+		CycleMode:            PlanCycleFixedCycle,
+		CycleDurationSeconds: 7 * 24 * 3600,
+		AllocationMode:       PlanAllocationFixed,
+		Members:              []planMemberInput{{UserID: owner.ID, FixedBalanceUSD: 50}},
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	seedQuotaTestPrice(t, a, "openai", "bind-model", 1)
@@ -408,8 +419,7 @@ func TestBindUnboundAPIKeyOnlyChangesFutureOwnersAndPreservesQuotaAndHistoricalC
 	if _, err := a.db.Exec(`UPDATE usage_records SET created_at='2020-01-01',timestamp='2020-01-01',usage_username='former-owner',api_key_description='historical-name' WHERE id=?`, old.ID); err != nil {
 		t.Fatal(err)
 	}
-	const aggregates = `[{"Requests":3,"Description":"snapshot-name","Failed":false,"Cost":7.5}]`
-	if _, err := a.db.Exec(`INSERT INTO usage_snapshots(day,usage_username,api_key_hash,provider,model,endpoint,aggregates_json,updated_at) VALUES('2020-01-01','snapshot-owner',?,'openai','bind-model','',?,'2026-11-18')`, hash, aggregates); err != nil {
+	if _, err := a.db.Exec(`INSERT INTO usage_snapshots(day,usage_username,api_key_hash,provider,model,endpoint,failed,api_key_description,requests,cost_usd,updated_at) VALUES('2020-01-01','snapshot-owner',?,'openai','bind-model','',0,'snapshot-name',3,7.5,'2026-11-18')`, hash); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.db.Exec(`INSERT INTO api_key_quotas(id,limit_usd,used_usd,started_at) VALUES('preserved-bind-quota',20,2,'2020-01-01')`); err != nil {
@@ -433,15 +443,17 @@ func TestBindUnboundAPIKeyOnlyChangesFutureOwnersAndPreservesQuotaAndHistoricalC
 	if err := a.db.QueryRow(`SELECT usage_username,api_key_description FROM usage_records WHERE id=?`, old.ID).Scan(&historicalOwner, &historicalDescription); err != nil || historicalOwner != "former-owner" || historicalDescription != "historical-name" {
 		t.Fatalf("historical owner=%q description=%q err=%v", historicalOwner, historicalDescription, err)
 	}
-	var snapshotOwner, actualAggregates string
-	if err := a.db.QueryRow(`SELECT usage_username,aggregates_json FROM usage_snapshots WHERE api_key_hash=?`, hash).Scan(&snapshotOwner, &actualAggregates); err != nil || snapshotOwner != "snapshot-owner" || actualAggregates != aggregates {
-		t.Fatalf("snapshot changed owner=%q aggregates=%q err=%v", snapshotOwner, actualAggregates, err)
+	var snapshotOwner, snapshotDesc string
+	var snapshotReqs int
+	var snapshotCost float64
+	if err := a.db.QueryRow(`SELECT usage_username,api_key_description,requests,cost_usd FROM usage_snapshots WHERE api_key_hash=?`, hash).Scan(&snapshotOwner, &snapshotDesc, &snapshotReqs, &snapshotCost); err != nil || snapshotOwner != "snapshot-owner" || snapshotDesc != "snapshot-name" || snapshotReqs != 3 || snapshotCost != 7.5 {
+		t.Fatalf("snapshot changed owner=%q desc=%q reqs=%d cost=%v err=%v", snapshotOwner, snapshotDesc, snapshotReqs, snapshotCost, err)
 	}
-	currentOwner, err := a.getUser(ctx, owner.ID)
-	if err != nil || currentOwner.QuotaLifetimeUSD == nil || *currentOwner.QuotaLifetimeUSD != 50 || currentOwner.QuotaMonthUsedUSD != 0 {
-		t.Fatalf("binding recharged user=%+v err=%v", currentOwner, err)
+	planBefore, err := a.getPlanRow(ctx, ownerPlan.ID)
+	if err != nil || len(planBefore.Members) != 1 || planBefore.Members[0].UsedUSD != 0 {
+		t.Fatalf("binding recharged plan=%+v err=%v", planBefore, err)
 	}
-	for table, want := range map[string]int{"user_quota_charges": 0, "api_key_quota_charges": 1} {
+	for table, want := range map[string]int{"plan_charges": 0, "api_key_quota_charges": 1} {
 		var count int
 		if err := a.db.QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&count); err != nil || count != want {
 			t.Fatalf("binding changed charges %s=%d err=%v", table, count, err)
@@ -469,9 +481,9 @@ func TestBindUnboundAPIKeyOnlyChangesFutureOwnersAndPreservesQuotaAndHistoricalC
 	if future.UsageUsername == nil || *future.UsageUsername != "target" || future.APIKeyDescription == nil || *future.APIKeyDescription != "new description" {
 		t.Fatalf("new owner snapshot=%+v", future)
 	}
-	currentOwner, err = a.getUser(ctx, owner.ID)
-	if err != nil || currentOwner.QuotaLifetimeUSD == nil || *currentOwner.QuotaLifetimeUSD != 49 {
-		t.Fatalf("future user charge=%+v err=%v", currentOwner, err)
+	planAfter, err := a.getPlanRow(ctx, ownerPlan.ID)
+	if err != nil || len(planAfter.Members) != 1 || planAfter.Members[0].UsedUSD != 1 {
+		t.Fatalf("future plan charge=%+v err=%v", planAfter, err)
 	}
 	quota, err := a.apiKeyQuotaStatus(ctx, hash)
 	if err != nil || quota.UsedUSD != 3 || quota.LimitUSD == nil || *quota.LimitUSD != 20 {
@@ -577,17 +589,11 @@ func TestBindUnboundAPIKeyRejectsUnavailableMissingDuplicateAndIneligibleTargets
 	remote := &apiKeyTestCPA{keys: []string{"target"}}
 	b := newCustomAPIKeyTestApp(t, remote)
 	disabledID := seedQuotaTestUser(t, b, "disabled")
-	emptyID := seedQuotaTestUser(t, b, "empty")
 	if _, err := b.db.Exec(`UPDATE users SET disabled_at='2026-11-18' WHERE id=?`, disabledID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.db.Exec(`UPDATE users SET quota_lifetime_usd=0,quota_monthly_usd=0 WHERE id=?`, emptyID); err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []int{disabledID, emptyID} {
-		if err := b.bindUnboundAPIKey(ctx, hashAPIKey("target"), unboundAPIKeyBindPayload{UserID: id, Description: "work"}); err == nil {
-			t.Fatalf("ineligible user %d bound key", id)
-		}
+	if err := b.bindUnboundAPIKey(ctx, hashAPIKey("target"), unboundAPIKeyBindPayload{UserID: disabledID, Description: "work"}); err == nil {
+		t.Fatalf("disabled user %d bound key", disabledID)
 	}
 	_, methods := remote.snapshot()
 	if len(methods) != 0 {

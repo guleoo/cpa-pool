@@ -105,11 +105,6 @@ func (s *usagePendingSpool) put(payload []byte) error {
 	return syncPendingDirectory(s.dir)
 }
 func (s *usagePendingSpool) list() ([]string, error) {
-	// Do not process or delete a renamed payload until its directory entry is
-	// confirmed durable, including after an earlier directory fsync error.
-	if err := syncPendingDirectory(s.dir); err != nil {
-		return nil, err
-	}
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		return nil, err
@@ -137,11 +132,6 @@ func (s *usagePendingSpool) read(path string) ([]byte, error) {
 	return payload, nil
 }
 func (s *usagePendingSpool) acknowledge(path string, payload []byte) error {
-	// Check directory durability before removing the only inbox copy. The
-	// record and its billing ledgers are already committed in SQLite here.
-	if err := syncPendingDirectory(s.dir); err != nil {
-		return err
-	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -153,6 +143,36 @@ func (s *usagePendingSpool) acknowledge(path string, payload []byte) error {
 	return nil
 }
 
+type pendingSpoolAck struct {
+	path    string
+	payload []byte
+}
+
+// acknowledgeBatch removes all committed inbox files and performs a single
+// directory fsync for the entire batch instead of 2 fsyncs per record.
+func (s *usagePendingSpool) acknowledgeBatch(items []pendingSpoolAck) map[string]error {
+	errs := map[string]error{}
+	if len(items) == 0 {
+		return errs
+	}
+	removed := make([]pendingSpoolAck, 0, len(items))
+	for _, item := range items {
+		if err := os.Remove(item.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs[item.path] = err
+			continue
+		}
+		removed = append(removed, item)
+	}
+	if len(removed) > 0 {
+		if err := syncPendingDirectory(s.dir); err != nil {
+			for _, item := range removed {
+				errs[item.path] = errors.Join(err, s.put(item.payload))
+			}
+		}
+	}
+	return errs
+}
+
 type pendingUsageAttempts struct {
 	retryAfter map[string]time.Time
 	failures   map[string]error
@@ -161,23 +181,51 @@ type pendingUsageAttempts struct {
 func newPendingUsageAttempts() *pendingUsageAttempts {
 	return &pendingUsageAttempts{retryAfter: map[string]time.Time{}, failures: map[string]error{}}
 }
+
+func (a *pendingUsageAttempts) nextWait() time.Duration {
+	if len(a.failures) == 0 {
+		return 15 * time.Second
+	}
+	now := time.Now()
+	minWait := 15 * time.Second
+	for path := range a.failures {
+		retryAt := a.retryAfter[path]
+		wait := time.Until(retryAt)
+		if wait <= 0 {
+			return 200 * time.Millisecond
+		}
+		if wait < minWait {
+			minWait = wait
+		}
+		_ = now
+	}
+	if minWait < 200*time.Millisecond {
+		return 200 * time.Millisecond
+	}
+	return minWait
+}
+
 func (r *CollectorRunner) ingestPending(ctx context.Context) {
 	attempts := newPendingUsageAttempts()
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		cfg, err := r.app.loadConfig(ctx)
-		if err == nil && cfg.Collector.Enabled && r.enabled.Load() {
-			r.drainPending(ctx, cfg.Collector, attempts)
+		if r.enabled.Load() {
+			cfg, err := r.app.loadConfig(ctx)
+			if err == nil && cfg.Collector.Enabled {
+				r.drainPending(ctx, cfg.Collector, attempts)
+			}
 		}
+		wait := attempts.nextWait()
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
 		case <-r.notify:
-		case <-ticker.C:
+			timer.Stop()
+		case <-timer.C:
 		}
 	}
 }
@@ -200,7 +248,9 @@ func (r *CollectorRunner) drainPending(ctx context.Context, cfg CollectorConfig,
 		return
 	}
 	seen := map[string]bool{}
-	inserted, processed := 0, 0
+	var toAck []pendingSpoolAck
+	inserted := 0
+	var batchPrices map[[2]string]ModelPrice
 	for _, path := range files {
 		seen[path] = true
 		if !r.enabled.Load() || ctx.Err() != nil {
@@ -212,17 +262,14 @@ func (r *CollectorRunner) drainPending(ctx context.Context, cfg CollectorConfig,
 		payload, err := r.spool.read(path)
 		if err == nil {
 			recordCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-			_, created, saveErr := r.app.saveUsageMessage(recordCtx, payload)
+			_, created, saveErr := r.app.saveUsageMessageWithPrices(recordCtx, payload, &batchPrices)
 			cancel()
 			err = saveErr
 			if err == nil {
 				if created {
 					inserted++
 				}
-				err = r.spool.acknowledge(path, payload)
-				if err == nil {
-					processed++
-				}
+				toAck = append(toAck, pendingSpoolAck{path: path, payload: payload})
 			}
 		}
 		if err != nil {
@@ -250,32 +297,84 @@ func (r *CollectorRunner) drainPending(ctx context.Context, cfg CollectorConfig,
 			}
 		}
 	}
-	r.setIssue(ctx, "ingestion", errors.Join(failures...))
-	if processed > 0 {
+	if len(toAck) > 0 {
 		now := time.Now()
 		_ = r.updateState(ctx, collectorPatch{LastSuccessAt: &now, RecordsDelta: inserted})
+		ackErrs := r.spool.acknowledgeBatch(toAck)
+		for _, item := range toAck {
+			if ackErr, failed := ackErrs[item.path]; failed {
+				attempts.failures[item.path] = fmt.Errorf("%s: %w", filepath.Base(item.path), ackErr)
+				attempts.retryAfter[item.path] = time.Now().Add(durationSeconds(cfg.RetryIntervalSeconds))
+				if len(failures) < 3 {
+					failures = append(failures, attempts.failures[item.path])
+				}
+			}
+		}
 	}
+	r.setIssue(ctx, "ingestion", errors.Join(failures...))
+}
+
+type tryLocker interface {
+	TryLock() bool
 }
 
 // saveUsageMessage uses this so an interrupted collector never waits forever
 // behind a different operation's usage mutex while shutting down.
-func lockUsageForCollector(ctx context.Context, mu *sync.Mutex) error {
+// Uses bounded progressive backoff (5ms -> 15ms -> 40ms) instead of flat 5ms spinning.
+func lockUsageForCollector(ctx context.Context, mu tryLocker) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if mu.TryLock() {
 		return nil
 	}
-	ticker := time.NewTicker(5 * time.Millisecond)
-	defer ticker.Stop()
+	delay := 5 * time.Millisecond
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-ticker.C:
+		case <-timer.C:
 		}
 		if mu.TryLock() {
 			return nil
 		}
+		if delay < 40*time.Millisecond {
+			delay *= 2
+			if delay > 40*time.Millisecond {
+				delay = 40 * time.Millisecond
+			}
+		}
+		timer.Reset(delay)
+	}
+}
+
+func rLockUsageForCollector(ctx context.Context, mu *sync.RWMutex) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if mu.TryRLock() {
+		return nil
+	}
+	delay := 5 * time.Millisecond
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+		}
+		if mu.TryRLock() {
+			return nil
+		}
+		if delay < 40*time.Millisecond {
+			delay *= 2
+			if delay > 40*time.Millisecond {
+				delay = 40 * time.Millisecond
+			}
+		}
+		timer.Reset(delay)
 	}
 }

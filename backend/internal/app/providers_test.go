@@ -13,7 +13,7 @@ import (
 
 func providersTestApp(t *testing.T, remote http.HandlerFunc) (http.Handler, []*http.Cookie) {
 	t.Helper()
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 	server := httptest.NewServer(remote)
 	t.Cleanup(server.Close)
 	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})

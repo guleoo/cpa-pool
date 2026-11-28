@@ -154,12 +154,18 @@ func credentialWindowMatches(scope map[string]any, record UsageRecord) (bool, bo
 	if record.Model != nil {
 		model = strings.ToLower(strings.TrimSpace(*record.Model))
 	}
-	var metadata map[string]any
-	_ = json.Unmarshal([]byte(record.RawJSON), &metadata)
-	for _, key := range []string{"resolved_model", "resolvedModel", "analytics_model", "response_model"} {
-		if value, ok := metadata[key].(string); ok && value != "" {
-			model = strings.ToLower(value)
-			break
+	if record.ResolvedModel != nil && strings.TrimSpace(*record.ResolvedModel) != "" {
+		model = strings.ToLower(strings.TrimSpace(*record.ResolvedModel))
+	} else if record.ResponseModel != nil && strings.TrimSpace(*record.ResponseModel) != "" {
+		model = strings.ToLower(strings.TrimSpace(*record.ResponseModel))
+	} else if record.RawJSON != "" {
+		var metadata map[string]any
+		_ = json.Unmarshal([]byte(record.RawJSON), &metadata)
+		for _, key := range []string{"resolved_model", "resolvedModel", "analytics_model", "response_model"} {
+			if value, ok := metadata[key].(string); ok && value != "" {
+				model = strings.ToLower(value)
+				break
+			}
 		}
 	}
 	if model == "" {
@@ -274,17 +280,17 @@ func (a *App) credentialWindowUsage(ctx context.Context, item credentialItem, wi
 		}
 		return item.Name == matched.Name && item.AuthIndex == matched.AuthIndex && credentialUsageProvider(item.Provider) == credentialUsageProvider(matched.Provider) && item.Account == matched.Account, false
 	}
-	if err := lockUsageForCollector(ctx, &a.usageMu); err != nil {
+	if err := rLockUsageForCollector(ctx, &a.usageMu); err != nil {
 		return err
 	}
-	defer a.usageMu.Unlock()
+	defer a.usageMu.RUnlock()
 	prices, err := a.priceMap(ctx)
 	if err != nil {
 		return err
 	}
 	// A retained, attributable detail is evidence of coverage. An old total
 	// ledger timestamp is not: the exact window may have been archived away.
-	firstRows, err := a.db.QueryContext(ctx, `SELECT CAST(timestamp AS TEXT),provider,source,source_account,auth,auth_index FROM usage_records WHERE `+where+` ORDER BY timestamp,id`, args...)
+	firstRows, err := a.readConn().QueryContext(ctx, `SELECT CAST(timestamp AS TEXT),provider,source,source_account,auth,auth_index FROM usage_records WHERE `+where+` ORDER BY timestamp,id`, args...)
 	if err != nil {
 		return err
 	}
@@ -329,14 +335,8 @@ func (a *App) credentialWindowUsage(ctx context.Context, item credentialItem, wi
 			}
 		}
 	}
-	fields := []string{"provider", "executor_type", "executorType", "auth_provider_snapshot", "authProviderSnapshot", "auth_type", "authType", "request_service_tier", "requestServiceTier", "response_service_tier", "responseServiceTier", "service_tier", "serviceTier", "resolved_model", "resolvedModel", "response_model", "analytics_model"}
-	parts := []string{}
-	for _, field := range fields {
-		parts = append(parts, "'"+field+"'", "json_extract(raw_json, '$."+field+"')")
-	}
-	projection := "CASE WHEN json_valid(raw_json) THEN json_object(" + strings.Join(parts, ",") + ") ELSE '{}' END"
 	queryArgs := append(append([]any{}, args...), dbTime(time.UnixMilli(earliestQuery)), dbTime(observed))
-	rows, err := a.db.QueryContext(ctx, `SELECT CAST(timestamp AS TEXT),provider,model,source,source_account,auth,auth_index,failed,input_tokens,output_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens,`+projection+` FROM usage_records WHERE `+where+` AND timestamp>=? AND timestamp<? ORDER BY timestamp,id`, queryArgs...)
+	rows, err := a.readConn().QueryContext(ctx, `SELECT CAST(timestamp AS TEXT),provider,model,source,source_account,auth,auth_index,failed,input_tokens,output_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens,service_tier,resolved_model,response_model FROM usage_records WHERE `+where+` AND timestamp>=? AND timestamp<? ORDER BY timestamp,id`, queryArgs...)
 	if err != nil {
 		return err
 	}
@@ -344,8 +344,8 @@ func (a *App) credentialWindowUsage(ctx context.Context, item credentialItem, wi
 	for rows.Next() {
 		var r UsageRecord
 		var stamp string
-		var provider, model, source, account, auth, index sql.NullString
-		if err := rows.Scan(&stamp, &provider, &model, &source, &account, &auth, &index, &r.Failed, &r.InputTokens, &r.OutputTokens, &r.CachedTokens, &r.CacheReadTokens, &r.CacheCreationTokens, &r.ReasoningTokens, &r.TotalTokens, &r.RawJSON); err != nil {
+		var provider, model, source, account, auth, index, tier, resolvedModel, responseModel sql.NullString
+		if err := rows.Scan(&stamp, &provider, &model, &source, &account, &auth, &index, &r.Failed, &r.InputTokens, &r.OutputTokens, &r.CachedTokens, &r.CacheReadTokens, &r.CacheCreationTokens, &r.ReasoningTokens, &r.TotalTokens, &tier, &resolvedModel, &responseModel); err != nil {
 			return err
 		}
 		when, ok := parseDBTime(stamp)
@@ -355,7 +355,12 @@ func (a *App) credentialWindowUsage(ctx context.Context, item credentialItem, wi
 		r.Provider = nullableString(provider)
 		r.Model = nullableString(model)
 		r.Source = nullableString(source)
-		r.ServiceTier = usageServiceTier(r.RawJSON, r.Provider, nil)
+		if tier.Valid && strings.TrimSpace(tier.String) != "" {
+			v := strings.ToLower(strings.TrimSpace(tier.String))
+			r.ServiceTier = &v
+		}
+		r.ResolvedModel = nullableString(resolvedModel)
+		r.ResponseModel = nullableString(responseModel)
 		r.SourceAccount = nullableString(account)
 		r.Auth = nullableString(auth)
 		r.AuthIndex = nullableString(index)

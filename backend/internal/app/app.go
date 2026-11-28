@@ -21,12 +21,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"cpa-helper/backend/internal/app/web"
-	"cpa-helper/backend/internal/platform/cpahttp"
-	"cpa-helper/backend/internal/security"
-	backendMigrations "cpa-helper/backend/migrations"
+	"cpa-pool/backend/internal/app/web"
+	"cpa-pool/backend/internal/platform/cpahttp"
+	"cpa-pool/backend/internal/pool"
+	"cpa-pool/backend/internal/security"
+	backendMigrations "cpa-pool/backend/migrations"
 	"github.com/pressly/goose/v3"
 	"github.com/robfig/cron/v3"
 	_ "modernc.org/sqlite"
@@ -38,34 +40,55 @@ const (
 
 var appTimeLocation = time.FixedZone("Asia/Shanghai", 8*60*60)
 
-var defaultKeeperPriorityRules = map[string]int{
-	"pro_20x": 20,
-	"pro_5x":  5,
-	"plus":    4,
-	"team":    3,
-	"k12":     2,
-	"unknown": 1,
-	"free":    0,
-}
-
 type App struct {
 	credentialAliases credentialAliasCache
-	usageMu           sync.Mutex
+	usageMu           sync.RWMutex
 	snapshotMu        sync.Mutex
 	remoteKeysMu      sync.Mutex
 	providerMu        sync.Mutex
 	credentialsMu     sync.Mutex
+	cfgCacheMu        sync.RWMutex
+	cfgCached         AppConfig
+	cfgCachedAt       time.Time
+	cfgHasCache       bool
+	routerCacheMu     sync.RWMutex
+	routerCache       *cachedRouterSnapshot
+	routerCacheGen    uint64
+	routerPushMu      sync.Mutex
+	routerPushCh      chan struct{}
+	routerPushCancel  context.CancelFunc
+	routerPushWG      sync.WaitGroup
+	cpaVersionMu      sync.RWMutex
+	cpaVersion        string
+	cpaVersionTarget  string
+	cpaVersionAt      time.Time
+	usageRev          atomic.Uint64
 	keyQuotas         *APIKeyQuotaRunner
 	snapshots         *UsageSnapshotRunner
 	db                *sql.DB
+	readDB            *sql.DB
+	dbPath            string
 	repoRoot          string
 	dataDir           string
 	frontendDist      string
 	frontendFS        fs.FS
 	frontendEnv       bool
 	collector         *CollectorRunner
-	keeper            *KeeperRunner
-	keeperUsageCache  keeperWindowUsageCache
+	inspection        *AccountInspectionRunner
+	plans             *PlanRunner
+	poolReg           *pool.AdapterRegistry
+	poolGW            pool.CPAGateway
+}
+
+func (a *App) readConn() *sql.DB {
+	if a.readDB != nil {
+		return a.readDB
+	}
+	return a.db
+}
+
+func (a *App) bumpUsageRev() {
+	a.usageRev.Add(1)
 }
 
 type AppError struct {
@@ -131,11 +154,13 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 	frontendFS, _ := web.DistFS()
 	app := &App{
 		db:           db,
+		dbPath:       paths.DBPath,
 		repoRoot:     paths.RepoRoot,
 		dataDir:      paths.DataDir,
 		frontendDist: frontendDist,
 		frontendFS:   frontendFS,
 		frontendEnv:  frontendEnv,
+		poolReg:      pool.NewDefaultRegistry(),
 	}
 	if options.Migrate {
 		if err := app.runMigrations(ctx); err != nil {
@@ -149,7 +174,13 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 			return nil, err
 		}
 	}
+	if readDB, readErr := openRuntimeDB(paths, true); readErr == nil {
+		app.readDB = readDB
+	}
 	if _, err := app.loadConfig(ctx); err != nil {
+		if app.readDB != nil {
+			app.readDB.Close()
+		}
 		db.Close()
 		return nil, err
 	}
@@ -165,13 +196,21 @@ func (a *App) startBackground(ctx context.Context) {
 	a.snapshots = &UsageSnapshotRunner{app: a}
 	a.snapshots.Start(ctx)
 	a.collector = NewCollectorRunner(a)
-	a.keeper = NewKeeperRunner(a)
 	a.collector.Start()
-	a.keeper.LoadPersistedState(ctx)
-	a.keeper.StartAutoIfConfigured()
+	a.inspection = NewAccountInspectionRunner(a)
+	a.inspection.Start(ctx)
+	a.plans = NewPlanRunner(a)
+	a.plans.Start(ctx)
 }
 
 func (a *App) Close() {
+	if a.plans != nil {
+		a.plans.Stop()
+	}
+	a.stopRouterPushWorker()
+	if a.inspection != nil {
+		a.inspection.Stop()
+	}
 	if a.keyQuotas != nil {
 		a.keyQuotas.Stop()
 	}
@@ -181,17 +220,20 @@ func (a *App) Close() {
 	if a.collector != nil {
 		a.collector.Stop()
 	}
-	if a.keeper != nil {
-		a.keeper.Stop()
-	}
 	a.credentialAliases.close()
+	if a.readDB != nil {
+		a.readDB.Close()
+	}
 	if a.db != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, _ = a.db.ExecContext(ctx, `PRAGMA optimize`)
+		cancel()
 		a.db.Close()
 	}
 }
 
 func detectRepoRoot() (string, error) {
-	if root := os.Getenv("CPA_HELPER_REPO_ROOT"); strings.TrimSpace(root) != "" {
+	if root := envWithFallbacks("CPA_POOL_REPO_ROOT", "CPA_HELPER_NEXT_REPO_ROOT", "CPA_HELPER_REPO_ROOT"); root != "" {
 		return filepath.Abs(root)
 	}
 	cwd, err := os.Getwd()
@@ -244,7 +286,7 @@ func isProjectRoot(path string) bool {
 }
 
 func frontendDistDir(repoRoot string) (string, bool) {
-	if value := strings.TrimSpace(os.Getenv("CPA_HELPER_FRONTEND_DIST")); value != "" {
+	if value := envWithFallbacks("CPA_POOL_FRONTEND_DIST", "CPA_HELPER_NEXT_FRONTEND_DIST", "CPA_HELPER_FRONTEND_DIST"); value != "" {
 		return value, true
 	}
 	return filepath.Join(repoRoot, "frontend", "dist"), false
@@ -290,15 +332,19 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("/api/model-prices/", a.wrap(a.handleModelPriceByPath))
 	mux.HandleFunc("/api/users", a.wrap(a.handleUsers))
 	mux.HandleFunc("/api/users/", a.wrap(a.handleUserByPath))
-	mux.HandleFunc("/api/account/quota", a.wrap(a.handleCurrentUserQuota))
+	mux.HandleFunc("/api/account/plans", a.wrap(a.handleCurrentUserPlans))
 	mux.HandleFunc("/api/api-keys", a.wrap(a.handleCurrentUserAPIKeys))
 	mux.HandleFunc("/api/api-keys/", a.wrap(a.handleCurrentUserAPIKeyByHash))
 	mux.HandleFunc("/api/account/models", a.wrap(a.handleAvailableModels))
 	mux.HandleFunc("/api/account/model-request/test", a.wrap(a.handleCurrentModelRequestTest))
 	mux.HandleFunc("/api/account/model-request", a.wrap(a.handleCurrentModelRequestGuide))
-	mux.HandleFunc("/api/codex-keeper/", a.wrap(a.handleCodexKeeper))
+	mux.HandleFunc("/api/account-inspection/", a.wrap(a.handleAccountInspection))
+	mux.HandleFunc("/api/pool/", a.wrap(a.handlePool))
+	mux.HandleFunc("/api/plans", a.wrap(a.handlePlans))
+	mux.HandleFunc("/api/plans/", a.wrap(a.handlePlans))
+	mux.HandleFunc("/api/internal/router-rules", a.wrap(a.handleInternalRouterRules))
 	mux.HandleFunc("/", a.wrap(a.handleSPA))
-	return withCORS(mux)
+	return withCompression(withCORS(mux))
 }
 
 type handlerFunc func(http.ResponseWriter, *http.Request) error
@@ -417,14 +463,14 @@ func (a *App) serveExternalSPA(w http.ResponseWriter, r *http.Request) (bool, er
 		staticPath := filepath.Join(a.frontendDist, filepath.FromSlash(requested))
 		if insideDir(a.frontendDist, staticPath) {
 			if info, err := os.Stat(staticPath); err == nil && !info.IsDir() {
-				http.ServeFile(w, r, staticPath)
+				serveExternalStaticFile(w, r, staticPath, requested)
 				return true, nil
 			}
 		}
 	}
 	indexPath := filepath.Join(a.frontendDist, "index.html")
 	if _, err := os.Stat(indexPath); err == nil {
-		http.ServeFile(w, r, indexPath)
+		serveExternalStaticFile(w, r, indexPath, "index.html")
 		return true, nil
 	}
 	return false, nil
@@ -452,16 +498,7 @@ func cleanSPAPath(requestPath string) string {
 }
 
 func serveFSFile(w http.ResponseWriter, r *http.Request, filesystem fs.FS, name string) error {
-	data, err := fs.ReadFile(filesystem, name)
-	if err != nil {
-		return err
-	}
-	info, err := fs.Stat(filesystem, name)
-	if err != nil {
-		return err
-	}
-	http.ServeContent(w, r, slashpath.Base(name), info.ModTime(), bytes.NewReader(data))
-	return nil
+	return serveEmbeddedStaticFile(w, r, filesystem, name)
 }
 
 func (a *App) serveFrontendNotBuilt(w http.ResponseWriter) error {
@@ -492,35 +529,19 @@ type CollectorConfig struct {
 	RetryIntervalSeconds float64 `json:"retry_interval_seconds"`
 }
 
-type KeeperConfig struct {
-	ScheduleCron                      string `json:"schedule_cron"`
-	QuotaThreshold                    int    `json:"quota_threshold"`
-	UsageTimeoutSeconds               int    `json:"usage_timeout_seconds"`
-	CPATimeoutSeconds                 int    `json:"cpa_timeout_seconds"`
-	MaxRetries                        int    `json:"max_retries"`
-	WorkerThreads                     int    `json:"worker_threads"`
-	ConditionalRefreshIntervalSeconds int    `json:"conditional_refresh_interval_seconds"`
-	AccountRefreshCacheMinutes        int    `json:"account_refresh_cache_minutes"`
-	DryRun                            bool   `json:"dry_run"`
-	EnableCredentialWebsockets        bool   `json:"enable_credential_websockets"`
-	AutoStartDaemon                   bool   `json:"auto_start_daemon"`
-}
-
 type LiteLLMProxyConfig struct {
 	Enabled  bool   `json:"enabled"`
 	ProxyURL string `json:"proxy_url"`
 }
 
 type AppConfig struct {
-	UsageRetentionDays      int                `json:"usage_retention_days"`
-	UsageSnapshotTime       string             `json:"usage_snapshot_time"`
-	Collector               CollectorConfig    `json:"collector"`
-	CodexKeeper             KeeperConfig       `json:"codex_keeper"`
-	CodexKeeperPriorityRule map[string]int     `json:"codex_keeper_priority_rules"`
-	LiteLLMProxy            LiteLLMProxyConfig `json:"litellm_proxy"`
-	ModelRequestURL         string             `json:"model_request_url"`
-	CPAEntryURL             string             `json:"cpa_entry_url"`
-	SessionSecret           string             `json:"session_secret"`
+	UsageRetentionDays int                `json:"usage_retention_days"`
+	UsageSnapshotTime  string             `json:"usage_snapshot_time"`
+	Collector          CollectorConfig    `json:"collector"`
+	LiteLLMProxy       LiteLLMProxyConfig `json:"litellm_proxy"`
+	ModelRequestURL    string             `json:"model_request_url"`
+	CPAEntryURL        string             `json:"cpa_entry_url"`
+	SessionSecret      string             `json:"session_secret"`
 }
 
 func defaultConfig() (AppConfig, error) {
@@ -538,20 +559,6 @@ func defaultConfig() (AppConfig, error) {
 			PollIntervalSeconds:  2.0,
 			RetryIntervalSeconds: 10.0,
 		},
-		CodexKeeper: KeeperConfig{
-			ScheduleCron:                      "*/30 * * * *",
-			QuotaThreshold:                    100,
-			UsageTimeoutSeconds:               30,
-			CPATimeoutSeconds:                 30,
-			MaxRetries:                        2,
-			WorkerThreads:                     8,
-			ConditionalRefreshIntervalSeconds: 30,
-			AccountRefreshCacheMinutes:        10,
-			DryRun:                            true,
-			EnableCredentialWebsockets:        false,
-			AutoStartDaemon:                   false,
-		},
-		CodexKeeperPriorityRule: clonePriorityRules(defaultKeeperPriorityRules),
 		LiteLLMProxy: LiteLLMProxyConfig{
 			Enabled:  false,
 			ProxyURL: "",
@@ -564,128 +571,94 @@ func defaultConfig() (AppConfig, error) {
 	}, nil
 }
 
-func clonePriorityRules(input map[string]int) map[string]int {
-	result := make(map[string]int, len(input))
-	for key, value := range input {
-		if strings.TrimSpace(key) != "" && value >= 0 && value <= 20 {
-			result[strings.ToLower(strings.TrimSpace(key))] = value
-		}
-	}
-	return result
+const configCacheTTL = 500 * time.Millisecond
+
+func (a *App) invalidateConfigCache() {
+	a.cfgCacheMu.Lock()
+	a.cfgHasCache = false
+	a.cfgCacheMu.Unlock()
 }
 
 func (a *App) loadConfig(ctx context.Context) (AppConfig, error) {
-	row := a.db.QueryRowContext(ctx, `
+	a.cfgCacheMu.RLock()
+	if a.cfgHasCache && time.Since(a.cfgCachedAt) < configCacheTTL {
+		cached := a.cfgCached
+		a.cfgCacheMu.RUnlock()
+		return cached, nil
+	}
+	a.cfgCacheMu.RUnlock()
+
+	row := a.readConn().QueryRowContext(ctx, `
 		SELECT collector_enabled, cliaproxy_url, management_key, queue_name, batch_size,
-		       poll_interval_seconds, retry_interval_seconds, codex_keeper_settings,
-		       codex_keeper_priority_rules, litellm_proxy_enabled, litellm_proxy_url,
+		       poll_interval_seconds, retry_interval_seconds, litellm_proxy_enabled, litellm_proxy_url,
 		       model_request_url, cpa_entry_url, session_secret,
 		       usage_retention_days, usage_snapshot_time
 		FROM app_settings WHERE id = 1
 	`)
 	var collectorEnabled, litellmProxyEnabled bool
-	var cliaproxyURL, managementKey, queueName, keeperJSON, rulesJSON, litellmProxyURL, modelRequestURL, cpaEntryURL, sessionSecret string
+	var cliaproxyURL, managementKey, queueName, litellmProxyURL, modelRequestURL, cpaEntryURL, sessionSecret string
 	var batchSize, usageRetentionDays int
 	var usageSnapshotTime string
 	var pollInterval, retryInterval float64
-	if err := row.Scan(&collectorEnabled, &cliaproxyURL, &managementKey, &queueName, &batchSize, &pollInterval, &retryInterval, &keeperJSON, &rulesJSON, &litellmProxyEnabled, &litellmProxyURL, &modelRequestURL, &cpaEntryURL, &sessionSecret, &usageRetentionDays, &usageSnapshotTime); err != nil {
+	if err := row.Scan(&collectorEnabled, &cliaproxyURL, &managementKey, &queueName, &batchSize, &pollInterval, &retryInterval, &litellmProxyEnabled, &litellmProxyURL, &modelRequestURL, &cpaEntryURL, &sessionSecret, &usageRetentionDays, &usageSnapshotTime); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return AppConfig{}, fmt.Errorf("%w: app_settings id=1 is missing; run `cpa-helper migrate`", ErrAppSettingsMissing)
+			return AppConfig{}, fmt.Errorf("%w: app_settings id=1 is missing; run `cpa-pool migrate`", ErrAppSettingsMissing)
 		}
 		return AppConfig{}, err
 	}
-	cfg, err := defaultConfig()
-	if err != nil {
-		return AppConfig{}, err
-	}
-	cfg.Collector = CollectorConfig{
-		Enabled:              collectorEnabled,
-		CLIProxyURL:          nonBlank(cliaproxyURL, defaultCPAURL),
-		ManagementKey:        managementKey,
-		QueueName:            nonBlank(queueName, "usage"),
-		BatchSize:            clampInt(batchSize, 1, 1000, 100),
-		PollIntervalSeconds:  clampFloat(pollInterval, 0.2, 3600, 2.0),
-		RetryIntervalSeconds: clampFloat(retryInterval, 1, 3600, 10.0),
-	}
-	if strings.TrimSpace(keeperJSON) != "" {
-		_ = json.Unmarshal([]byte(keeperJSON), &cfg.CodexKeeper)
-		cfg.CodexKeeper = normalizeKeeperConfig(cfg.CodexKeeper)
-	}
-	if strings.TrimSpace(rulesJSON) != "" {
-		var rules map[string]int
-		if json.Unmarshal([]byte(rulesJSON), &rules) == nil {
-			cfg.CodexKeeperPriorityRule = normalizePriorityRules(rules)
+	if strings.TrimSpace(sessionSecret) == "" {
+		generated, err := createSecret()
+		if err != nil {
+			return AppConfig{}, err
 		}
+		sessionSecret = generated
 	}
-	if strings.TrimSpace(sessionSecret) != "" {
-		cfg.SessionSecret = sessionSecret
+	collectorURL := nonBlank(cliaproxyURL, defaultCPAURL)
+	cfg := AppConfig{
+		Collector: CollectorConfig{
+			Enabled:              collectorEnabled,
+			CLIProxyURL:          collectorURL,
+			ManagementKey:        managementKey,
+			QueueName:            nonBlank(queueName, "usage"),
+			BatchSize:            clampInt(batchSize, 1, 1000, 100),
+			PollIntervalSeconds:  clampFloat(pollInterval, 0.2, 3600, 2.0),
+			RetryIntervalSeconds: clampFloat(retryInterval, 1, 3600, 10.0),
+		},
+		LiteLLMProxy: LiteLLMProxyConfig{
+			Enabled:  litellmProxyEnabled,
+			ProxyURL: strings.TrimSpace(litellmProxyURL),
+		},
+		UsageRetentionDays: usageRetentionDays,
+		UsageSnapshotTime:  usageSnapshotTime,
+		ModelRequestURL:    nonBlank(strings.TrimRight(strings.TrimSpace(modelRequestURL), "/"), collectorURL),
+		CPAEntryURL:        cpaEntryURL,
+		SessionSecret:      sessionSecret,
 	}
-	cfg.LiteLLMProxy = LiteLLMProxyConfig{
-		Enabled:  litellmProxyEnabled,
-		ProxyURL: strings.TrimSpace(litellmProxyURL),
-	}
-	cfg.UsageRetentionDays = usageRetentionDays
-	cfg.UsageSnapshotTime = usageSnapshotTime
-	cfg.ModelRequestURL = nonBlank(strings.TrimRight(strings.TrimSpace(modelRequestURL), "/"), cfg.Collector.CLIProxyURL)
-	cfg.CPAEntryURL = cpaEntryURL
+	a.cfgCacheMu.Lock()
+	a.cfgCached = cfg
+	a.cfgCachedAt = time.Now()
+	a.cfgHasCache = true
+	a.cfgCacheMu.Unlock()
 	return cfg, nil
 }
 
-func normalizeKeeperConfig(cfg KeeperConfig) KeeperConfig {
-	if strings.TrimSpace(cfg.ScheduleCron) == "" {
-		cfg.ScheduleCron = "*/30 * * * *"
-	}
-	cfg.QuotaThreshold = clampInt(cfg.QuotaThreshold, 0, 100, 100)
-	cfg.UsageTimeoutSeconds = maxInt(cfg.UsageTimeoutSeconds, 1, 30)
-	cfg.CPATimeoutSeconds = maxInt(cfg.CPATimeoutSeconds, 1, 30)
-	cfg.MaxRetries = clampInt(cfg.MaxRetries, 0, 5, 2)
-	cfg.WorkerThreads = clampInt(cfg.WorkerThreads, 1, 64, 8)
-	if !validKeeperConditionalRefreshInterval(cfg.ConditionalRefreshIntervalSeconds) {
-		cfg.ConditionalRefreshIntervalSeconds = 30
-	}
-	cfg.AccountRefreshCacheMinutes = maxInt(cfg.AccountRefreshCacheMinutes, 1, 10)
-	return cfg
-}
-
-func validKeeperConditionalRefreshInterval(seconds int) bool {
-	switch seconds {
-	case 0, 5, 10, 30, 60:
-		return true
-	default:
-		return false
-	}
-}
-
-func normalizePriorityRules(input map[string]int) map[string]int {
-	rules := clonePriorityRules(defaultKeeperPriorityRules)
-	for rawKey, rawValue := range input {
-		key := strings.ToLower(strings.TrimSpace(rawKey))
-		if key != "" && rawValue >= 0 && rawValue <= 20 {
-			rules[key] = rawValue
-		}
-	}
-	return rules
-}
-
 func (a *App) saveConfig(ctx context.Context, cfg AppConfig) error {
-	keeperBytes, err := json.Marshal(normalizeKeeperConfig(cfg.CodexKeeper))
-	if err != nil {
-		return err
-	}
-	rulesBytes, err := json.Marshal(normalizePriorityRules(cfg.CodexKeeperPriorityRule))
-	if err != nil {
-		return err
-	}
-	_, err = a.db.ExecContext(ctx, `
+	_, err := a.db.ExecContext(ctx, `
 		UPDATE app_settings
 		SET collector_enabled = ?, cliaproxy_url = ?, management_key = ?, queue_name = ?,
 		    batch_size = ?, poll_interval_seconds = ?, retry_interval_seconds = ?,
-		    codex_keeper_settings = ?, codex_keeper_priority_rules = ?,
 		    litellm_proxy_enabled = ?, litellm_proxy_url = ?,
 		    model_request_url = ?, cpa_entry_url = ?,
 		    session_secret = ?, usage_retention_days = ?, usage_snapshot_time = ?, updated_at = ?
 		WHERE id = 1
-	`, cfg.Collector.Enabled, strings.TrimRight(strings.TrimSpace(cfg.Collector.CLIProxyURL), "/"), strings.TrimSpace(cfg.Collector.ManagementKey), strings.TrimSpace(cfg.Collector.QueueName), cfg.Collector.BatchSize, cfg.Collector.PollIntervalSeconds, cfg.Collector.RetryIntervalSeconds, string(keeperBytes), string(rulesBytes), cfg.LiteLLMProxy.Enabled, strings.TrimSpace(cfg.LiteLLMProxy.ProxyURL), strings.TrimRight(strings.TrimSpace(cfg.ModelRequestURL), "/"), cfg.CPAEntryURL, cfg.SessionSecret, cfg.UsageRetentionDays, cfg.UsageSnapshotTime, dbTime(time.Now()))
+	`, cfg.Collector.Enabled, strings.TrimRight(strings.TrimSpace(cfg.Collector.CLIProxyURL), "/"), strings.TrimSpace(cfg.Collector.ManagementKey), strings.TrimSpace(cfg.Collector.QueueName), cfg.Collector.BatchSize, cfg.Collector.PollIntervalSeconds, cfg.Collector.RetryIntervalSeconds, cfg.LiteLLMProxy.Enabled, strings.TrimSpace(cfg.LiteLLMProxy.ProxyURL), strings.TrimRight(strings.TrimSpace(cfg.ModelRequestURL), "/"), cfg.CPAEntryURL, cfg.SessionSecret, cfg.UsageRetentionDays, cfg.UsageSnapshotTime, dbTime(time.Now()))
+	if err == nil {
+		a.invalidateConfigCache()
+		a.bumpUsageRev()
+		if a.collector != nil {
+			a.collector.signalPending()
+		}
+	}
 	return err
 }
 
@@ -835,6 +808,12 @@ func parseDBTime(value string) (time.Time, bool) {
 	if text == "" {
 		return time.Time{}, false
 	}
+	// Fast path for the canonical timestamp layout written by dbTime().
+	if len(text) >= 25 && text[10] == 'T' {
+		if parsed, err := time.Parse(time.RFC3339Nano, text); err == nil {
+			return parsed.In(appTimeLocation), true
+		}
+	}
 	if hasExplicitTimeZone(text) {
 		for _, layout := range zonedTimeLayouts() {
 			if parsed, err := time.Parse(layout, text); err == nil {
@@ -978,23 +957,26 @@ type AuthUser struct {
 }
 
 func (a *App) currentUser(ctx context.Context, r *http.Request) (*AuthUser, error) {
-	cfg, err := a.loadConfig(ctx)
-	if err != nil {
-		return nil, err
-	}
 	cookie, err := r.Cookie(security.SessionCookieName())
 	if err != nil || strings.TrimSpace(cookie.Value) == "" {
 		return nil, authenticationError("请先登录")
 	}
-	identity, ok := readSessionToken(cookie.Value, cfg.SessionSecret)
+	var sessionSecret string
+	if err := a.readConn().QueryRowContext(ctx, `SELECT session_secret FROM app_settings WHERE id = 1`).Scan(&sessionSecret); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("%w: app_settings id=1 is missing; run `cpa-pool migrate`", ErrAppSettingsMissing)
+		}
+		return nil, err
+	}
+	identity, ok := readSessionToken(cookie.Value, sessionSecret)
 	if !ok {
 		return nil, authenticationError("登录会话已失效")
 	}
 	var row *sql.Row
 	if identity.UserID != nil {
-		row = a.db.QueryRowContext(ctx, `SELECT id, username, is_admin FROM users WHERE id = ? AND disabled_at IS NULL`, *identity.UserID)
+		row = a.readConn().QueryRowContext(ctx, `SELECT id, username, is_admin FROM users WHERE id = ? AND disabled_at IS NULL`, *identity.UserID)
 	} else if identity.Username != nil {
-		row = a.db.QueryRowContext(ctx, `SELECT id, username, is_admin FROM users WHERE username = ? AND disabled_at IS NULL`, *identity.Username)
+		row = a.readConn().QueryRowContext(ctx, `SELECT id, username, is_admin FROM users WHERE username = ? AND disabled_at IS NULL`, *identity.Username)
 	} else {
 		return nil, authenticationError("登录会话已失效")
 	}

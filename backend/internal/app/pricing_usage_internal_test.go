@@ -3,7 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
-	"cpa-helper/backend/internal/pricecatalog"
+	"cpa-pool/backend/internal/pricecatalog"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -104,7 +104,7 @@ func TestRecordCostUsesTokensForEveryModel(t *testing.T) {
 }
 
 func TestModelPriceAPIUpdatesImageTokenPriceIgnoringLegacyRequestPrice(t *testing.T) {
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 	app, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
 	if err != nil {
 		t.Fatal(err)
@@ -205,7 +205,7 @@ func TestUsageAggregatesClaudeCacheReadAndCreationTokens(t *testing.T) {
 }
 
 func TestListPricesOrdersManualBeforeSynced(t *testing.T) {
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 	app, err := New()
 	if err != nil {
 		t.Fatalf("New() failed: %v", err)
@@ -241,7 +241,7 @@ func TestListPricesOrdersManualBeforeSynced(t *testing.T) {
 }
 
 func TestModelPriceCatalogListsCPAModelsWithMatchedPrices(t *testing.T) {
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 	var seenAuth string
 	cpa := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/models" {
@@ -325,7 +325,7 @@ func TestModelPriceCatalogListsCPAModelsWithMatchedPrices(t *testing.T) {
 }
 
 func TestModelPriceCatalogTreatsImageTokenPriceAsPriced(t *testing.T) {
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 	cpa := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/models" {
 			http.NotFound(w, r)
@@ -394,7 +394,7 @@ func TestModelPriceCatalogTreatsImageTokenPriceAsPriced(t *testing.T) {
 }
 
 func TestLiteLLMSyncUsesConfiguredHTTPProxy(t *testing.T) {
-	t.Setenv("CPA_HELPER_DATA_DIR", t.TempDir())
+	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 	targetCalls := 0
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		targetCalls++

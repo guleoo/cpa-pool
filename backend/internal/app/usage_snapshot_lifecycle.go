@@ -135,7 +135,11 @@ func (a *App) snapshotLateUsage(ctx context.Context, record UsageRecord, now tim
 	if _, err := tx.ExecContext(ctx, `UPDATE usage_snapshot_days SET updated_at=? WHERE day=?`, dbTime(now), day); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	a.bumpUsageRev()
+	return nil
 }
 
 func (a *App) snapshotSourceDays(ctx context.Context, cutoff time.Time, force bool) ([]string, error) {
@@ -173,8 +177,6 @@ func (a *App) materializeSnapshotDay(ctx context.Context, day string, force bool
 		return 0, false, err
 	}
 	defer tx.Rollback()
-	// Default complete only if this date has no older archived snapshot. This
-	// also preserves legacy snapshots imported before their date state existed.
 	if _, err := tx.ExecContext(ctx, `INSERT INTO usage_snapshot_days(day,details_complete,updated_at) SELECT ?,NOT EXISTS(SELECT 1 FROM usage_snapshots WHERE day=?),? ON CONFLICT(day) DO NOTHING`, day, day, dbTime(now)); err != nil {
 		return 0, false, err
 	}
@@ -184,8 +186,7 @@ func (a *App) materializeSnapshotDay(ctx context.Context, day string, force bool
 	}
 	preserved = force && !complete
 	rebuild := force && complete
-	raw := `CASE WHEN api_key_hash<>'' THEN ` + usagePricingProjectionSQL() + ` ELSE raw_json END`
-	query := usageRecordSelectSQL(raw) + ` WHERE timestamp>=? AND timestamp<?`
+	query := usageRecordSelectSQL() + ` WHERE timestamp>=? AND timestamp<?`
 	if !rebuild {
 		query += ` AND snapshot_covered=0`
 	}
@@ -209,6 +210,12 @@ func (a *App) materializeSnapshotDay(ctx context.Context, day string, force bool
 		}
 	}
 	for _, record := range records {
+		if record.KeyHash == "" {
+			var raw sql.NullString
+			if err := tx.QueryRowContext(ctx, `SELECT raw_json FROM usage_record_payloads WHERE usage_record_id=?`, record.ID).Scan(&raw); err == nil && raw.Valid {
+				record.RawJSON = raw.String
+			}
+		}
 		key, err := snapshotRecordKey(record)
 		if err != nil {
 			return 0, false, err
@@ -223,12 +230,10 @@ func (a *App) materializeSnapshotDay(ctx context.Context, day string, force bool
 	if err := writeSnapshotGroups(ctx, tx, groups, now); err != nil {
 		return 0, false, err
 	}
-	// Refresh may span a large day. Keep each statement below SQLite's bound
-	// parameter limit while retaining one atomic day transaction.
-	for start := 0; start < len(records); start += 1000 {
-		end := min(start+1000, len(records))
-		ids := make([]any, 0, end-start)
-		for _, record := range records[start:end] {
+	for s := 0; s < len(records); s += 1000 {
+		e := min(s+1000, len(records))
+		ids := make([]any, 0, e-s)
+		for _, record := range records[s:e] {
 			ids = append(ids, record.ID)
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE usage_records SET snapshot_covered=1 WHERE id IN (`+snapshotIDMarks(len(ids))+`)`, ids...); err != nil {
@@ -240,6 +245,9 @@ func (a *App) materializeSnapshotDay(ctx context.Context, day string, force bool
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, false, err
+	}
+	if len(records) > 0 || rebuild {
+		a.bumpUsageRev()
 	}
 	return len(records), preserved, nil
 }
@@ -259,16 +267,44 @@ func snapshotRecordKey(r UsageRecord) (snapshotKey, error) {
 func snapshotRecordBucket(ctx context.Context, tx *sql.Tx, groups map[snapshotKey][]snapshotBucket, key snapshotKey, r UsageRecord, load, required bool) ([]snapshotBucket, int, error) {
 	buckets, loaded := groups[key]
 	if !loaded && load {
-		var raw string
-		err := tx.QueryRowContext(ctx, `SELECT aggregates_json FROM usage_snapshots WHERE day=? AND usage_username=? AND api_key_hash=? AND provider=? AND model=? AND endpoint=?`, key.Day, key.User, key.Key, key.Provider, key.Model, key.Endpoint).Scan(&raw)
-		if err != nil && err != sql.ErrNoRows {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT failed, api_key_description, requests, input_tokens, output_tokens, cached_tokens,
+			       cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens,
+			       cost_usd, unpriced_count, ttft_sum, ttft_count, first_at, last_at, charges_json
+			FROM usage_snapshots
+			WHERE day=? AND usage_username=? AND api_key_hash=? AND provider=? AND model=? AND endpoint=?
+		`, key.Day, key.User, key.Key, key.Provider, key.Model, key.Endpoint)
+		if err != nil {
 			return nil, 0, err
 		}
-		if err == nil {
-			if err := json.Unmarshal([]byte(raw), &buckets); err != nil {
+		for rows.Next() {
+			var b snapshotBucket
+			var firstStr, lastStr, chargesRaw string
+			if err := rows.Scan(&b.Failed, &b.Description, &b.Requests, &b.Input, &b.Output, &b.Cached,
+				&b.CacheRead, &b.CacheCreation, &b.Reasoning, &b.Total,
+				&b.Cost, &b.Unpriced, &b.TTFTSum, &b.TTFTCount, &firstStr, &lastStr, &chargesRaw); err != nil {
+				rows.Close()
 				return nil, 0, err
 			}
+			if t, ok := parseDBTime(firstStr); ok {
+				b.First = t
+			}
+			if t, ok := parseDBTime(lastStr); ok {
+				b.Last = t
+			}
+			if strings.TrimSpace(chargesRaw) != "" {
+				var charges map[string]snapshotCharge
+				if err := json.Unmarshal([]byte(chargesRaw), &charges); err == nil {
+					b.Charges = charges
+				}
+			}
+			buckets = append(buckets, b)
 		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		rows.Close()
 	}
 	description := valueOr(r.APIKeyDescription, "")
 	for i := range buckets {
@@ -282,6 +318,7 @@ func snapshotRecordBucket(ctx context.Context, tx *sql.Tx, groups map[snapshotKe
 	buckets = append(buckets, snapshotBucket{Failed: r.Failed, Description: description})
 	return buckets, len(buckets) - 1, nil
 }
+
 func accumulateSnapshotRecord(b *snapshotBucket, r UsageRecord, prices map[[2]string]ModelPrice) {
 	amount, missing := recordCost(r, prices)
 	b.Requests++
@@ -307,14 +344,69 @@ func accumulateSnapshotRecord(b *snapshotBucket, r UsageRecord, prices map[[2]st
 		b.Last = r.Timestamp
 	}
 }
+
 func writeSnapshotGroups(ctx context.Context, tx *sql.Tx, groups map[snapshotKey][]snapshotBucket, now time.Time) error {
-	for key, buckets := range groups {
-		data, err := json.Marshal(buckets)
-		if err != nil {
-			return err
+	if len(groups) == 0 {
+		return nil
+	}
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO usage_snapshots (
+			day, usage_username, api_key_hash, provider, model, endpoint,
+			failed, api_key_description,
+			requests, input_tokens, output_tokens, cached_tokens,
+			cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens,
+			cost_usd, unpriced_count, ttft_sum, ttft_count,
+			first_at, last_at, charges_json, updated_at
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(day, usage_username, api_key_hash, provider, model, endpoint, failed, api_key_description) DO UPDATE SET
+			requests = excluded.requests,
+			input_tokens = excluded.input_tokens,
+			output_tokens = excluded.output_tokens,
+			cached_tokens = excluded.cached_tokens,
+			cache_read_tokens = excluded.cache_read_tokens,
+			cache_creation_tokens = excluded.cache_creation_tokens,
+			reasoning_tokens = excluded.reasoning_tokens,
+			total_tokens = excluded.total_tokens,
+			cost_usd = excluded.cost_usd,
+			unpriced_count = excluded.unpriced_count,
+			ttft_sum = excluded.ttft_sum,
+			ttft_count = excluded.ttft_count,
+			first_at = excluded.first_at,
+			last_at = excluded.last_at,
+			charges_json = excluded.charges_json,
+			updated_at = excluded.updated_at
+	`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	nowStr := dbTime(now)
+	formatOptionalTime := func(t time.Time) string {
+		if t.IsZero() {
+			return ""
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO usage_snapshots(day,usage_username,api_key_hash,provider,model,endpoint,aggregates_json,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(day,usage_username,api_key_hash,provider,model,endpoint) DO UPDATE SET aggregates_json=excluded.aggregates_json,updated_at=excluded.updated_at`, key.Day, key.User, key.Key, key.Provider, key.Model, key.Endpoint, string(data), dbTime(now)); err != nil {
-			return err
+		return dbTime(t)
+	}
+	for key, buckets := range groups {
+		for _, b := range buckets {
+			chargesJSON := ""
+			if len(b.Charges) > 0 {
+				encoded, err := json.Marshal(b.Charges)
+				if err != nil {
+					return err
+				}
+				chargesJSON = string(encoded)
+			}
+			if _, err := stmt.ExecContext(ctx,
+				key.Day, key.User, key.Key, key.Provider, key.Model, key.Endpoint,
+				b.Failed, b.Description,
+				b.Requests, b.Input, b.Output, b.Cached,
+				b.CacheRead, b.CacheCreation, b.Reasoning, b.Total,
+				mathRound(b.Cost, 8), b.Unpriced, b.TTFTSum, b.TTFTCount,
+				formatOptionalTime(b.First), formatOptionalTime(b.Last), chargesJSON, nowStr,
+			); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

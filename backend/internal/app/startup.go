@@ -5,11 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 
-	backendMigrations "cpa-helper/backend/migrations"
+	backendMigrations "cpa-pool/backend/migrations"
 )
 
 var (
@@ -90,11 +91,20 @@ func CheckStartup(ctx context.Context) (StartupCheck, error) {
 	return checkStartupPaths(ctx, paths)
 }
 
+const (
+	defaultDBFileName = "cpa_pool.sqlite3"
+	legacyDBFileName  = "cpa_helper_next.sqlite3"
+)
+
 func (a *App) Readiness(ctx context.Context) (StartupCheck, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return checkDatabaseReady(ctx, a.db, filepath.Join(a.dataDir, "db", "cpa_helper.sqlite3"))
+	dbPath := a.dbPath
+	if strings.TrimSpace(dbPath) == "" {
+		dbPath = filepath.Join(a.dataDir, "db", defaultDBFileName)
+	}
+	return checkDatabaseReady(ctx, a.db, dbPath)
 }
 
 func resolveRuntimePaths() (RuntimePaths, error) {
@@ -102,24 +112,38 @@ func resolveRuntimePaths() (RuntimePaths, error) {
 	if err != nil {
 		return RuntimePaths{}, err
 	}
-	dataDir := os.Getenv("CPA_HELPER_DATA_DIR")
-	if strings.TrimSpace(dataDir) == "" {
+	dataDir := envWithFallbacks("CPA_POOL_DATA_DIR", "CPA_HELPER_NEXT_DATA_DIR", "CPA_HELPER_DATA_DIR")
+	if dataDir == "" {
 		dataDir = filepath.Join(repoRoot, "data")
 	}
 	dbDir := filepath.Join(dataDir, "db")
+	dbPath := filepath.Join(dbDir, defaultDBFileName)
 	return RuntimePaths{
 		RepoRoot: repoRoot,
 		DataDir:  dataDir,
 		DBDir:    dbDir,
-		DBPath:   filepath.Join(dbDir, "cpa_helper.sqlite3"),
+		DBPath:   dbPath,
 	}, nil
+}
+
+func envWithFallback(primary, legacy string) string {
+	return envWithFallbacks(primary, legacy)
+}
+
+func envWithFallbacks(names ...string) string {
+	for _, name := range names {
+		if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 func openRuntimeDB(paths RuntimePaths, readOnly bool) (*sql.DB, error) {
 	if readOnly {
 		if _, err := os.Stat(paths.DBPath); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				return nil, fmt.Errorf("%w: SQLite database file is missing; run `cpa-helper migrate`", ErrDatabaseNotInitialized)
+				return nil, fmt.Errorf("%w: SQLite database file is missing; run `cpa-pool migrate`", ErrDatabaseNotInitialized)
 			}
 			return nil, err
 		}
@@ -131,15 +155,33 @@ func openRuntimeDB(paths RuntimePaths, readOnly bool) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
+	if readOnly {
+		db.SetMaxOpenConns(2)
+		db.SetMaxIdleConns(2)
+	} else {
+		db.SetMaxOpenConns(1)
+		db.SetMaxIdleConns(1)
+	}
 	return db, nil
 }
 
 func sqliteDSN(dbPath string, readOnly bool) string {
+	// Keep page cache modest (~4MB per connection) and disable mmap to stay well under 100MB RSS on low-spec hosts.
+	const commonPragmas = "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-4000)&_pragma=mmap_size(0)"
 	if readOnly {
-		return "file:" + filepath.ToSlash(dbPath) + "?mode=ro&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+		u := url.URL{
+			Scheme:   "file",
+			Path:     filepath.ToSlash(dbPath),
+			RawQuery: "mode=ro&" + commonPragmas,
+		}
+		return u.String()
 	}
-	return dbPath + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+	u := url.URL{
+		Scheme:   "file",
+		Path:     filepath.ToSlash(dbPath),
+		RawQuery: commonPragmas + "&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=wal_autocheckpoint(1000)",
+	}
+	return u.String()
 }
 
 func checkStartupPaths(ctx context.Context, paths RuntimePaths) (StartupCheck, error) {
@@ -165,7 +207,7 @@ func checkDatabaseReady(ctx context.Context, db *sql.DB, dbPath string) (Startup
 		return report, err
 	}
 	if current < backendMigrations.LatestVersion {
-		return report, fmt.Errorf("%w: current version %d, target version %d; run `cpa-helper migrate`", ErrDatabaseNeedsMigration, current, backendMigrations.LatestVersion)
+		return report, fmt.Errorf("%w: current version %d, target version %d; run `cpa-pool migrate`", ErrDatabaseNeedsMigration, current, backendMigrations.LatestVersion)
 	}
 	if current > backendMigrations.LatestVersion {
 		return report, fmt.Errorf("%w: current version %d, target version %d", ErrDatabaseTooNew, current, backendMigrations.LatestVersion)
@@ -201,8 +243,10 @@ func requireSchemaShape(ctx context.Context, db *sql.DB) error {
 		{"app_settings", "session_secret"},
 		{"app_settings", "usage_retention_days"},
 		{"app_settings", "usage_snapshot_time"},
-		{"usage_snapshots", "aggregates_json"},
+		{"usage_snapshots", "requests"},
+		{"usage_snapshots", "cost_usd"},
 		{"usage_snapshots", "endpoint"},
+		{"usage_record_payloads", "raw_json"},
 		{"usage_archive_dedup", "dedupe_key"},
 		{"usage_archive_dedup", "credential_accounted"},
 		{"usage_archive_dedup", "credential_legacy"},
@@ -211,6 +255,9 @@ func requireSchemaShape(ctx context.Context, db *sql.DB) error {
 		{"usage_snapshot_state", "last_run_day"},
 		{"usage_records", "api_key_hash"},
 		{"usage_records", "snapshot_covered"},
+		{"usage_records", "quota_settled"},
+		{"usage_records", "service_tier"},
+		{"usage_records", "auth_type"},
 		{"usage_snapshot_days", "details_complete"},
 		{"users", "username"},
 		{"usage_records", "dedupe_key"},
@@ -227,10 +274,22 @@ func requireSchemaShape(ctx context.Context, db *sql.DB) error {
 		{"model_prices", "fast_cache_read_usd_per_million"},
 		{"model_prices", "fast_cache_creation_usd_per_million"},
 
-		{"user_quota_charges", "lifetime_deducted_usd"},
 		{"api_key_quotas", "started_at"},
 		{"api_key_quota_hashes", "quota_id"},
 		{"api_key_quota_charges", "dedupe_key"},
+		{"account_inspection_state", "config_json"},
+		{"pool_resources", "resource_key"},
+		{"pool_resources", "route_provider"},
+		{"pool_resources", "capabilities_json"},
+		{"pool_resource_windows", "window_key"},
+		{"pool_resource_windows", "forecast_total_usd"},
+		{"plans", "resource_key"},
+		{"plans", "budget_mode"},
+		{"plans", "window_key"},
+		{"plan_members", "allocated_usd"},
+		{"plan_charges", "amount_usd"},
+		{"plan_logs", "action"},
+		{"router_sync_settings", "sync_token"},
 	}
 	for _, item := range required {
 		ok, err := columnExists(ctx, db, item.table, item.column)
@@ -238,7 +297,7 @@ func requireSchemaShape(ctx context.Context, db *sql.DB) error {
 			return err
 		}
 		if !ok {
-			return fmt.Errorf("%w: missing schema column %s.%s; run `cpa-helper migrate`", ErrDatabaseNeedsMigration, item.table, item.column)
+			return fmt.Errorf("%w: missing schema column %s.%s; run `cpa-pool migrate`", ErrDatabaseNeedsMigration, item.table, item.column)
 		}
 	}
 	return nil
@@ -275,7 +334,7 @@ func requireAppSettingsRow(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if count == 0 {
-		return fmt.Errorf("%w: app_settings id=1 is missing; run `cpa-helper migrate`", ErrAppSettingsMissing)
+		return fmt.Errorf("%w: app_settings id=1 is missing; run `cpa-pool migrate`", ErrAppSettingsMissing)
 	}
 	return nil
 }

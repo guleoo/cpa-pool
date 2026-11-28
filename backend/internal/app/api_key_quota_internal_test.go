@@ -49,16 +49,30 @@ func TestAPIKeyQuotaSyncMissingRawKeyDoesNotBlockRevocation(t *testing.T) {
 	}
 }
 
-func TestAPIKeyQuotaAndUserBalanceBothApplyWithoutDoubleCharging(t *testing.T) {
+func TestAPIKeyQuotaAndPlanBalanceBothApplyWithoutDoubleCharging(t *testing.T) {
 	ctx := context.Background()
 	remote := &apiKeyTestCPA{}
 	a := newCustomAPIKeyTestApp(t, remote)
 	uid := seedQuotaTestUser(t, a, "member")
-	seedQuotaTestPrice(t, a, "openai", "budget-model", 1)
-	balance, cap := 5.0, 1.5
-	if _, err := a.updateUserQuota(ctx, uid, userQuotaPayload{LifetimeQuotaUSD: &balance}); err != nil {
+	seedQuotaTestPrice(t, a, "codex", "budget-model", 1)
+	resKey := seedTestCodexResource(t, a, "idx-codex-1", "codex-1.json", "codex1@example.com")
+	enabled := true
+	plan, err := a.createPlan(ctx, planSavePayload{
+		Name:                 "Test Codex Plan",
+		Enabled:              &enabled,
+		ResourceKey:          resKey,
+		ResourceSharePercent: 100,
+		BudgetMode:           PlanBudgetWindowForecast,
+		WindowKey:            PlanWindowWeekly,
+		BaselineUSD:          10,
+		CycleMode:            PlanCycleFixedCycle,
+		AllocationMode:       PlanAllocationFixed,
+		Members:              []planMemberInput{{UserID: uid, FixedBalanceUSD: 5.0}},
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
+	cap := 1.5
 	key, err := a.createAPIKeyForUser(ctx, uid, "member", apiKeyPayload{APIKey: "limited-budget-key", Description: stringPtr("limited"), LimitUSD: &cap})
 	if err != nil {
 		t.Fatal(err)
@@ -67,13 +81,13 @@ func TestAPIKeyQuotaAndUserBalanceBothApplyWithoutDoubleCharging(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw := keyAccountingUsage(t, "shared-charge", *key.APIKey, "budget-model", 2_000_000)
+	raw := []byte(`{"api_key":"` + *key.APIKey + `","provider":"codex","auth_index":"idx-codex-1","model":"budget-model","request_id":"shared-charge","input_tokens":2000000,"total_tokens":2000000}`)
 	saveKeyAccountingUsage(t, a, raw, true)
 	saveKeyAccountingUsage(t, a, raw, false)
 	assertKeyAccountingUsed(t, a, key.APIKeyHash, 2, 0)
-	user, err := a.getUser(ctx, uid)
-	if err != nil || user.QuotaLifetimeUSD == nil || *user.QuotaLifetimeUSD != 3 {
-		t.Fatalf("user balance charged twice or omitted: %+v %v", user, err)
+	updatedPlan, err := a.getPlanRow(ctx, plan.ID)
+	if err != nil || len(updatedPlan.Members) != 1 || updatedPlan.Members[0].UsedUSD != 2 {
+		t.Fatalf("plan member balance charged twice or omitted: %+v %v", updatedPlan, err)
 	}
 	keys, _ := remote.snapshot()
 	if slices.Contains(keys, *key.APIKey) || !slices.Contains(keys, *other.APIKey) {
@@ -85,43 +99,7 @@ func TestAPIKeyQuotaAndUserBalanceBothApplyWithoutDoubleCharging(t *testing.T) {
 	}
 	keys, _ = remote.snapshot()
 	if !slices.Contains(keys, *key.APIKey) {
-		t.Fatal("available user/key did not restore")
-	}
-	balance = 0
-	if _, err = a.updateUserQuota(ctx, uid, userQuotaPayload{LifetimeQuotaUSD: &balance}); err != nil {
-		t.Fatal(err)
-	}
-	cap = 20
-	if _, err = a.updateAPIKeyQuota(ctx, uid, key.APIKeyHash, &cap); err != nil {
-		t.Fatal(err)
-	}
-	keys, _ = remote.snapshot()
-	if slices.Contains(keys, *key.APIKey) || slices.Contains(keys, *other.APIKey) {
-		t.Fatalf("key edit bypassed depleted user balance: %v", keys)
-	}
-	balance = 5
-	if _, err = a.updateUserQuota(ctx, uid, userQuotaPayload{LifetimeQuotaUSD: &balance}); err != nil {
-		t.Fatal(err)
-	}
-	keys, _ = remote.snapshot()
-	if !slices.Contains(keys, *key.APIKey) || !slices.Contains(keys, *other.APIKey) {
-		t.Fatal("restoring user balance failed to restore available keys")
-	}
-	cap = 1
-	if _, err = a.updateAPIKeyQuota(ctx, uid, key.APIKeyHash, &cap); err != nil {
-		t.Fatal(err)
-	}
-	balance = 0
-	if _, err = a.updateUserQuota(ctx, uid, userQuotaPayload{LifetimeQuotaUSD: &balance}); err != nil {
-		t.Fatal(err)
-	}
-	balance = 5
-	if _, err = a.updateUserQuota(ctx, uid, userQuotaPayload{LifetimeQuotaUSD: &balance}); err != nil {
-		t.Fatal(err)
-	}
-	keys, _ = remote.snapshot()
-	if slices.Contains(keys, *key.APIKey) || !slices.Contains(keys, *other.APIKey) {
-		t.Fatalf("user restore bypassed exhausted key limit: %v", keys)
+		t.Fatal("available key did not restore")
 	}
 }
 

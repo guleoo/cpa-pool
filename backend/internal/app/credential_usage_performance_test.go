@@ -60,7 +60,8 @@ func TestCredentialUsageAggregateMatchesRecordCosts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	statement, err := tx.Prepare(`INSERT INTO usage_records(created_at,timestamp,provider,model,source,source_account,auth,auth_index,failed,input_tokens,output_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens,dedupe_key,raw_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+	defer tx.Rollback()
+	statement, err := tx.Prepare(`INSERT INTO usage_records(created_at,timestamp,provider,model,source,source_account,auth,auth_index,failed,input_tokens,output_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens,dedupe_key,service_tier) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,13 +116,17 @@ func TestCredentialUsageAggregateMatchesRecordCosts(t *testing.T) {
 		if i%31 == 0 {
 			source = "conflict@example.test"
 		}
-		if _, err = statement.Exec(dbTime(baseTime), dbTime(r.Timestamp), provider, model, source, nil, nil, index, r.Failed, r.InputTokens, r.OutputTokens, r.CachedTokens, r.CacheReadTokens, r.CacheCreationTokens, r.ReasoningTokens, r.TotalTokens, fmt.Sprint("perf-", i), r.RawJSON); err != nil {
+		r.ServiceTier = usageServiceTier(r.RawJSON, r.Provider, nil)
+		tierStr := ""
+		if r.ServiceTier != nil {
+			tierStr = *r.ServiceTier
+		}
+		if _, err = statement.Exec(dbTime(baseTime), dbTime(r.Timestamp), provider, model, source, nil, nil, index, r.Failed, r.InputTokens, r.OutputTokens, r.CachedTokens, r.CacheReadTokens, r.CacheCreationTokens, r.ReasoningTokens, r.TotalTokens, fmt.Sprint("perf-", i), tierStr); err != nil {
 			t.Fatal(err)
 		}
 		at, uncertain := matcher.match(observedCredentialIdentity(r))
 		coverage.Incomplete = coverage.Incomplete || uncertain
 		if at >= 0 {
-			r.ServiceTier = usageServiceTier(r.RawJSON, r.Provider, nil)
 			cost, missing := recordCost(r, prices)
 			failed, unpriced := 0, 0
 			if r.Failed {
@@ -183,7 +188,8 @@ func TestCredentialUsagePerformanceFixture(t *testing.T) {
 	defer z.Close()
 	decoder := json.NewDecoder(z)
 	tx, _ := a.db.Begin()
-	stmt, err := tx.Prepare(`INSERT INTO usage_records(created_at,timestamp,provider,model,source,auth_index,failed,input_tokens,output_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens,dedupe_key,raw_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+	defer tx.Rollback()
+	stmt, err := tx.Prepare(`INSERT INTO usage_records(created_at,timestamp,provider,model,source,auth_index,failed,input_tokens,output_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens,dedupe_key,service_tier) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,9 +199,15 @@ func TestCredentialUsagePerformanceFixture(t *testing.T) {
 		if err := decoder.Decode(&row); err != nil {
 			t.Fatal(err)
 		}
+		providerStr, _ := row[1].(string)
+		rawStr, _ := row[11].(string)
+		tierStr := ""
+		if tier := usageServiceTier(rawStr, &providerStr, nil); tier != nil {
+			tierStr = *tier
+		}
 		args := []any{row[0], row[0], row[1], row[2], "fixture@example.test", "fixture", row[3]}
 		args = append(args, row[4:11]...)
-		args = append(args, fmt.Sprint("fixture-", count), row[11])
+		args = append(args, fmt.Sprint("fixture-", count), tierStr)
 		if _, err := stmt.Exec(args...); err != nil {
 			t.Fatal(err)
 		}

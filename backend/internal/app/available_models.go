@@ -103,7 +103,7 @@ func (a *App) availableModelsForUser(ctx context.Context, userID int) (Available
 	}
 	queryable := make([]UserAPIKey, 0, len(bindings))
 	for _, binding := range bindings {
-		if user.QuotaPausedAt == nil && quotaHasAvailable(user) && !binding.Quota.Exhausted && binding.APIKey != nil && strings.TrimSpace(*binding.APIKey) != "" {
+		if user.DisabledAt == nil && !binding.Quota.Exhausted && binding.APIKey != nil && strings.TrimSpace(*binding.APIKey) != "" {
 			queryable = append(queryable, binding)
 		}
 	}

@@ -123,7 +123,7 @@ func (a *App) unboundAPIKeys(ctx context.Context) ([]unboundAPIKeySummary, error
 // One read transaction keeps detail/snapshot moves consistent. Current remote
 // keys are left-joined to these counters; historical-only keys stay historical.
 func (a *App) unboundAPIKeyHistory(ctx context.Context) (map[string]unboundAPIKeySummary, error) {
-	tx, err := a.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := a.readConn().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
@@ -135,11 +135,11 @@ func (a *App) unboundAPIKeyHistory(ctx context.Context) (map[string]unboundAPIKe
  MAX((julianday(timestamp)-2440587.5)*86400.0) AS last_seen
  FROM usage_records WHERE snapshot_covered=0 AND api_key_hash<>'' GROUP BY api_key_hash
  ), snapshot_totals AS (
- SELECT s.api_key_hash,SUM(CAST(json_extract(bucket.value,'$.Requests') AS INTEGER)) AS requests,
- MIN((julianday(json_extract(bucket.value,'$.First'))-2440587.5)*86400.0) AS first_seen,
- MAX((julianday(json_extract(bucket.value,'$.Last'))-2440587.5)*86400.0) AS last_seen
- FROM usage_snapshots s,json_each(CASE WHEN json_valid(s.aggregates_json) THEN s.aggregates_json ELSE '[]' END) bucket
- WHERE s.api_key_hash<>'' AND CAST(json_extract(bucket.value,'$.Requests') AS INTEGER)>0 GROUP BY s.api_key_hash
+ SELECT api_key_hash,SUM(requests) AS requests,
+ MIN(CASE WHEN first_at<>'' THEN (julianday(first_at)-2440587.5)*86400.0 END) AS first_seen,
+ MAX(CASE WHEN last_at<>'' THEN (julianday(last_at)-2440587.5)*86400.0 END) AS last_seen
+ FROM usage_snapshots
+ WHERE api_key_hash<>'' AND requests>0 GROUP BY api_key_hash
  ), observed AS (SELECT * FROM detail_totals UNION ALL SELECT * FROM snapshot_totals)
  SELECT api_key_hash,SUM(requests),MIN(first_seen),MAX(last_seen) FROM observed GROUP BY api_key_hash`)
 	if err != nil {
@@ -371,5 +371,10 @@ func (a *App) bindUnboundAPIKey(ctx context.Context, hash string, payload unboun
 	}
 	// Reuse binding persistence and quota identity preservation. Historical owner
 	// snapshots and all posted balance/key charges deliberately remain untouched.
-	return a.upsertUserAPIKey(ctx, user.ID, hash, nativeKey, description)
+	err = a.upsertUserAPIKey(ctx, user.ID, hash, nativeKey, description)
+	if err == nil {
+		a.bumpUsageRev()
+		a.bumpRouterRulesAndPushAsync(ctx)
+	}
+	return err
 }

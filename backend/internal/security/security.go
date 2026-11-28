@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	sessionCookieName    = "cpa_helper_session"
+	sessionCookieName    = "cpa_helper_next_session"
 	sessionMaxAgeSeconds = 60 * 60 * 24 * 7
 )
 
