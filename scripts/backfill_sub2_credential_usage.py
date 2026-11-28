@@ -46,7 +46,7 @@ def backfill(connection, sources, source_account, credential_account, apply=Fals
     columns = {row[1] for row in connection.execute('PRAGMA table_info(usage_archive_dedup)')}
     migrated = {'credential_accounted', 'credential_legacy'} <= columns
     if apply and not migrated:
-        raise ValueError('Run the new cpa-helper migrate command before applying this backfill')
+        raise ValueError('Run the new cpa-helper-next migrate command before applying this backfill')
     # Readers get one consistent snapshot; writers claim and accumulate atomically.
     connection.execute('BEGIN IMMEDIATE' if apply else 'BEGIN')
     try:

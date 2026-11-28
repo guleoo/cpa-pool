@@ -8,8 +8,8 @@ backend/dist/
 backend/build/
 backend/bin/
 backend/internal/app/web/dist/
-backend/cpa-helper
-backend/cpa-helper.exe
+backend/cpa-helper-next
+backend/cpa-helper-next.exe
 __pycache__/
 .pytest_cache/
 .ruff_cache/

@@ -12,11 +12,10 @@ class CredentialBackfillTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.db = sqlite3.connect(':memory:', isolation_level=None)
         self.addCleanup(self.db.close)
-        self.db.execute('CREATE TABLE usage_archive_dedup(dedupe_key TEXT PRIMARY KEY,credential_accounted INTEGER DEFAULT 0,credential_legacy INTEGER DEFAULT 1)')
-        migration = Path(__file__).resolve().parents[1] / 'backend/migrations/202611180001_credential_usage_totals.sql'
-        schema = migration.read_text().split('ALTER TABLE usage_archive_dedup')[0]
+        migration = Path(__file__).resolve().parents[1] / 'backend/migrations/202611260001_initial_schema.sql'
+        schema = migration.read_text().split('-- +goose Down')[0].replace('-- +goose Up', '')
         self.db.executescript(schema)
-        self.db.execute("INSERT INTO usage_archive_dedup(dedupe_key) VALUES('sub2api:usage:1')")
+        self.db.execute("INSERT INTO usage_archive_dedup(dedupe_key, credential_accounted, credential_legacy) VALUES('sub2api:usage:1', 0, 1)")
         self.source = Path(self.temp.name) / 'source.jsonl'
         self.row = dict(id=1,account='cpa',provider='openai',timestamp='2026-10-26T12:00:00+08:00',input_tokens=10,output_tokens=2,cache_read_tokens=5,cache_creation_tokens=3,actual_cost='0.12345678')
         self.write([self.row, {**self.row, 'id': 2}])
