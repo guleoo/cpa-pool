@@ -171,7 +171,7 @@ func (a *App) usageDashboardResponseWithOptions(ctx context.Context, filters Usa
 
 	consume := func(r UsageRecord) {
 		amount, unpriced := recordCost(r, prices)
-		r.statisticCost = &usageComputedCost{amount, unpriced}
+		r.StatisticCost = &usageComputedCost{Amount: amount, Unpriced: unpriced}
 		count := usageRecordCount(r)
 		failedCount := 0
 		if r.Failed {

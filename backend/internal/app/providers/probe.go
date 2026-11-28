@@ -1,4 +1,4 @@
-package app
+package providers
 
 import (
 	"context"
@@ -8,27 +8,29 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"cpa-pool/backend/internal/app/core"
 )
 
-type providerProbePayload struct {
-	Config   providerRecord `json:"config"`
-	KeyIndex int            `json:"key_index"`
-	Model    string         `json:"model"`
-	Test     bool           `json:"test"`
+type ProbePayload struct {
+	Config   Record `json:"config"`
+	KeyIndex int    `json:"key_index"`
+	Model    string `json:"model"`
+	Test     bool   `json:"test"`
 }
 
-func (a *App) handleProviderProbe(w http.ResponseWriter, r *http.Request, kind string) error {
-	var p providerProbePayload
-	if err := decodeJSON(r, &p); err != nil {
+func (s *Service) handleProviderProbe(w http.ResponseWriter, r *http.Request, kind string) error {
+	var p ProbePayload
+	if err := core.DecodeJSON(r, &p); err != nil {
 		return err
 	}
 	if kind == "meta" {
 		p.Test = false
 	}
 	if p.Config == nil {
-		return validationError("请填写提供商配置")
+		return core.ValidationError("请填写提供商配置")
 	}
-	request, err := providerProbeRequest(kind, p)
+	request, err := ProbeRequest(kind, p)
 	if err != nil {
 		return err
 	}
@@ -37,20 +39,20 @@ func (a *App) handleProviderProbe(w http.ResponseWriter, r *http.Request, kind s
 	seen := map[string]bool{}
 	lastStatus := 0
 	for page := 0; page < 20; page++ {
-		status, upstream, err := a.providerProbeResponse(r.Context(), request)
+		status, upstream, err := s.providerProbeResponse(r.Context(), request)
 		// Vertex gateways expose either /v1/models or /models, as in the source UI.
-		if !p.Test && kind == "vertex" && page == 0 && (err != nil || status < 200 || status >= 300 || len(providerProbeModels(upstream)) == 0) {
+		if !p.Test && kind == "vertex" && page == 0 && (err != nil || status < 200 || status >= 300 || len(ProbeModels(upstream)) == 0) {
 			request["url"] = strings.TrimSuffix(request["url"].(string), "/v1/models") + "/models"
-			status, upstream, err = a.providerProbeResponse(r.Context(), request)
+			status, upstream, err = s.providerProbeResponse(r.Context(), request)
 		}
 		if err != nil {
 			return err
 		}
 		if status < 200 || status >= 300 {
-			return appError("provider_probe_failed", 502, fmt.Sprintf("Provider request failed (HTTP %d)", status))
+			return core.NewAppError("provider_probe_failed", 502, fmt.Sprintf("Provider request failed (HTTP %d)", status))
 		}
 		lastStatus = status
-		for _, id := range providerProbeModels(upstream) {
+		for _, id := range ProbeModels(upstream) {
 			if !seen[id] {
 				models = append(models, id)
 				seen[id] = true
@@ -70,19 +72,20 @@ func (a *App) handleProviderProbe(w http.ResponseWriter, r *http.Request, kind s
 		request["url"] = target.String()
 	}
 	if !p.Test && len(models) == 0 {
-		return appError("provider_models_empty", 502, "提供商未返回可发现的模型")
+		return core.NewAppError("provider_models_empty", 502, "提供商未返回可发现的模型")
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "models": models, "latency_ms": time.Since(started).Milliseconds(), "status_code": lastStatus})
+	core.WriteJSON(w, 200, map[string]any{"ok": true, "models": models, "latency_ms": time.Since(started).Milliseconds(), "status_code": lastStatus})
 	return nil
 }
-func (a *App) providerProbeResponse(ctx context.Context, request map[string]any) (int, map[string]any, error) {
-	_, body, err := a.cpaManagementRequest(ctx, http.MethodPost, "/v0/management/api-call", nil, request)
+
+func (s *Service) providerProbeResponse(ctx context.Context, request map[string]any) (int, map[string]any, error) {
+	_, body, err := s.rt.CPAManagementRequest(ctx, http.MethodPost, "/v0/management/api-call", nil, request)
 	if err != nil {
 		return 0, nil, err
 	}
 	var result map[string]any
 	if json.Unmarshal(body, &result) != nil {
-		return 0, nil, appError("cpa_invalid_response", 502, "CPA 返回的测试响应无效")
+		return 0, nil, core.NewAppError("cpa_invalid_response", 502, "CPA 返回的测试响应无效")
 	}
 	status, _ := result["status_code"].(float64)
 	if status == 0 {
@@ -97,7 +100,8 @@ func (a *App) providerProbeResponse(ctx context.Context, request map[string]any)
 	value, _ := upstream.(map[string]any)
 	return int(status), value, nil
 }
-func providerProbeModels(upstream map[string]any) []string {
+
+func ProbeModels(upstream map[string]any) []string {
 	result := []string{}
 	items, _ := upstream["data"].([]any)
 	if items == nil {
@@ -117,30 +121,37 @@ func providerProbeModels(upstream map[string]any) []string {
 	}
 	return result
 }
-func providerProbeRequest(kind string, p providerProbePayload) (map[string]any, error) {
+
+func ProbeRequest(kind string, p ProbePayload) (map[string]any, error) {
 	config := p.Config
 	credential := config
 	if kind == "openai" {
 		credential = nil
 		if items, ok := config["api-key-entries"].([]any); ok && len(items) > 0 {
 			if p.KeyIndex < 0 || p.KeyIndex >= len(items) {
-				return nil, validationError("密钥索引无效")
+				return nil, core.ValidationError("密钥索引无效")
 			}
 			if entry, ok := items[p.KeyIndex].(map[string]any); ok {
 				credential = entry
 			}
 		}
 	}
-	base := strings.TrimRight(providerString(config, "base-url"), "/")
+	base := strings.TrimRight(String(config, "base-url"), "/")
 	if base == "" {
-		base = map[string]string{"gemini": "https://generativelanguage.googleapis.com/v1beta", "interactions": "https://generativelanguage.googleapis.com/v1beta", "claude": "https://api.anthropic.com/v1", "xai": "https://api.x.ai/v1", "meta": "https://api.meta.ai/v1"}[kind]
+		base = map[string]string{
+			"gemini":       "https://generativelanguage.googleapis.com/v1beta",
+			"interactions": "https://generativelanguage.googleapis.com/v1beta",
+			"claude":       "https://api.anthropic.com/v1",
+			"xai":          "https://api.x.ai/v1",
+			"meta":         "https://api.meta.ai/v1",
+		}[kind]
 	}
 	parsed, err := url.Parse(base)
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return nil, validationError("接口地址必须使用 HTTP 或 HTTPS")
+		return nil, core.ValidationError("接口地址必须使用 HTTP 或 HTTPS")
 	}
 	headers := map[string]string{}
-	for _, record := range []providerRecord{config, credential} {
+	for _, record := range []Record{config, credential} {
 		if values, ok := record["headers"].(map[string]any); ok {
 			for k, v := range values {
 				if s, ok := v.(string); ok {
@@ -157,7 +168,7 @@ func providerProbeRequest(kind string, p providerProbePayload) (map[string]any, 
 		}
 		return false
 	}
-	key := providerString(credential, "api-key")
+	key := String(credential, "api-key")
 	if kind == "meta" {
 		for name, value := range headers {
 			if strings.EqualFold(name, "Authorization") {
@@ -166,18 +177,18 @@ func providerProbeRequest(kind string, p providerProbePayload) (map[string]any, 
 					v = strings.TrimSpace(v[7:])
 				}
 				if strings.HasPrefix(strings.ToLower(v), "dca:") {
-					return nil, validationError("DCA 凭证不能用于 Meta API 提供商认证")
+					return nil, core.ValidationError("DCA 凭证不能用于 Meta API 提供商认证")
 				}
 			}
 		}
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(key)), "dca:") {
-			return nil, validationError("DCA 凭证不能用于 Meta API 提供商认证")
+			return nil, core.ValidationError("DCA 凭证不能用于 Meta API 提供商认证")
 		}
 	}
 
-	auth := providerString(credential, "auth-index")
+	auth := String(credential, "auth-index")
 	if auth == "" && (kind != "openai" || credential != nil) {
-		auth = providerString(config, "auth-index")
+		auth = String(config, "auth-index")
 	}
 	if auth != "" && (key != "" || kind != "openai") {
 		key = "$TOKEN$"
@@ -189,7 +200,7 @@ func providerProbeRequest(kind string, p providerProbePayload) (map[string]any, 
 		}
 	case "claude":
 		firstParty := strings.EqualFold(parsed.Hostname(), "api.anthropic.com") && parsed.Scheme == "https" && (parsed.Port() == "" || parsed.Port() == "443")
-		oauth := strings.Contains(providerString(credential, "api-key"), "sk-ant-oat")
+		oauth := strings.Contains(String(credential, "api-key"), "sk-ant-oat")
 		if !hasHeader("x-api-key") && !hasHeader("Authorization") && key != "" {
 			if firstParty && !oauth {
 				headers["x-api-key"] = key
@@ -237,10 +248,10 @@ func providerProbeRequest(kind string, p providerProbePayload) (map[string]any, 
 	if p.Test {
 		base = strings.TrimSuffix(base, "/models")
 		if kind == "gemini" || kind == "interactions" || kind == "vertex" {
-			return nil, validationError("请使用模型发现检查此提供商")
+			return nil, core.ValidationError("请使用模型发现检查此提供商")
 		}
 		if strings.TrimSpace(p.Model) == "" {
-			return nil, validationError("请选择测试模型")
+			return nil, core.ValidationError("请选择测试模型")
 		}
 		method = "POST"
 		headers["Content-Type"] = "application/json"
@@ -260,9 +271,9 @@ func providerProbeRequest(kind string, p providerProbePayload) (map[string]any, 
 	if auth != "" {
 		request["authIndex"] = auth
 	}
-	proxy := providerString(credential, "proxy-url")
+	proxy := String(credential, "proxy-url")
 	if proxy == "" {
-		proxy = providerString(config, "proxy-url")
+		proxy = String(config, "proxy-url")
 	}
 	if proxy != "" {
 		request["proxy_url"] = proxy

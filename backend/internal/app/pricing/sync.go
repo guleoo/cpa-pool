@@ -1,4 +1,4 @@
-package app
+package pricing
 
 import (
 	"context"
@@ -9,48 +9,51 @@ import (
 	"strings"
 	"time"
 
+	"cpa-pool/backend/internal/app/core"
 	"cpa-pool/backend/internal/pricecatalog"
 )
 
-type modelPriceSyncCandidate struct {
+type SyncCandidate struct {
 	SourceModel string            `json:"source_model"`
 	Source      string            `json:"source"`
 	Reason      string            `json:"reason"`
 	Score       float64           `json:"score"`
-	Price       modelPricePayload `json:"price"`
+	Price       ModelPricePayload `json:"price"`
 }
-type modelPriceSyncCandidateSet struct {
-	Model      string                    `json:"model"`
-	Candidates []modelPriceSyncCandidate `json:"candidates"`
+
+type SyncCandidateSet struct {
+	Model      string          `json:"model"`
+	Candidates []SyncCandidate `json:"candidates"`
 }
-type modelPriceSyncUnsupported struct {
+
+type SyncUnsupported struct {
 	Model  string `json:"model"`
 	Reason string `json:"reason"`
 }
 
-func (a *App) handleSyncModelPrices(w http.ResponseWriter, r *http.Request) error {
-	result, err := a.syncCurrentModelPrices(r.Context(), nil)
+func (s *Service) HandleSyncModelPrices(w http.ResponseWriter, r *http.Request) error {
+	result, err := s.SyncCurrentModelPrices(r.Context(), nil)
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, result)
+	core.WriteJSON(w, http.StatusOK, result)
 	return nil
 }
 
-// Read every current native CPA key, including unbound keys. Only model IDs
-// actually returned by /v1/models may enter the price synchronization scope.
-func (a *App) currentPriceSyncModels(ctx context.Context) ([]ModelPriceCatalogItem, error) {
-	cfg, err := a.apiKeySyncConfig(ctx)
+// CurrentPriceSyncModels reads every current native CPA key, including unbound keys.
+// Only model IDs actually returned by /v1/models may enter the price synchronization scope.
+func (s *Service) CurrentPriceSyncModels(ctx context.Context) ([]ModelPriceCatalogItem, error) {
+	cfg, err := s.rt.APIKeySyncConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
-	a.runtime().RemoteKeysMu.Lock()
-	keys, err := a.strictUnboundRemoteAPIKeys(ctx, cfg)
-	a.runtime().RemoteKeysMu.Unlock()
+	s.rt.RemoteKeysMu.Lock()
+	keys, err := s.deps.StrictUnboundRemoteAPIKeys(ctx, cfg)
+	s.rt.RemoteKeysMu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	bindings := make([]modelCatalogAPIKey, 0, len(keys))
+	bindings := make([]CatalogAPIKey, 0, len(keys))
 	seen := map[string]bool{}
 	for _, raw := range keys {
 		if seen[raw] {
@@ -58,45 +61,45 @@ func (a *App) currentPriceSyncModels(ctx context.Context) ([]ModelPriceCatalogIt
 		}
 		seen[raw] = true
 		key := raw
-		bindings = append(bindings, modelCatalogAPIKey{UserAPIKey: UserAPIKey{APIKey: &key}})
+		bindings = append(bindings, CatalogAPIKey{APIKey: &key})
 	}
-	models := map[string]AvailableModelItem{}
-	for _, result := range fetchModelCatalogLists(ctx, cfg, bindings) {
+	models := map[string]core.AvailableModelItem{}
+	for _, result := range s.FetchModelCatalogLists(ctx, cfg, bindings) {
 		if result.Err != nil {
 			continue
 		}
 		for _, raw := range result.Models {
-			item := parseAvailableModel(raw, AvailableModelSource{})
+			item := s.deps.ParseAvailableModel(raw, core.AvailableModelSource{})
 			if item != nil {
 				models[item.ID] = *item
 			}
 		}
 	}
 	if len(models) == 0 {
-		return nil, validationError("CPA 未返回可用模型，未修改任何模型价格")
+		return nil, core.ValidationError("CPA 未返回可用模型，未修改任何模型价格")
 	}
 	items := make([]ModelPriceCatalogItem, 0, len(models))
 	for _, model := range models {
-		items = append(items, ModelPriceCatalogItem{ID: model.ID, Owner: model.Owner, SuggestedProvider: suggestedPriceProvider(model)})
+		items = append(items, ModelPriceCatalogItem{ID: model.ID, Owner: model.Owner, SuggestedProvider: SuggestedPriceProvider(model)})
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
 	return items, nil
 }
 
-func (a *App) syncCurrentModelPrices(ctx context.Context, sources []pricecatalog.Source) (map[string]any, error) {
-	items, err := a.currentPriceSyncModels(ctx)
+func (s *Service) SyncCurrentModelPrices(ctx context.Context, sources []pricecatalog.Source) (map[string]any, error) {
+	items, err := s.CurrentPriceSyncModels(ctx)
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := a.loadConfig(ctx)
+	cfg, err := s.rt.LoadConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
-	client, err := liteLLMHTTPClient(30*time.Second, cfg.LiteLLMProxy)
+	client, err := LiteLLMHTTPClient(30*time.Second, cfg.LiteLLMProxy)
 	if err != nil {
 		return nil, err
 	}
-	old, err := a.listPrices(ctx)
+	old, err := s.ListPrices(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -107,27 +110,32 @@ func (a *App) syncCurrentModelPrices(ctx context.Context, sources []pricecatalog
 	}
 	result, err := pricecatalog.Fetch(ctx, ids, existing, pricecatalog.Options{Sources: sources, Client: client})
 	if err != nil {
-		return nil, validationError(err.Error())
+		return nil, core.ValidationError(err.Error())
 	}
-	return a.applySyncedModelPrices(ctx, items, result)
+	return s.ApplySyncedModelPrices(ctx, items, result)
 }
 
 func priceSyncExisting(items []ModelPriceCatalogItem, prices []ModelPrice) map[string]pricecatalog.ModelPrice {
-	lookup := pricesByKey(prices)
+	lookup := PricesByKey(prices)
 	out := map[string]pricecatalog.ModelPrice{}
 	for _, item := range items {
-		if p := findCatalogPrice(lookup, prices, item.SuggestedProvider, item.Owner, item.ID); p != nil {
+		if p := FindCatalogPrice(lookup, prices, item.SuggestedProvider, item.Owner, item.ID); p != nil {
 			out[item.ID] = pricecatalog.ModelPrice{Source: p.Source}
 		}
 	}
 	return out
 }
 
-func syncPricePayload(item ModelPriceCatalogItem, p pricecatalog.ModelPrice, existing *ModelPrice) (modelPricePayload, error) {
+func syncPricePayload(item ModelPriceCatalogItem, p pricecatalog.ModelPrice, existing *ModelPrice) (ModelPricePayload, error) {
 	provider := strings.TrimSpace(item.SuggestedProvider)
-	// CPA provider/model remains the billing identity. Catalog provenance is
-	// stored separately in source/source_model, as Plus keys prices by model.
-	payload := modelPricePayload{Provider: provider, Model: item.ID, InputUSDPerMillion: p.Prompt, OutputUSDPerMillion: p.Completion, CacheReadUSDPerMillion: p.CacheRead, CacheCreationUSDPerMillion: p.CacheCreation}
+	payload := ModelPricePayload{
+		Provider:                   provider,
+		Model:                      item.ID,
+		InputUSDPerMillion:         p.Prompt,
+		OutputUSDPerMillion:        p.Completion,
+		CacheReadUSDPerMillion:     p.CacheRead,
+		CacheCreationUSDPerMillion: p.CacheCreation,
+	}
 	if !p.CacheReadConfigured {
 		payload.CacheReadUSDPerMillion = p.Cache
 	}
@@ -177,13 +185,11 @@ func syncPricePayload(item ModelPriceCatalogItem, p pricecatalog.ModelPrice, exi
 		payload.FastCacheReadUSDPerMillion = optional(cache, configured)
 		payload.FastCacheCreationUSDPerMillion = optional(tier.CacheCreation, tier.CacheCreationConfigured)
 	}
-	return validatePricePayload(payload)
+	return ValidatePricePayload(payload)
 }
 
-func (a *App) applySyncedModelPrices(ctx context.Context, items []ModelPriceCatalogItem, result pricecatalog.Result) (map[string]any, error) {
-	// Recheck the manual guard inside the write transaction: a user may have
-	// edited a price while the public catalogs were downloading.
-	tx, err := a.db.BeginTx(ctx, nil)
+func (s *Service) ApplySyncedModelPrices(ctx context.Context, items []ModelPriceCatalogItem, result pricecatalog.Result) (map[string]any, error) {
+	tx, err := s.rt.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -211,24 +217,24 @@ func (a *App) applySyncedModelPrices(ctx context.Context, items []ModelPriceCata
 		ids = append(ids, item.ID)
 	}
 	result = result.Preserve(priceSyncExisting(items, current), ids)
-	lookup := pricesByKey(current)
+	lookup := PricesByKey(current)
 	created, updated, manual := 0, 0, 0
-	unsupported := []modelPriceSyncUnsupported{}
+	unsupported := []SyncUnsupported{}
 	unsupportedSeen := map[string]bool{}
 	addUnsupported := func(model, reason string) {
 		key := model + "\x00" + reason
 		if !unsupportedSeen[key] {
 			unsupportedSeen[key] = true
-			unsupported = append(unsupported, modelPriceSyncUnsupported{model, reason})
+			unsupported = append(unsupported, SyncUnsupported{model, reason})
 		}
 	}
 	preserved := map[string]bool{}
 	for _, id := range result.Preserved {
 		preserved[id] = true
 	}
-	now := dbTime(time.Now())
+	now := core.DBTime(time.Now())
 	for _, item := range items {
-		existing := findCatalogPrice(lookup, current, item.SuggestedProvider, item.Owner, item.ID)
+		existing := FindCatalogPrice(lookup, current, item.SuggestedProvider, item.Owner, item.ID)
 		if existing != nil && existing.Source == "manual" {
 			manual++
 			preserved[item.ID] = true
@@ -256,9 +262,9 @@ func (a *App) applySyncedModelPrices(ctx context.Context, items []ModelPriceCata
 		return nil, err
 	}
 	if created > 0 || updated > 0 {
-		a.bumpUsageRev()
+		s.rt.BumpUsageRev()
 	}
-	candidates := []modelPriceSyncCandidateSet{}
+	candidates := []SyncCandidateSet{}
 	itemByID := map[string]ModelPriceCatalogItem{}
 	for _, item := range items {
 		itemByID[item.ID] = item
@@ -268,13 +274,13 @@ func (a *App) applySyncedModelPrices(ctx context.Context, items []ModelPriceCata
 		if !ok || preserved[set.Model] {
 			continue
 		}
-		group := modelPriceSyncCandidateSet{Model: set.Model, Candidates: []modelPriceSyncCandidate{}}
+		group := SyncCandidateSet{Model: set.Model, Candidates: []SyncCandidate{}}
 		for _, candidate := range set.Candidates {
 			payload, e := syncPricePayload(item, candidate.Price, nil)
 			if e != nil {
 				addUnsupported(item.ID, candidate.SourceModelID+": "+e.Error())
 			} else {
-				group.Candidates = append(group.Candidates, modelPriceSyncCandidate{candidate.SourceModelID, candidate.Price.Source, candidate.Reason, candidate.Score, payload})
+				group.Candidates = append(group.Candidates, SyncCandidate{candidate.SourceModelID, candidate.Price.Source, candidate.Reason, candidate.Score, payload})
 			}
 		}
 		if len(group.Candidates) > 0 {
@@ -286,9 +292,24 @@ func (a *App) applySyncedModelPrices(ctx context.Context, items []ModelPriceCata
 		preservedIDs = append(preservedIDs, id)
 	}
 	sort.Strings(preservedIDs)
-	return map[string]any{"source": result.Source, "sources": result.Sources, "source_results": result.SourceResults, "available_models": len(items), "imported": created + updated, "created": created, "updated": updated, "skipped_manual": manual, "skipped_invalid": result.Skipped, "preserved": preservedIDs, "unmatched": result.Unmatched, "candidates": candidates, "unsupported": unsupported}, nil
+	return map[string]any{
+		"source":           result.Source,
+		"sources":          result.Sources,
+		"source_results":   result.SourceResults,
+		"available_models": len(items),
+		"imported":         created + updated,
+		"created":          created,
+		"updated":          updated,
+		"skipped_manual":   manual,
+		"skipped_invalid":  result.Skipped,
+		"preserved":        preservedIDs,
+		"unmatched":        result.Unmatched,
+		"candidates":       candidates,
+		"unsupported":      unsupported,
+	}, nil
 }
-func writeSyncedModelPrice(ctx context.Context, tx *sql.Tx, p modelPricePayload, source, sourceModel, now string, existing *ModelPrice) error {
+
+func writeSyncedModelPrice(ctx context.Context, tx *sql.Tx, p ModelPricePayload, source, sourceModel, now string, existing *ModelPrice) error {
 	values := []any{p.Provider, p.Model, p.InputUSDPerMillion, p.OutputUSDPerMillion, p.CacheReadUSDPerMillion, p.CacheCreationUSDPerMillion, source, sourceModel, now, now, p.LongContextThresholdTokens, p.FastEnabled, p.LongContextInputUSDPerMillion, p.LongContextOutputUSDPerMillion, p.LongContextCacheReadUSDPerMillion, p.LongContextCacheCreationUSDPerMillion, p.FastInputUSDPerMillion, p.FastOutputUSDPerMillion, p.FastCacheReadUSDPerMillion, p.FastCacheCreationUSDPerMillion}
 	if existing == nil {
 		_, err := tx.ExecContext(ctx, `INSERT INTO model_prices(provider,model,input_usd_per_million,output_usd_per_million,cache_read_usd_per_million,cache_creation_usd_per_million,source,source_model,last_synced_at,updated_at,long_context_threshold_tokens,fast_enabled,long_context_input_usd_per_million,long_context_output_usd_per_million,long_context_cache_read_usd_per_million,long_context_cache_creation_usd_per_million,fast_input_usd_per_million,fast_output_usd_per_million,fast_cache_read_usd_per_million,fast_cache_creation_usd_per_million,auto_synced) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)`, values...)

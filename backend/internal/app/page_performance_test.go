@@ -85,7 +85,7 @@ func TestModelCatalogListsCancelQueuedRequests(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	key := "unused"
-	results := fetchModelCatalogLists(ctx, AppConfig{}, []modelCatalogAPIKey{{UserAPIKey: UserAPIKey{APIKey: &key}}, {UserAPIKey: UserAPIKey{APIKey: &key}}})
+	results := fetchModelCatalogLists(ctx, AppConfig{}, []modelCatalogAPIKey{{APIKey: &key}, {APIKey: &key}})
 	for _, result := range results {
 		if result.Err != context.Canceled {
 			t.Fatalf("canceled result=%+v", result)

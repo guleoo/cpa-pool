@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"cpa-pool/backend/internal/app/core"
 )
 
 var usageEmailPattern = regexp.MustCompile(`(?i)[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}`)
@@ -37,57 +39,10 @@ type UsageFilters struct {
 	RequestID         *string
 }
 
-type usageComputedCost struct {
-	Amount   float64
-	Unpriced bool
-}
-
-type UsageRecord struct {
-	statisticCost *usageComputedCost
-	ServiceTier   *string
-	AuthType      *string
-
-	RequestedModel *string
-	ResolvedModel  *string
-	ResponseModel  *string
-	FailStatusCode *int
-	FailSummary    *string
-	QuotaSettled   bool
-
-	KeyHash             string
-	RecordCount         int
-	FrozenCostUSD       *float64
-	UnpricedCount       int
-	TTFTSamples         int
-	Snapshot            bool
-	SnapshotFirstAt     *time.Time
-	SnapshotLastAt      *time.Time
-	ID                  int
-	Timestamp           time.Time
-	UsageUsername       *string
-	APIKeyDescription   *string
-	Provider            *string
-	Model               *string
-	ReasoningEffort     *string
-	Endpoint            *string
-	Source              *string
-	SourceAccount       *string
-	RequestID           *string
-	Auth                *string
-	AuthIndex           *string
-	LatencyMS           *float64
-	TTFTMS              *float64
-	Failed              bool
-	InputTokens         int
-	OutputTokens        int
-	CachedTokens        int
-	CacheReadTokens     int
-	CacheCreationTokens int
-	ReasoningTokens     int
-	TotalTokens         int
-	DedupeKey           string
-	RawJSON             string
-}
+type (
+	usageComputedCost = core.UsageComputedCost
+	UsageRecord       = core.UsageRecord
+)
 
 func usageAPITime(value time.Time) string {
 	return apiDateTime(value)

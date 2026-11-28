@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"cpa-pool/backend/internal/app/core"
 )
 
 const modelListTimeout = 8 * time.Second
@@ -23,49 +25,13 @@ var (
 	}
 )
 
-type AvailableModelSource struct {
-	APIKeyHash    string `json:"api_key_hash"`
-	APIKeyPreview string `json:"api_key_preview"`
-	Description   string `json:"description"`
-	UserID        *int   `json:"user_id,omitempty"`
-	UserLabel     string `json:"user_label,omitempty"`
-}
-
-type AvailableModelPrice struct {
-	Provider                   string  `json:"provider"`
-	Model                      string  `json:"model"`
-	InputUSDPerMillion         float64 `json:"input_usd_per_million"`
-	OutputUSDPerMillion        float64 `json:"output_usd_per_million"`
-	CacheReadUSDPerMillion     float64 `json:"cache_read_usd_per_million"`
-	CacheCreationUSDPerMillion float64 `json:"cache_creation_usd_per_million"`
-	BillingUnit                string  `json:"billing_unit"`
-}
-
-type AvailableModelItem struct {
-	ID       string                 `json:"id"`
-	Name     string                 `json:"name"`
-	Object   *string                `json:"object"`
-	Owner    *string                `json:"owner"`
-	Created  *int                   `json:"created"`
-	Metadata map[string]any         `json:"metadata"`
-	Price    *AvailableModelPrice   `json:"price"`
-	Sources  []AvailableModelSource `json:"sources"`
-}
-
-type AvailableModelKeyError struct {
-	APIKeyHash    string `json:"api_key_hash"`
-	APIKeyPreview string `json:"api_key_preview"`
-	Description   string `json:"description"`
-	Message       string `json:"message"`
-}
-
-type AvailableModelsResponse struct {
-	HasAPIKeys           bool                     `json:"has_api_keys"`
-	APIKeyCount          int                      `json:"api_key_count"`
-	QueryableAPIKeyCount int                      `json:"queryable_api_key_count"`
-	Models               []AvailableModelItem     `json:"models"`
-	Errors               []AvailableModelKeyError `json:"errors"`
-}
+type (
+	AvailableModelSource    = core.AvailableModelSource
+	AvailableModelPrice     = core.AvailableModelPrice
+	AvailableModelItem      = core.AvailableModelItem
+	AvailableModelKeyError  = core.AvailableModelKeyError
+	AvailableModelsResponse = core.AvailableModelsResponse
+)
 
 func (a *App) handleAvailableModels(w http.ResponseWriter, r *http.Request) error {
 	if err := requireMethod(r, http.MethodGet); err != nil {

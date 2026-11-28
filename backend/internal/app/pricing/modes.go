@@ -1,34 +1,36 @@
-package app
+package pricing
 
 import (
 	"encoding/json"
 	"strings"
+
+	"cpa-pool/backend/internal/app/core"
 )
 
-func validatePricingModes(p modelPricePayload) error {
+func ValidatePricingModes(p ModelPricePayload) error {
 	if p.LongContextThresholdTokens != nil && *p.LongContextThresholdTokens < 1 {
-		return validationError("长上下文阈值必须大于 0")
+		return core.ValidationError("长上下文阈值必须大于 0")
 	}
 	for _, v := range []*float64{p.LongContextInputUSDPerMillion, p.LongContextOutputUSDPerMillion, p.LongContextCacheReadUSDPerMillion, p.LongContextCacheCreationUSDPerMillion, p.FastInputUSDPerMillion, p.FastOutputUSDPerMillion, p.FastCacheReadUSDPerMillion, p.FastCacheCreationUSDPerMillion} {
 		if v != nil && !finiteNonNegative(*v) {
-			return validationError("价格必须为有限的非负数")
+			return core.ValidationError("价格必须为有限的非负数")
 		}
 	}
 	return nil
 }
 
-// One rate set applies to the complete request. Strict context thresholds take
-// precedence over Fast; neither rule changes previously frozen costs.
-func effectiveModelPrice(base ModelPrice, r UsageRecord) (ModelPrice, string) {
+// EffectiveModelPrice applies one rate set to the complete request. Strict context
+// thresholds take precedence over Fast; neither rule changes previously frozen costs.
+func EffectiveModelPrice(base ModelPrice, r core.UsageRecord) (ModelPrice, string) {
 	mode := "standard"
 	var rates []*float64
-	if base.LongContextThresholdTokens != nil && usageAggregateInputTokens(r) > *base.LongContextThresholdTokens {
+	if base.LongContextThresholdTokens != nil && UsageAggregateInputTokens(r) > *base.LongContextThresholdTokens {
 		mode = "long_context"
 		rates = []*float64{base.LongContextInputUSDPerMillion, base.LongContextOutputUSDPerMillion, base.LongContextCacheReadUSDPerMillion, base.LongContextCacheCreationUSDPerMillion}
 	} else if base.FastEnabled {
 		tier := r.ServiceTier
 		if tier == nil {
-			tier = usageServiceTier(r.RawJSON, r.Provider, r.Auth)
+			tier = UsageServiceTier(r.RawJSON, r.Provider, r.Auth)
 		}
 		if tier != nil && (strings.EqualFold(strings.TrimSpace(*tier), "fast") || strings.EqualFold(strings.TrimSpace(*tier), "priority")) {
 			mode = "fast"
@@ -46,17 +48,17 @@ func effectiveModelPrice(base ModelPrice, r UsageRecord) (ModelPrice, string) {
 	return base, mode
 }
 
-func recordPricingMode(r UsageRecord, prices map[[2]string]ModelPrice) string {
-	p := findMatchingPrice(prices, r.Provider, r.Model)
+func RecordPricingMode(r core.UsageRecord, prices map[[2]string]ModelPrice) string {
+	p := FindMatchingPrice(prices, r.Provider, r.Model)
 	if p == nil {
 		return "standard"
 	}
-	_, mode := effectiveModelPrice(*p, r)
+	_, mode := EffectiveModelPrice(*p, r)
 	return mode
 }
 
-// Preserve request/response telemetry in raw_json. Codex prefers the requested
-func usageServiceTier(raw string, provider, _ *string) *string {
+// UsageServiceTier extracts the effective service tier from request/response telemetry in raw_json.
+func UsageServiceTier(raw string, provider, _ *string) *string {
 	var data map[string]any
 	if json.Unmarshal([]byte(raw), &data) != nil {
 		return nil
@@ -72,7 +74,7 @@ func usageServiceTier(raw string, provider, _ *string) *string {
 	request := read("request_service_tier", "requestServiceTier")
 	response := read("response_service_tier", "responseServiceTier")
 	service := read("service_tier", "serviceTier")
-	identity := strings.ToLower(valueOr(provider, "") + " " + read("provider") + " " + read("executor_type", "executorType") + " " + read("auth_provider_snapshot", "authProviderSnapshot") + " " + read("auth_type", "authType"))
+	identity := strings.ToLower(core.ValueOr(provider, "") + " " + read("provider") + " " + read("executor_type", "executorType") + " " + read("auth_provider_snapshot", "authProviderSnapshot") + " " + read("auth_type", "authType"))
 	order := []string{response, service, request}
 	if strings.Contains(identity, "codex") {
 		order = []string{request, service, response}
@@ -85,9 +87,9 @@ func usageServiceTier(raw string, provider, _ *string) *string {
 	return nil
 }
 
-// A small JSON projection keeps summary and credential scans on the same tier
+// UsagePricingProjectionSQL keeps summary and credential scans on the same tier
 // semantics without loading potentially large raw telemetry into memory.
-func usagePricingProjectionSQL() string {
+func UsagePricingProjectionSQL() string {
 	fields := []string{"provider", "executor_type", "executorType", "auth_provider_snapshot", "authProviderSnapshot", "auth_type", "authType", "request_service_tier", "requestServiceTier", "response_service_tier", "responseServiceTier", "service_tier", "serviceTier"}
 	parts := make([]string, 0, len(fields)*2)
 	for _, field := range fields {

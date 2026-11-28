@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"cpa-pool/backend/internal/app/core"
 )
 
 const generatedAPIKeyPrefix = "sk-"
@@ -39,26 +41,7 @@ type apiKeyQuotaPayload struct {
 	LimitUSD *float64 `json:"limit_usd"`
 }
 
-type UserRecord struct {
-	ID                   int
-	Username             string
-	IsAdmin              bool
-	Nickname             string
-	DisabledAt           *time.Time
-	PasswordHash         *string
-	PasswordSalt         *string
-	CreatedAt            time.Time
-	UpdatedAt            time.Time
-	QuotaLifetimeUSD     *float64
-	QuotaMonthlyUSD      *float64
-	QuotaStartedAt       *time.Time
-	QuotaMonth           string
-	QuotaMonthUsedUSD    float64
-	QuotaPausedAt        *time.Time
-	QuotaPauseReason     *string
-	QuotaSyncError       *string
-	QuotaUnpricedRecords int
-}
+type UserRecord = core.UserRecord
 
 type UserAPIKey struct {
 	Quota       APIKeyQuotaStatus

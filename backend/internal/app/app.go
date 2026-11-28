@@ -13,8 +13,11 @@ import (
 	"time"
 
 	"cpa-pool/backend/internal/app/core"
+	"cpa-pool/backend/internal/app/pricing"
+	"cpa-pool/backend/internal/app/providers"
 	"cpa-pool/backend/internal/app/web"
 	"cpa-pool/backend/internal/pool"
+	"cpa-pool/backend/internal/pricecatalog"
 	"cpa-pool/backend/internal/security"
 
 	"github.com/robfig/cron/v3"
@@ -26,20 +29,29 @@ var appTimeLocation = core.TimeLocation
 
 // Re-export shared core types for backward compatibility across package callers and tests.
 type (
-	AppError           = core.AppError
-	AuthUser           = core.AuthUser
-	CollectorConfig    = core.CollectorConfig
-	LiteLLMProxyConfig = core.LiteLLMProxyConfig
-	AppConfig          = core.AppConfig
+	AppError                  = core.AppError
+	AuthUser                  = core.AuthUser
+	CollectorConfig           = core.CollectorConfig
+	LiteLLMProxyConfig        = core.LiteLLMProxyConfig
+	AppConfig                 = core.AppConfig
+	ModelPrice                = pricing.ModelPrice
+	modelPricePayload         = pricing.ModelPricePayload
+	ModelPriceCatalogItem     = pricing.ModelPriceCatalogItem
+	ModelPriceCatalogResponse = pricing.ModelPriceCatalogResponse
+	providerRecord            = providers.Record
+	providerRow               = providers.Row
+	providerProbePayload      = providers.ProbePayload
 )
 
 type App struct {
 	rt *core.Runtime
 
+	pricingSvc   *pricing.Service
+	providersSvc *providers.Service
+
 	credentialAliases credentialAliasCache
 	usageMu           sync.RWMutex
 	snapshotMu        sync.Mutex
-	providerMu        sync.Mutex
 	credentialsMu     sync.Mutex
 	routerCacheMu     sync.RWMutex
 	routerCache       *cachedRouterSnapshot
@@ -139,6 +151,17 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 	}
 	rt.ParseAuthFiles = parseRawAuthFilesPayload
 
+	app.providersSvc = providers.NewService(rt, providers.Deps{
+		UpsertPoolResources: app.upsertPoolResources,
+	})
+	app.pricingSvc = pricing.NewService(rt, pricing.Deps{
+		StrictUnboundRemoteAPIKeys: app.strictUnboundRemoteAPIKeys,
+		APIKeyQuotaAvailable:       app.apiKeyQuotaAvailable,
+		FetchAvailableModelItems:   fetchAvailableModelItems,
+		ParseAvailableModel:        parseAvailableModel,
+		MergeAvailableModel:        mergeAvailableModel,
+	})
+
 	if options.Migrate {
 		if err := rt.RunMigrations(ctx); err != nil {
 			db.Close()
@@ -233,12 +256,12 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("/api/collector/status", a.wrap(a.handleCollectorStatus))
 	mux.HandleFunc("/api/usage/", a.wrap(a.handleUsage))
 	mux.HandleFunc("POST /api/usage/snapshots/refresh", a.wrap(a.handleRefreshUsageSnapshots))
-	mux.HandleFunc("/api/providers", a.wrap(a.handleProviders))
-	mux.HandleFunc("/api/providers/", a.wrap(a.handleProviders))
+	mux.HandleFunc("/api/providers", a.wrap(a.providersSvc.HandleProviders))
+	mux.HandleFunc("/api/providers/", a.wrap(a.providersSvc.HandleProviders))
 	mux.HandleFunc("/api/credentials", a.wrap(a.handleCredentials))
 	mux.HandleFunc("/api/credentials/", a.wrap(a.handleCredentials))
-	mux.HandleFunc("/api/model-prices", a.wrap(a.handleModelPrices))
-	mux.HandleFunc("/api/model-prices/", a.wrap(a.handleModelPriceByPath))
+	mux.HandleFunc("/api/model-prices", a.wrap(a.pricingSvc.HandleModelPrices))
+	mux.HandleFunc("/api/model-prices/", a.wrap(a.pricingSvc.HandleModelPriceByPath))
 	mux.HandleFunc("/api/users", a.wrap(a.handleUsers))
 	mux.HandleFunc("/api/users/", a.wrap(a.handleUserByPath))
 	mux.HandleFunc("/api/account/plans", a.wrap(a.handleCurrentUserPlans))
@@ -436,3 +459,68 @@ func envWithFallbacks(names ...string) string                    { return core.E
 func envWithFallback(primary, legacy string) string              { return core.EnvWithFallback(primary, legacy) }
 func defaultConfig() (AppConfig, error)                          { return core.DefaultConfig() }
 func appendVary(header http.Header, token string)                { core.AppendVary(header, token) }
+
+// Transitional delegates for pricing and providers while remaining modules migrate.
+var (
+	providerSections = providers.Sections
+	providerKinds    = providers.Kinds
+)
+
+func providerList(config map[string]any, section string) []providerRecord   { return providers.List(config, section) }
+func providerIdentity(kind string, record providerRecord) string            { return providers.Identity(kind, record) }
+func providerProbeRequest(kind string, p providerProbePayload) (map[string]any, error) { return providers.ProbeRequest(kind, p) }
+
+const (
+	modelBillingUnitToken   = pricing.ModelBillingUnitToken
+	modelCatalogConcurrency = pricing.ModelCatalogConcurrency
+)
+
+type (
+	modelCatalogAPIKey         = pricing.CatalogAPIKey
+	modelCatalogListResult     = pricing.ModelCatalogListResult
+	modelPriceSyncUnsupported  = pricing.SyncUnsupported
+	modelPriceSyncCandidateSet = pricing.SyncCandidateSet
+)
+
+func (a *App) getPrice(ctx context.Context, id int) (ModelPrice, error)                 { return a.pricingSvc.GetPrice(ctx, id) }
+func (a *App) modelCatalogAPIKeys(ctx context.Context) ([]modelCatalogAPIKey, error)    { return a.pricingSvc.ModelCatalogAPIKeys(ctx) }
+func fetchModelCatalogLists(ctx context.Context, cfg AppConfig, bindings []modelCatalogAPIKey) []modelCatalogListResult {
+	svc := pricing.NewService(nil, pricing.Deps{FetchAvailableModelItems: fetchAvailableModelItems})
+	return svc.FetchModelCatalogLists(ctx, cfg, bindings)
+}
+func (a *App) listPrices(ctx context.Context) ([]ModelPrice, error)                      { return a.pricingSvc.ListPrices(ctx) }
+func (a *App) priceMap(ctx context.Context) (map[[2]string]ModelPrice, error)            { return a.pricingSvc.PriceMap(ctx) }
+func (a *App) createPrice(ctx context.Context, payload modelPricePayload) (ModelPrice, error) { return a.pricingSvc.CreatePrice(ctx, payload) }
+func (a *App) updatePrice(ctx context.Context, id int, payload modelPricePayload) (ModelPrice, error) { return a.pricingSvc.UpdatePrice(ctx, id, payload) }
+func (a *App) deletePrice(ctx context.Context, id int) error                             { return a.pricingSvc.DeletePrice(ctx, id) }
+func (a *App) syncCurrentModelPrices(ctx context.Context, sources []pricecatalog.Source) (map[string]any, error) {
+	return a.pricingSvc.SyncCurrentModelPrices(ctx, sources)
+}
+func (a *App) applySyncedModelPrices(ctx context.Context, items []ModelPriceCatalogItem, result pricecatalog.Result) (map[string]any, error) {
+	return a.pricingSvc.ApplySyncedModelPrices(ctx, items, result)
+}
+func modelPriceReadyForBilling(price *ModelPrice) bool                 { return pricing.ModelPriceReadyForBilling(price) }
+func normalizeLiteLLMProxyURL(value string) (string, error)            { return pricing.NormalizeLiteLLMProxyURL(value) }
+func priceKey(provider, model string) [2]string                                          { return pricing.PriceKey(provider, model) }
+func pricesByKey(prices []ModelPrice) map[[2]string]ModelPrice                           { return pricing.PricesByKey(prices) }
+func findMatchingPrice(prices map[[2]string]ModelPrice, provider, model *string) *ModelPrice { return pricing.FindMatchingPrice(prices, provider, model) }
+func findCatalogPrice(prices map[[2]string]ModelPrice, allPrices []ModelPrice, suggestedProvider string, owner *string, modelID string) *ModelPrice {
+	return pricing.FindCatalogPrice(prices, allPrices, suggestedProvider, owner, modelID)
+}
+func suggestedPriceProvider(model AvailableModelItem) string                             { return pricing.SuggestedPriceProvider(model) }
+func recordCost(record UsageRecord, prices map[[2]string]ModelPrice) (float64, bool)     { return pricing.RecordCost(record, prices) }
+func effectiveModelPrice(base ModelPrice, r UsageRecord) (ModelPrice, string)            { return pricing.EffectiveModelPrice(base, r) }
+func recordPricingMode(r UsageRecord, prices map[[2]string]ModelPrice) string            { return pricing.RecordPricingMode(r, prices) }
+func usageServiceTier(raw string, provider, auth *string) *string                        { return pricing.UsageServiceTier(raw, provider, auth) }
+func usagePricingProjectionSQL() string                                                  { return pricing.UsagePricingProjectionSQL() }
+func usageAggregateInputTokens(record UsageRecord) int                                   { return pricing.UsageAggregateInputTokens(record) }
+func usageAggregateTotalTokens(record UsageRecord) int                                   { return pricing.UsageAggregateTotalTokens(record) }
+func isClaudeProvider(provider *string) bool                                             { return pricing.IsClaudeProvider(provider) }
+func nonNegativeTokens(tokens int) int                                                   { return pricing.NonNegativeTokens(tokens) }
+func boundedTokens(tokens, max int) int                                                  { return pricing.BoundedTokens(tokens, max) }
+func liteLLMHTTPClient(timeout time.Duration, proxyCfg LiteLLMProxyConfig) (*http.Client, error) {
+	return pricing.LiteLLMHTTPClient(timeout, proxyCfg)
+}
+func normalizeLiteLLMProxyConfig(input LiteLLMProxyConfig) (LiteLLMProxyConfig, error) {
+	return pricing.NormalizeLiteLLMProxyConfig(input)
+}
