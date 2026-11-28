@@ -13,8 +13,8 @@ func (a *App) streamUserUsageSummaries(ctx context.Context) (map[string]userUsag
 	if err != nil {
 		return nil, err
 	}
-	a.usageMu.RLock()
-	defer a.usageMu.RUnlock()
+	a.runtime().UsageMu.RLock()
+	defer a.runtime().UsageMu.RUnlock()
 	todayStart, todayEnd := defaultTodayRange()
 	result := map[string]userUsageSummary{}
 	providerSeen := map[string]map[string]bool{}

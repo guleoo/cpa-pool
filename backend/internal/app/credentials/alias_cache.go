@@ -1,6 +1,7 @@
-package app
+package credentials
 
 import (
+	"cpa-pool/backend/internal/app/core"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -23,8 +24,8 @@ type credentialAliasCache struct {
 	workers     sync.WaitGroup
 }
 
-func (a *App) credentialAliasKey(ctx context.Context) (string, error) {
-	cfg, err := a.loadConfig(ctx)
+func (s *Service) credentialAliasKey(ctx context.Context) (string, error) {
+	cfg, err := s.rt.LoadConfig(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -46,15 +47,15 @@ func (c *credentialAliasCache) selectKey(key string) {
 	c.pending = nil
 	c.cancel = nil
 }
-func (a *App) beginCredentialAliasObservation(key string) uint64 {
-	c := &a.credentialAliases
+func (s *Service) beginCredentialAliasObservation(key string) uint64 {
+	c := &s.aliases
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.selectKey(key)
 	return c.generation
 }
-func (a *App) publishCredentialAliases(key string, generation uint64, items []credentialItem) {
-	c := &a.credentialAliases
+func (s *Service) publishCredentialAliases(key string, generation uint64, items []credentialItem) {
+	c := &s.aliases
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed || c.key != key || c.generation != generation {
@@ -71,12 +72,12 @@ func (a *App) publishCredentialAliases(key string, generation uint64, items []cr
 
 // Retain the last successful inventory while a shared background refresh runs.
 // A cold read waits for that same fetch, bounded by the caller and CPA timeout.
-func (a *App) credentialAliasInventory(ctx context.Context) ([]credentialItem, error) {
-	key, err := a.credentialAliasKey(ctx)
+func (s *Service) credentialAliasInventory(ctx context.Context) ([]credentialItem, error) {
+	key, err := s.credentialAliasKey(ctx)
 	if err != nil {
 		return nil, err
 	}
-	c := &a.credentialAliases
+	c := &s.aliases
 	c.mu.Lock()
 	c.selectKey(key)
 	if c.closed {
@@ -86,14 +87,14 @@ func (a *App) credentialAliasInventory(ctx context.Context) ([]credentialItem, e
 	if c.pending == nil && (!c.ready || !time.Now().Before(c.nextRefresh)) {
 		done := make(chan struct{})
 		c.pending = done
-		fetchCtx, cancel := context.WithTimeout(context.Background(), cpaManagementTimeout)
+		fetchCtx, cancel := context.WithTimeout(context.Background(), core.CPAManagementTimeout)
 		c.cancel = cancel
 		generation := c.generation
 		c.workers.Add(1)
 		go func() {
 			defer c.workers.Done()
 			defer cancel()
-			_, _ = a.credentialInventory(fetchCtx)
+			_, _ = s.credentialInventory(fetchCtx)
 			c.mu.Lock()
 			if c.key == key && c.pending == done {
 				c.pending = nil
@@ -128,11 +129,11 @@ func (a *App) credentialAliasInventory(ctx context.Context) ([]credentialItem, e
 
 // A successful Helper edit takes effect immediately and invalidates any older
 // inflight observation, so an old network reply cannot resurrect a cleared note.
-func (a *App) credentialAliasChanged(item credentialItem, action string, fields map[string]any) {
+func (s *Service) credentialAliasChanged(item credentialItem, action string, fields map[string]any) {
 	if action != "note" && action != "fields" && action != "delete" && action != "refresh" && action != "import" {
 		return
 	}
-	c := &a.credentialAliases
+	c := &s.aliases
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.generation++

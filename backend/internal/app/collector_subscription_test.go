@@ -286,8 +286,8 @@ func TestCollectorReconnectsAndAppliesConfigWithoutBlockingStop(t *testing.T) {
 	awaitSubscription(t, source)
 	waitCollector(t, func() bool { return usageCount(a) == 2 })
 	// Holding the shared mutex must not prevent cancellation of a writer.
-	a.usageMu.Lock()
-	defer a.usageMu.Unlock()
+	a.runtime().UsageMu.Lock()
+	defer a.runtime().UsageMu.Unlock()
 	if err := r.spool.put([]byte(subscriptionPayload("stop-pending"))); err != nil {
 		t.Fatal(err)
 	}

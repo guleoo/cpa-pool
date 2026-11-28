@@ -43,10 +43,10 @@ func snapshotCutoff(now time.Time, days int) time.Time {
 // Archiving and ingestion share the lock through billing completion. Querying
 // combined statistics uses RLock so the move cannot double-count or lose rows.
 func (a *App) archiveUsage(ctx context.Context, now time.Time) error {
-	if err := lockUsageForCollector(ctx, &a.snapshotMu); err != nil {
+	if err := lockUsageForCollector(ctx, &a.runtime().SnapshotMu); err != nil {
 		return err
 	}
-	defer a.snapshotMu.Unlock()
+	defer a.runtime().SnapshotMu.Unlock()
 	cfg, err := a.loadConfig(ctx)
 	if err != nil {
 		return err
@@ -58,27 +58,27 @@ func (a *App) archiveUsage(ctx context.Context, now time.Time) error {
 	}
 	lastID := 0
 	for {
-		if err := lockUsageForCollector(ctx, &a.usageMu); err != nil {
+		if err := lockUsageForCollector(ctx, &a.runtime().UsageMu); err != nil {
 			return err
 		}
 		rows, err := a.db.QueryContext(ctx, usageRecordSelectSQL()+` WHERE timestamp<? AND id>? ORDER BY id LIMIT 1000`, dbTime(cutoff), lastID)
 		if err != nil {
-			a.usageMu.Unlock()
+			a.runtime().UsageMu.Unlock()
 			return err
 		}
 		records, err := scanUsageRecords(rows)
 		rows.Close()
 		if err != nil {
-			a.usageMu.Unlock()
+			a.runtime().UsageMu.Unlock()
 			return err
 		}
 		if len(records) == 0 {
-			a.usageMu.Unlock()
+			a.runtime().UsageMu.Unlock()
 			return nil
 		}
 		lastID = records[len(records)-1].ID
 		err = a.archiveUsageBatch(ctx, records, prices, now)
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		if err != nil {
 			return err
 		}

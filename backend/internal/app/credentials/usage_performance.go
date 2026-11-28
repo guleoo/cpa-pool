@@ -1,6 +1,8 @@
-package app
+package credentials
 
 import (
+	"cpa-pool/backend/internal/app/core"
+	"cpa-pool/backend/internal/app/pricing"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -12,8 +14,8 @@ import (
 // Keep the live scan bounded by credential identities rather than request count.
 // Rates are captured from the same priceMap used by the normal recordCost path;
 // archive totals are still read separately and retain their frozen prices.
-func credentialUsagePricesJSON(prices map[[2]string]ModelPrice) ([]byte, error) {
-	expanded := make(map[[2]string]ModelPrice, len(prices)*2)
+func credentialUsagePricesJSON(prices map[[2]string]pricing.ModelPrice) ([]byte, error) {
+	expanded := make(map[[2]string]pricing.ModelPrice, len(prices)*2)
 	for key, price := range prices {
 		expanded[key] = price
 	}
@@ -129,7 +131,7 @@ func credentialUsageAggregateSQL(where string) string {
  FROM measured GROUP BY provider,auth_index,source_account,auth,source`
 }
 
-func (a *App) accumulateCredentialDetails(ctx context.Context, items []credentialItem, matcher *credentialUsageMatcher, totals *credentialUsageAccumulator, coverage *credentialUsageCoverage, prices map[[2]string]ModelPrice) error {
+func (s *Service) accumulateCredentialDetails(ctx context.Context, items []credentialItem, matcher *credentialUsageMatcher, totals *credentialUsageAccumulator, coverage *credentialUsageCoverage, prices map[[2]string]pricing.ModelPrice) error {
 	where, args := matcher.detailCandidatesSQL()
 	if where == "" {
 		return nil
@@ -140,7 +142,7 @@ func (a *App) accumulateCredentialDetails(ctx context.Context, items []credentia
 	}
 	detailCounts := make([]int, len(items))
 	arguments := append([]any{string(encoded)}, args...)
-	rows, err := a.readConn().QueryContext(ctx, credentialUsageAggregateSQL(where), arguments...)
+	rows, err := s.rt.ReadConn().QueryContext(ctx, credentialUsageAggregateSQL(where), arguments...)
 	if err != nil {
 		return err
 	}
@@ -158,8 +160,8 @@ func (a *App) accumulateCredentialDetails(ctx context.Context, items []credentia
 		if i < 0 {
 			continue
 		}
-		first, firstOK := parseDBTime(firstText)
-		last, lastOK := parseDBTime(lastText)
+		first, firstOK := core.ParseDBTime(firstText)
+		last, lastOK := core.ParseDBTime(lastText)
 		if !firstOK || !lastOK {
 			rows.Close()
 			return fmt.Errorf("credential detail timestamp is invalid")
@@ -172,10 +174,10 @@ func (a *App) accumulateCredentialDetails(ctx context.Context, items []credentia
 	if err != nil {
 		return err
 	}
-	return a.loadCredentialRecent(ctx, items, matcher, where, args, detailCounts)
+	return s.loadCredentialRecent(ctx, items, matcher, where, args, detailCounts)
 }
 
-func (a *App) loadCredentialRecent(ctx context.Context, items []credentialItem, matcher *credentialUsageMatcher, where string, args []any, detailCounts []int) error {
+func (s *Service) loadCredentialRecent(ctx context.Context, items []credentialItem, matcher *credentialUsageMatcher, where string, args []any, detailCounts []int) error {
 	remaining := 0
 	for _, count := range detailCounts {
 		if count > 0 {
@@ -185,7 +187,7 @@ func (a *App) loadCredentialRecent(ctx context.Context, items []credentialItem, 
 	if remaining == 0 {
 		return nil
 	}
-	rows, err := a.readConn().QueryContext(ctx, `SELECT provider,auth_index,source_account,auth,source,failed FROM usage_records WHERE `+where+` ORDER BY timestamp DESC,id DESC`, args...)
+	rows, err := s.rt.ReadConn().QueryContext(ctx, `SELECT provider,auth_index,source_account,auth,source,failed FROM usage_records WHERE `+where+` ORDER BY timestamp DESC,id DESC`, args...)
 	if err != nil {
 		return err
 	}

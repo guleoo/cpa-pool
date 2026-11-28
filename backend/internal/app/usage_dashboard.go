@@ -72,12 +72,12 @@ func (a *App) usageDashboardResponseWithOptions(ctx context.Context, filters Usa
 		ranges = append(ranges, recent)
 	}
 
-	if err := rLockUsageForCollector(ctx, &a.usageMu); err != nil {
+	if err := rLockUsageForCollector(ctx, &a.runtime().UsageMu); err != nil {
 		return nil, err
 	}
 	endOfSnapshots, hasSnapshotsEnd, err := a.snapshotEndBoundary(ctx)
 	if err != nil {
-		a.usageMu.RUnlock()
+		a.runtime().UsageMu.RUnlock()
 		return nil, err
 	}
 	for i := range ranges {
@@ -85,12 +85,12 @@ func (a *App) usageDashboardResponseWithOptions(ctx context.Context, filters Usa
 	}
 	prices, err := a.priceMap(ctx)
 	if err != nil {
-		a.usageMu.RUnlock()
+		a.runtime().UsageMu.RUnlock()
 		return nil, err
 	}
 	users, err := a.userLookup(ctx, scope)
 	if err != nil {
-		a.usageMu.RUnlock()
+		a.runtime().UsageMu.RUnlock()
 		return nil, err
 	}
 
@@ -271,7 +271,7 @@ func (a *App) usageDashboardResponseWithOptions(ctx context.Context, filters Usa
 		reasoning_tokens, total_tokens, service_tier FROM usage_records ` + where + ` AND (` + strings.Join(periods, " OR ") + `)`
 	rows, err := a.readConn().QueryContext(ctx, query, args...)
 	if err != nil {
-		a.usageMu.RUnlock()
+		a.runtime().UsageMu.RUnlock()
 		return nil, err
 	}
 	for rows.Next() {
@@ -281,7 +281,7 @@ func (a *App) usageDashboardResponseWithOptions(ctx context.Context, filters Usa
 		var ttft sql.NullFloat64
 		if err := rows.Scan(&tsText, &username, &desc, &provider, &model, &endpoint, &source, &ttft, &r.Failed, &r.InputTokens, &r.OutputTokens, &r.CachedTokens, &r.CacheReadTokens, &r.CacheCreationTokens, &r.ReasoningTokens, &r.TotalTokens, &tier); err != nil {
 			rows.Close()
-			a.usageMu.RUnlock()
+			a.runtime().UsageMu.RUnlock()
 			return nil, err
 		}
 		r.Timestamp, _ = parseDBTime(tsText)
@@ -306,7 +306,7 @@ func (a *App) usageDashboardResponseWithOptions(ctx context.Context, filters Usa
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		a.usageMu.RUnlock()
+		a.runtime().UsageMu.RUnlock()
 		return nil, err
 	}
 	rows.Close()
@@ -325,11 +325,11 @@ func (a *App) usageDashboardResponseWithOptions(ctx context.Context, filters Usa
 		}
 		snapshotFilters.Start, snapshotFilters.End = &start, &end
 		if err := a.streamSnapshotUsageRecords(ctx, snapshotFilters, consume); err != nil {
-			a.usageMu.RUnlock()
+			a.runtime().UsageMu.RUnlock()
 			return nil, err
 		}
 	}
-	a.usageMu.RUnlock()
+	a.runtime().UsageMu.RUnlock()
 
 	buildTrends := func(hourlyMap, dailyMap map[string]*trendAgg, allowHourly, hasSnaps bool) []map[string]any {
 		m := dailyMap

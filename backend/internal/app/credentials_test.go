@@ -68,7 +68,7 @@ func TestCredentialsIdentityPermissionsAndSharedFileDelete(t *testing.T) {
 	if len(listed.Items) != 2 || listed.Items[0].ID == listed.Items[1].ID {
 		t.Fatalf("virtual identities collapsed: %+v", listed.Items)
 	}
-	target := listed.Items[1].target()
+	target := listed.Items[1].Target()
 	rejected := credentialRecorder(handler, "/api/credentials/action", map[string]any{"targets": []CredentialTarget{target}, "action": "delete"}, cookies)
 	if rejected.Code != http.StatusUnprocessableEntity || writes != 0 {
 		t.Fatal("partial shared file delete allowed", rejected.Body.String())

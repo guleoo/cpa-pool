@@ -935,7 +935,7 @@ func (r *AccountInspectionRunner) inspectOne(ctx context.Context, raw map[string
 				Provider:  "codex",
 				Account:   row.Account,
 				Disabled:  row.Disabled,
-				raw:       raw,
+				Raw: raw,
 			}
 			windows := []map[string]any{}
 			credentialQuotaWindows(w.rawPayload, "", &windows)
@@ -954,7 +954,7 @@ func (r *AccountInspectionRunner) inspectOne(ctx context.Context, raw map[string
 			Provider:  provider,
 			Account:   row.Account,
 			Disabled:  row.Disabled,
-			raw:       raw,
+			Raw: raw,
 		}
 		res := r.app.normalizeCredentialItemToPool(item)
 		obsWindows, obsErr := r.app.adapters().ObserveWindows(ctx, r.app.gateway(), res)

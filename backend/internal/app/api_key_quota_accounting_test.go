@@ -300,9 +300,9 @@ func TestAPIKeyAccountingPendingChargeSurvivesArchiveAndRecoversOnce(t *testing.
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		a.usageMu.Lock()
+		a.runtime().UsageMu.Lock()
 		err = a.recoverQuotaCharges(ctx)
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		if err != nil {
 			t.Fatal(err)
 		}

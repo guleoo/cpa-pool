@@ -19,10 +19,10 @@ type usageSnapshotRefreshResult struct {
 // lost source details keep durable aggregates and only append uncovered calls.
 func (a *App) refreshUsageSnapshots(ctx context.Context, now time.Time) (usageSnapshotRefreshResult, error) {
 	var result usageSnapshotRefreshResult
-	if err := lockUsageForCollector(ctx, &a.snapshotMu); err != nil {
+	if err := lockUsageForCollector(ctx, &a.runtime().SnapshotMu); err != nil {
 		return result, err
 	}
-	defer a.snapshotMu.Unlock()
+	defer a.runtime().SnapshotMu.Unlock()
 	days, err := a.snapshotSourceDays(ctx, snapshotMidnight(now), true)
 	if err != nil {
 		return result, err
@@ -32,11 +32,11 @@ func (a *App) refreshUsageSnapshots(ctx context.Context, now time.Time) (usageSn
 		return result, err
 	}
 	for _, day := range days {
-		if err := lockUsageForCollector(ctx, &a.usageMu); err != nil {
+		if err := lockUsageForCollector(ctx, &a.runtime().UsageMu); err != nil {
 			return result, err
 		}
 		count, preserved, err := a.materializeSnapshotDay(ctx, day, true, 0, prices, now)
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		if err != nil {
 			return result, err
 		}
@@ -51,10 +51,10 @@ func (a *App) refreshUsageSnapshots(ctx context.Context, now time.Time) (usageSn
 }
 
 func (a *App) buildDailyUsageSnapshots(ctx context.Context, cutoff, now time.Time) error {
-	if err := lockUsageForCollector(ctx, &a.snapshotMu); err != nil {
+	if err := lockUsageForCollector(ctx, &a.runtime().SnapshotMu); err != nil {
 		return err
 	}
-	defer a.snapshotMu.Unlock()
+	defer a.runtime().SnapshotMu.Unlock()
 	days, err := a.snapshotSourceDays(ctx, cutoff, false)
 	if err != nil {
 		return err
@@ -65,11 +65,11 @@ func (a *App) buildDailyUsageSnapshots(ctx context.Context, cutoff, now time.Tim
 	}
 	for _, day := range days {
 		for {
-			if err := lockUsageForCollector(ctx, &a.usageMu); err != nil {
+			if err := lockUsageForCollector(ctx, &a.runtime().UsageMu); err != nil {
 				return err
 			}
 			count, _, err := a.materializeSnapshotDay(ctx, day, false, 1000, prices, now)
-			a.usageMu.Unlock()
+			a.runtime().UsageMu.Unlock()
 			if err != nil {
 				return err
 			}

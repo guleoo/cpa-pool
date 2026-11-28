@@ -14,6 +14,7 @@ import (
 
 	"cpa-pool/backend/internal/app/auth"
 	"cpa-pool/backend/internal/app/core"
+	"cpa-pool/backend/internal/app/credentials"
 	"cpa-pool/backend/internal/app/pricing"
 	"cpa-pool/backend/internal/app/providers"
 	"cpa-pool/backend/internal/app/web"
@@ -42,20 +43,21 @@ type (
 	providerRecord            = providers.Record
 	providerRow               = providers.Row
 	providerProbePayload      = providers.ProbePayload
+	credentialItem            = credentials.Item
+	credentialStats           = credentials.Stats
+	CredentialTarget          = credentials.Target
+	credentialUsageCoverage   = credentials.UsageCoverage
 )
 
 type App struct {
 	rt *core.Runtime
 
-	authSvc      *auth.Service
-	pricingSvc   *pricing.Service
-	providersSvc *providers.Service
+	authSvc        *auth.Service
+	pricingSvc     *pricing.Service
+	providersSvc   *providers.Service
+	credentialsSvc *credentials.Service
 
-	credentialAliases credentialAliasCache
-	usageMu           sync.RWMutex
-	snapshotMu        sync.Mutex
-	credentialsMu     sync.Mutex
-	routerCacheMu     sync.RWMutex
+	routerCacheMu    sync.RWMutex
 	routerCache       *cachedRouterSnapshot
 	routerCacheGen    uint64
 	routerPushMu      sync.Mutex
@@ -151,7 +153,7 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 	rt.OnRouterDirty = func(c context.Context) {
 		app.bumpRouterRulesAndPushAsync(c)
 	}
-	rt.ParseAuthFiles = parseRawAuthFilesPayload
+	rt.ParseAuthFiles = credentials.ParseRawAuthFilesPayload
 
 	app.authSvc = auth.NewService(rt, auth.Deps{
 		GetAPIKey: func(c context.Context, apiKeyHash string) (auth.APIKeyTestInfo, error) {
@@ -175,6 +177,11 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 		FetchAvailableModelItems:   fetchAvailableModelItems,
 		ParseAvailableModel:        parseAvailableModel,
 		MergeAvailableModel:        mergeAvailableModel,
+	})
+	app.credentialsSvc = credentials.NewService(rt, credentials.Deps{
+		Pricing:                         app.pricingSvc,
+		EnsurePoolResourceExists:        app.ensurePoolResourceExists,
+		ObserveCredentialWindowForecast: app.observeCredentialWindowForecast,
 	})
 
 	if options.Migrate {
@@ -232,7 +239,9 @@ func (a *App) Close() {
 	if a.collector != nil {
 		a.collector.Stop()
 	}
-	a.credentialAliases.close()
+	if a.credentialsSvc != nil {
+		a.credentialsSvc.Close()
+	}
 	if a.rt != nil {
 		a.rt.CloseDB()
 	} else if a.db != nil {
@@ -273,8 +282,8 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("POST /api/usage/snapshots/refresh", a.wrap(a.handleRefreshUsageSnapshots))
 	mux.HandleFunc("/api/providers", a.wrap(a.providersSvc.HandleProviders))
 	mux.HandleFunc("/api/providers/", a.wrap(a.providersSvc.HandleProviders))
-	mux.HandleFunc("/api/credentials", a.wrap(a.handleCredentials))
-	mux.HandleFunc("/api/credentials/", a.wrap(a.handleCredentials))
+	mux.HandleFunc("/api/credentials", a.wrap(a.credentialsSvc.HandleCredentials))
+	mux.HandleFunc("/api/credentials/", a.wrap(a.credentialsSvc.HandleCredentials))
 	mux.HandleFunc("/api/model-prices", a.wrap(a.pricingSvc.HandleModelPrices))
 	mux.HandleFunc("/api/model-prices/", a.wrap(a.pricingSvc.HandleModelPriceByPath))
 	mux.HandleFunc("/api/users", a.wrap(a.handleUsers))
@@ -565,3 +574,75 @@ func parseModelRequestTestResponse(endpoint string, payload []byte) (string, map
 }
 func validUsageRetentionDays(days int) bool                            { return auth.ValidUsageRetentionDays(days) }
 func validUsageSnapshotTime(value string) bool                         { return auth.ValidUsageSnapshotTime(value) }
+
+// Transitional delegates for credentials & gateway while remaining modules migrate.
+func (a *App) gateway() pool.CPAGateway                                { return a.runtime().Gateway() }
+func (a *App) adapters() *pool.AdapterRegistry                         { return a.runtime().Adapters() }
+func (a *App) SetPoolGateway(gw pool.CPAGateway)                       { a.runtime().SetPoolGateway(gw) }
+func formatProxyHTTPError(prefix string, statusCode int) error         { return core.FormatProxyHTTPError(prefix, statusCode) }
+func (a *App) credentialInventory(ctx context.Context) ([]credentialItem, error) {
+	return a.credentialsSvc.Inventory(ctx)
+}
+func (a *App) credentialQuota(ctx context.Context, item credentialItem) (any, error) {
+	return a.credentialsSvc.Quota(ctx, item)
+}
+func (a *App) credentialWindowUsage(ctx context.Context, item credentialItem, windows []map[string]any, observed time.Time) error {
+	return a.credentialsSvc.WindowUsage(ctx, item, windows, observed)
+}
+func (a *App) usageCredentialAliases(ctx context.Context, records []UsageRecord, isAdmin bool) map[int]string {
+	return a.credentialsSvc.UsageAliases(ctx, records, isAdmin)
+}
+func (a *App) normalizeCredentialItemToPool(item credentialItem) pool.PoolResource {
+	return a.credentialsSvc.NormalizeItemToPool(item)
+}
+func rawAuthFileToCredentialItem(raw pool.RawAuthFile) credentialItem         { return credentials.RawAuthFileToItem(raw) }
+func credentialBool(v any) bool                                               { return credentials.Bool(v) }
+func credentialFirst(m map[string]any, keys ...string) string                 { return credentials.First(m, keys...) }
+func credentialIdentity(m map[string]any) CredentialTarget                    { return credentials.Identity(m) }
+func credentialText(v any) string                                             { return credentials.Text(v) }
+func credentialSubscriptionPlan(m map[string]any, provider string) string     { return credentials.SubscriptionPlan(m, provider) }
+func credentialTokenSubscriptionUntil(m map[string]any, provider string) *string {
+	return credentials.TokenSubscriptionUntil(m, provider)
+}
+func credentialQuotaWindows(value any, provider string, out *[]map[string]any) {
+	credentials.QuotaWindows(value, provider, out)
+}
+func extractObjectList(v any, keys []string) []map[string]any { return credentials.ExtractObjectList(v, keys) }
+func archiveCredentialUsage(ctx context.Context, tx *sql.Tx, records []UsageRecord, prices map[[2]string]ModelPrice) error {
+	return credentials.ArchiveUsage(ctx, tx, records, prices)
+}
+
+type (
+	credentialModelsPayload    = credentials.ModelsPayload
+	credentialUsageMatcher     = credentials.UsageMatcher
+	credentialUsageAccumulator = credentials.UsageAccumulator
+	archivedCredentialIdentity = credentials.ArchivedIdentity
+	credentialWindowRange      = credentials.WindowRange
+)
+
+const credentialResetCreditsURL = credentials.ResetCreditsURL
+
+func (a *App) credentialModels(ctx context.Context, item credentialItem) (any, error) {
+	return a.credentialsSvc.Models(ctx, item)
+}
+func (a *App) credentialUsage(ctx context.Context, items []credentialItem) (string, error) {
+	return a.credentialsSvc.Usage(ctx, items)
+}
+func (a *App) loadCredentialUsage(ctx context.Context, items []credentialItem) (credentialUsageCoverage, error) {
+	return a.credentialsSvc.LoadUsage(ctx, items)
+}
+func (a *App) accumulateCredentialDetails(ctx context.Context, items []credentialItem, matcher *credentialUsageMatcher, totals *credentialUsageAccumulator, coverage *credentialUsageCoverage, prices map[[2]string]ModelPrice) error {
+	return a.credentialsSvc.AccumulateDetails(ctx, items, matcher, totals, coverage, prices)
+}
+func (a *App) loadCredentialRecent(ctx context.Context, items []credentialItem, matcher *credentialUsageMatcher, where string, args []any, detailCounts []int) error {
+	return a.credentialsSvc.LoadRecent(ctx, items, matcher, where, args, detailCounts)
+}
+func credentialSubscriptionTime(value any) *string                  { return credentials.SubscriptionTime(value) }
+func credentialLiveSubscription(raw any, provider string) (*string, *string) { return credentials.LiveSubscription(raw, provider) }
+func credentialCreditsBalance(raw any, provider string) *float64    { return credentials.CreditsBalance(raw, provider) }
+func newCredentialUsageMatcher(items []credentialItem) *credentialUsageMatcher { return credentials.NewUsageMatcher(items) }
+func newCredentialUsageAccumulator(items []credentialItem) *credentialUsageAccumulator { return credentials.NewUsageAccumulator(items) }
+func observedCredentialIdentity(record UsageRecord) archivedCredentialIdentity { return credentials.ObservedIdentity(record) }
+func credentialWindowScope(item credentialItem, path string, window map[string]any) map[string]any {
+	return credentials.WindowScope(item, path, window)
+}

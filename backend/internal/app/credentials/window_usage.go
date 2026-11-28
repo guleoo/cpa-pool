@@ -1,7 +1,9 @@
-package app
+package credentials
 
 // Helper stores request details rather than Manager's monitoring-event schema.
 import (
+	"cpa-pool/backend/internal/app/core"
+	"cpa-pool/backend/internal/app/pricing"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -25,7 +27,7 @@ func credentialQuotaTime(value any) int64 {
 			return int64(n)
 		}
 	}
-	if stamp, ok := parseInputTime(text); ok {
+	if stamp, ok := core.ParseInputTime(text); ok {
 		return stamp.UnixMilli()
 	}
 	return 0
@@ -149,7 +151,7 @@ func credentialWindowScope(item credentialItem, path string, window map[string]a
 	}
 	return map[string]any{"kind": "all", "complete": true}
 }
-func credentialWindowMatches(scope map[string]any, record UsageRecord) (bool, bool) {
+func credentialWindowMatches(scope map[string]any, record core.UsageRecord) (bool, bool) {
 	model := ""
 	if record.Model != nil {
 		model = strings.ToLower(strings.TrimSpace(*record.Model))
@@ -193,7 +195,7 @@ func credentialWindowMatches(scope map[string]any, record UsageRecord) (bool, bo
 		return false, false
 	}
 }
-func (a *App) credentialWindowUsage(ctx context.Context, item credentialItem, windows []map[string]any, observed time.Time) error {
+func (s *Service) credentialWindowUsage(ctx context.Context, item credentialItem, windows []map[string]any, observed time.Time) error {
 	if len(windows) == 0 {
 		return nil
 	}
@@ -280,17 +282,17 @@ func (a *App) credentialWindowUsage(ctx context.Context, item credentialItem, wi
 		}
 		return item.Name == matched.Name && item.AuthIndex == matched.AuthIndex && credentialUsageProvider(item.Provider) == credentialUsageProvider(matched.Provider) && item.Account == matched.Account, false
 	}
-	if err := rLockUsageForCollector(ctx, &a.usageMu); err != nil {
+	if err := core.RLockUsage(ctx, &s.rt.UsageMu); err != nil {
 		return err
 	}
-	defer a.usageMu.RUnlock()
-	prices, err := a.priceMap(ctx)
+	defer s.rt.UsageMu.RUnlock()
+	prices, err := s.deps.Pricing.PriceMap(ctx)
 	if err != nil {
 		return err
 	}
 	// A retained, attributable detail is evidence of coverage. An old total
 	// ledger timestamp is not: the exact window may have been archived away.
-	firstRows, err := a.readConn().QueryContext(ctx, `SELECT CAST(timestamp AS TEXT),provider,source,source_account,auth,auth_index FROM usage_records WHERE `+where+` ORDER BY timestamp,id`, args...)
+	firstRows, err := s.rt.ReadConn().QueryContext(ctx, `SELECT CAST(timestamp AS TEXT),provider,source,source_account,auth,auth_index FROM usage_records WHERE `+where+` ORDER BY timestamp,id`, args...)
 	if err != nil {
 		return err
 	}
@@ -304,7 +306,7 @@ func (a *App) credentialWindowUsage(ctx context.Context, item credentialItem, wi
 		}
 		identity := archivedCredentialIdentity{provider: provider.String, index: index.String, account: account.String, auth: auth.String, source: source.String}
 		if matched, _ := belongs(identity); matched {
-			if _, ok := parseDBTime(stamp); ok {
+			if _, ok := core.ParseDBTime(stamp); ok {
 				first = sql.NullString{String: stamp, Valid: true}
 				break
 			}
@@ -317,7 +319,7 @@ func (a *App) credentialWindowUsage(ctx context.Context, item credentialItem, wi
 	}
 	// A credential file can be uploaded again after this account was already in
 	// use. Its creation time cannot invalidate retained, attributable details.
-	firstAt, hasFirst := parseDBTime(first.String)
+	firstAt, hasFirst := core.ParseDBTime(first.String)
 	// Archived snapshots have no auth_index. Their absence cannot prove zero usage.
 	for i, pair := range ranges {
 		for _, r := range pair {
@@ -335,35 +337,35 @@ func (a *App) credentialWindowUsage(ctx context.Context, item credentialItem, wi
 			}
 		}
 	}
-	queryArgs := append(append([]any{}, args...), dbTime(time.UnixMilli(earliestQuery)), dbTime(observed))
-	rows, err := a.readConn().QueryContext(ctx, `SELECT CAST(timestamp AS TEXT),provider,model,source,source_account,auth,auth_index,failed,input_tokens,output_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens,service_tier,resolved_model,response_model FROM usage_records WHERE `+where+` AND timestamp>=? AND timestamp<? ORDER BY timestamp,id`, queryArgs...)
+	queryArgs := append(append([]any{}, args...), core.DBTime(time.UnixMilli(earliestQuery)), core.DBTime(observed))
+	rows, err := s.rt.ReadConn().QueryContext(ctx, `SELECT CAST(timestamp AS TEXT),provider,model,source,source_account,auth,auth_index,failed,input_tokens,output_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens,service_tier,resolved_model,response_model FROM usage_records WHERE `+where+` AND timestamp>=? AND timestamp<? ORDER BY timestamp,id`, queryArgs...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var r UsageRecord
+		var r core.UsageRecord
 		var stamp string
 		var provider, model, source, account, auth, index, tier, resolvedModel, responseModel sql.NullString
 		if err := rows.Scan(&stamp, &provider, &model, &source, &account, &auth, &index, &r.Failed, &r.InputTokens, &r.OutputTokens, &r.CachedTokens, &r.CacheReadTokens, &r.CacheCreationTokens, &r.ReasoningTokens, &r.TotalTokens, &tier, &resolvedModel, &responseModel); err != nil {
 			return err
 		}
-		when, ok := parseDBTime(stamp)
+		when, ok := core.ParseDBTime(stamp)
 		if !ok {
 			continue
 		}
-		r.Provider = nullableString(provider)
-		r.Model = nullableString(model)
-		r.Source = nullableString(source)
+		r.Provider = core.NullableString(provider)
+		r.Model = core.NullableString(model)
+		r.Source = core.NullableString(source)
 		if tier.Valid && strings.TrimSpace(tier.String) != "" {
 			v := strings.ToLower(strings.TrimSpace(tier.String))
 			r.ServiceTier = &v
 		}
-		r.ResolvedModel = nullableString(resolvedModel)
-		r.ResponseModel = nullableString(responseModel)
-		r.SourceAccount = nullableString(account)
-		r.Auth = nullableString(auth)
-		r.AuthIndex = nullableString(index)
+		r.ResolvedModel = core.NullableString(resolvedModel)
+		r.ResponseModel = core.NullableString(responseModel)
+		r.SourceAccount = core.NullableString(account)
+		r.Auth = core.NullableString(auth)
+		r.AuthIndex = core.NullableString(index)
 		matched, ambiguous := belongs(observedCredentialIdentity(r))
 		if !matched {
 			if ambiguous {
@@ -403,8 +405,8 @@ func (a *App) credentialWindowUsage(ctx context.Context, item credentialItem, wi
 				} else {
 					aggregate.Success++
 				}
-				aggregate.Tokens += usageAggregateTotalTokens(r)
-				amount, unpriced := recordCost(r, prices)
+				aggregate.Tokens += pricing.UsageAggregateTotalTokens(r)
+				amount, unpriced := pricing.RecordCost(r, prices)
 				aggregate.Cost += amount
 				if unpriced {
 					aggregate.ScopeStatus = "unpriced"

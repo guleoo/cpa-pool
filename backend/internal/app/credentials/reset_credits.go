@@ -1,6 +1,7 @@
-package app
+package credentials
 
 import (
+	"cpa-pool/backend/internal/app/core"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -81,7 +82,7 @@ func credentialCodexAccountID(raw map[string]any) (string, error) {
 	}
 	visit(raw, 0)
 	if invalid || len(candidates) > 1 {
-		return "", validationError("凭证工作区身份不明确，请刷新后重试")
+		return "", core.ValidationError("凭证工作区身份不明确，请刷新后重试")
 	}
 	for id := range candidates {
 		return id, nil
@@ -90,7 +91,7 @@ func credentialCodexAccountID(raw map[string]any) (string, error) {
 }
 
 func credentialCodexHeaders(item credentialItem, resetDetails bool) (map[string]string, error) {
-	id, err := credentialCodexAccountID(item.raw)
+	id, err := credentialCodexAccountID(item.Raw)
 	if err != nil {
 		return nil, err
 	}
@@ -161,15 +162,15 @@ func normalizeCredentialResetCredits(payload any) credentialResetCreditState {
 
 // Only this explicit transport reads provider bodies; no token or provider error
 // body is sent back to the browser.
-func (a *App) credentialCodexRequest(ctx context.Context, item credentialItem, method, target, data string, details bool) (any, error) {
+func (s *Service) credentialCodexRequest(ctx context.Context, item credentialItem, method, target, data string, details bool) (any, error) {
 	if item.AuthIndex == "" {
-		return nil, validationError("此凭证缺少 auth_index，无法查询额度")
+		return nil, core.ValidationError("此凭证缺少 auth_index，无法查询额度")
 	}
 	headers, err := credentialCodexHeaders(item, details)
 	if err != nil {
 		return nil, err
 	}
-	proxyResp, err := a.gateway().ProxyAPICall(ctx, pool.ProxyAPICallRequest{
+	proxyResp, err := s.rt.Gateway().ProxyAPICall(ctx, pool.ProxyAPICallRequest{
 		AuthIndex: item.AuthIndex,
 		Method:    method,
 		URL:       target,
@@ -180,16 +181,16 @@ func (a *App) credentialCodexRequest(ctx context.Context, item credentialItem, m
 		return nil, err
 	}
 	if proxyResp.StatusCode < 200 || proxyResp.StatusCode >= 300 {
-		return nil, validationError(fmt.Sprintf("额度查询失败（HTTP %d）", proxyResp.StatusCode))
+		return nil, core.ValidationError(fmt.Sprintf("额度查询失败（HTTP %d）", proxyResp.StatusCode))
 	}
 	var decoded any
 	if json.Unmarshal(proxyResp.Body, &decoded) != nil {
-		return nil, validationError("额度响应不是 JSON")
+		return nil, core.ValidationError("额度响应不是 JSON")
 	}
 	return decoded, nil
 }
 
-func (a *App) credentialResetCredits(ctx context.Context, item credentialItem, summary any) credentialResetCreditState {
+func (s *Service) credentialResetCredits(ctx context.Context, item credentialItem, summary any) credentialResetCreditState {
 	empty := credentialResetCreditState{Expiries: []credentialResetCreditExpiry{}}
 	if item.Provider != "codex" {
 		return empty
@@ -203,13 +204,13 @@ func (a *App) credentialResetCredits(ctx context.Context, item credentialItem, s
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	decoded, err := a.credentialCodexRequest(lookupCtx, item, http.MethodGet, credentialResetCreditsURL, "", true)
+	decoded, err := s.credentialCodexRequest(lookupCtx, item, http.MethodGet, credentialResetCreditsURL, "", true)
 	if err == nil {
 		result := normalizeCredentialResetCredits(decoded)
 		if result.Observed {
 			return result
 		}
-		err = validationError("重置次数响应无有效数据")
+		err = core.ValidationError("重置次数响应无有效数据")
 	}
 	// The summary may retain an observed count, but a failed dedicated verification
 	// must never enable a consuming operation.
@@ -219,22 +220,22 @@ func (a *App) credentialResetCredits(ctx context.Context, item credentialItem, s
 	return empty
 }
 
-func (a *App) resetCredentialQuota(ctx context.Context, item credentialItem, fields map[string]any) (any, error) {
+func (s *Service) resetCredentialQuota(ctx context.Context, item credentialItem, fields map[string]any) (any, error) {
 	if confirmed, ok := fields["confirmed"].(bool); !ok || !confirmed {
-		return nil, validationError("请先确认使用一次重置次数")
+		return nil, core.ValidationError("请先确认使用一次重置次数")
 	}
 	if item.Provider != "codex" {
-		return nil, validationError("此平台不支持使用重置次数")
+		return nil, core.ValidationError("此平台不支持使用重置次数")
 	}
 	// Re-read immediately before spending; a cached card is not authorization to
 	// spend a credit that has already expired or been consumed elsewhere.
-	decoded, err := a.credentialCodexRequest(ctx, item, http.MethodGet, credentialResetCreditsURL, "", true)
+	decoded, err := s.credentialCodexRequest(ctx, item, http.MethodGet, credentialResetCreditsURL, "", true)
 	if err != nil {
 		return nil, err
 	}
 	credits := normalizeCredentialResetCredits(decoded)
 	if !credits.CanReset {
-		return nil, validationError("暂无可用重置次数")
+		return nil, core.ValidationError("暂无可用重置次数")
 	}
 	nonce := make([]byte, 16)
 	if _, err = rand.Read(nonce); err != nil {
@@ -245,29 +246,29 @@ func (a *App) resetCredentialQuota(ctx context.Context, item credentialItem, fie
 	id := hex.EncodeToString(nonce)
 	requestID := id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:]
 	body, _ := json.Marshal(map[string]string{"redeem_request_id": requestID})
-	result, err := a.credentialCodexRequest(ctx, item, http.MethodPost, credentialResetCreditsURL+"/consume", string(body), false)
+	result, err := s.credentialCodexRequest(ctx, item, http.MethodPost, credentialResetCreditsURL+"/consume", string(body), false)
 	if err != nil {
 		return nil, err
 	}
 	object, ok := result.(map[string]any)
 	if !ok {
-		return nil, validationError("额度重置返回无效状态，请刷新额度后确认")
+		return nil, core.ValidationError("额度重置返回无效状态，请刷新额度后确认")
 	}
 	outcome := strings.ToLower(credentialFirst(object, "code"))
 	if outcome != "reset" && outcome != "already_redeemed" {
 		switch outcome {
 		case "no_credit":
-			return nil, validationError("暂无可用重置次数")
+			return nil, core.ValidationError("暂无可用重置次数")
 		case "nothing_to_reset":
-			return nil, validationError("当前额度无需重置")
+			return nil, core.ValidationError("当前额度无需重置")
 		default:
-			return nil, validationError("额度重置未成功，请刷新额度后确认状态")
+			return nil, core.ValidationError("额度重置未成功，请刷新额度后确认状态")
 		}
 	}
 	// The provider resets its rate limit first; clear CPA's local cooldown only
 	// for the two explicit successful outcomes, as the reference project does.
-	if err = a.gateway().ClearRoutingCooldown(ctx, item.AuthIndex); err != nil {
-		return nil, validationError("额度已重置，CPA 冷却状态清除失败，请刷新确认")
+	if err = s.rt.Gateway().ClearRoutingCooldown(ctx, item.AuthIndex); err != nil {
+		return nil, core.ValidationError("额度已重置，CPA 冷却状态清除失败，请刷新确认")
 	}
 	return map[string]string{"status": "ok"}, nil
 }

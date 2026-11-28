@@ -462,8 +462,8 @@ func (a *App) updateUser(ctx context.Context, id int, payload userPayload) (User
 }
 
 func (a *App) disableUser(ctx context.Context, id int) error {
-	a.usageMu.Lock()
-	defer a.usageMu.Unlock()
+	a.runtime().UsageMu.Lock()
+	defer a.runtime().UsageMu.Unlock()
 	user, err := a.getUser(ctx, id)
 	if err != nil {
 		return err
@@ -488,8 +488,8 @@ func (a *App) disableUser(ctx context.Context, id int) error {
 }
 
 func (a *App) enableUser(ctx context.Context, id int) error {
-	a.usageMu.Lock()
-	defer a.usageMu.Unlock()
+	a.runtime().UsageMu.Lock()
+	defer a.runtime().UsageMu.Unlock()
 	user, err := a.getUser(ctx, id)
 	if err != nil {
 		return err
@@ -533,8 +533,8 @@ func (a *App) enableUser(ctx context.Context, id int) error {
 }
 
 func (a *App) bindUserAPIKey(ctx context.Context, userID int, payload userAPIKeyBindPayload) (UserApiKeySummary, error) {
-	a.usageMu.Lock()
-	defer a.usageMu.Unlock()
+	a.runtime().UsageMu.Lock()
+	defer a.runtime().UsageMu.Unlock()
 	user, err := a.getActiveUser(ctx, userID)
 	if err != nil {
 		return UserApiKeySummary{}, err
@@ -585,8 +585,8 @@ func (a *App) bindUserAPIKey(ctx context.Context, userID int, payload userAPIKey
 }
 
 func (a *App) unbindUserAPIKey(ctx context.Context, userID int, apiKeyHash string) error {
-	a.usageMu.Lock()
-	defer a.usageMu.Unlock()
+	a.runtime().UsageMu.Lock()
+	defer a.runtime().UsageMu.Unlock()
 	return a.removeUserAPIKey(ctx, userID, apiKeyHash)
 }
 
@@ -637,8 +637,8 @@ func (a *App) currentUserAPIKeys(ctx context.Context, user *AuthUser) ([]UserApi
 }
 
 func (a *App) deleteCurrentUserAPIKey(ctx context.Context, user *AuthUser, apiKeyHash string) error {
-	a.usageMu.Lock()
-	defer a.usageMu.Unlock()
+	a.runtime().UsageMu.Lock()
+	defer a.runtime().UsageMu.Unlock()
 	return a.removeUserAPIKey(ctx, user.ID, apiKeyHash)
 }
 

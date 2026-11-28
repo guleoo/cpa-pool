@@ -117,9 +117,9 @@ func TestSnapshotLifecycleDailyRetainsDetailsAndLateArrivalIsIdempotent(t *testi
 		t.Fatal(err)
 	}
 	late := saveSnapshotMessage(t, a, snapshotMessage("daily-late", "sk-snapshot-one", "openai", old.Add(time.Minute).Format(time.RFC3339), false))
-	a.usageMu.Lock()
+	a.runtime().UsageMu.Lock()
 	err := a.snapshotLateUsage(ctx, late, now)
-	a.usageMu.Unlock()
+	a.runtime().UsageMu.Unlock()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,14 +398,14 @@ func TestSnapshotLifecycleRefreshLargeDayAndStartupBeforeSchedule(t *testing.T) 
 	}
 	// Starting never waits for the background snapshot mutex and Stop cancels it.
 	lifecycleExec(t, a, `UPDATE usage_snapshot_state SET last_run_day='' WHERE id=1`)
-	a.snapshotMu.Lock()
+	a.runtime().SnapshotMu.Lock()
 	r2 := &UsageSnapshotRunner{app: a}
 	started := make(chan struct{})
 	go func() { r2.Start(ctx); close(started) }()
 	select {
 	case <-started:
 	case <-time.After(time.Second):
-		a.snapshotMu.Unlock()
+		a.runtime().SnapshotMu.Unlock()
 		t.Fatal("snapshot startup blocked")
 	}
 	stopped := make(chan struct{})
@@ -413,8 +413,8 @@ func TestSnapshotLifecycleRefreshLargeDayAndStartupBeforeSchedule(t *testing.T) 
 	select {
 	case <-stopped:
 	case <-time.After(time.Second):
-		a.snapshotMu.Unlock()
+		a.runtime().SnapshotMu.Unlock()
 		t.Fatal("snapshot cancellation blocked")
 	}
-	a.snapshotMu.Unlock()
+	a.runtime().SnapshotMu.Unlock()
 }

@@ -174,8 +174,8 @@ func (a *App) deleteUnboundAPIKey(ctx context.Context, hash string) error {
 	// Existing key lifecycle order is usageMu -> all DB reads -> remoteKeysMu.
 	// Holding usageMu stops a concurrent Helper bind/rotate between the check and
 	// remote removal. No database connection is held while the remote lock waits.
-	a.usageMu.Lock()
-	defer a.usageMu.Unlock()
+	a.runtime().UsageMu.Lock()
+	defer a.runtime().UsageMu.Unlock()
 	cfg, err := a.apiKeySyncConfig(ctx)
 	if err != nil {
 		return err
@@ -325,8 +325,8 @@ func (a *App) bindUnboundAPIKey(ctx context.Context, hash string, payload unboun
 	if payload.UserID <= 0 || description == "" {
 		return validationError("请选择用户并填写 API KEY 描述")
 	}
-	a.usageMu.Lock()
-	defer a.usageMu.Unlock()
+	a.runtime().UsageMu.Lock()
+	defer a.runtime().UsageMu.Unlock()
 	user, err := a.getActiveUser(ctx, payload.UserID)
 	if err != nil {
 		return err

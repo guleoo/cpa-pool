@@ -1,6 +1,7 @@
-package app
+package credentials
 
 import (
+	"cpa-pool/backend/internal/app/core"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -11,15 +12,15 @@ import (
 	"time"
 )
 
-func expireAliasCache(a *App) {
-	c := &a.credentialAliases
+func expireAliasCache(a *Service) {
+	c := &a.aliases
 	c.mu.Lock()
 	c.nextRefresh = time.Time{}
 	c.mu.Unlock()
 }
-func waitAliasCache(t *testing.T, a *App) {
+func waitAliasCache(t *testing.T, a *Service) {
 	t.Helper()
-	c := &a.credentialAliases
+	c := &a.aliases
 	c.mu.Lock()
 	done := c.pending
 	c.mu.Unlock()
@@ -31,9 +32,9 @@ func waitAliasCache(t *testing.T, a *App) {
 		}
 	}
 }
-func aliasTestRecords() []UsageRecord {
+func aliasTestRecords() []core.UsageRecord {
 	index, provider := "one", "codex"
-	return []UsageRecord{{ID: 1, AuthIndex: &index, Provider: &provider}}
+	return []core.UsageRecord{{ID: 1, AuthIndex: &index, Provider: &provider}}
 }
 
 func TestCredentialAliasesStayStableThroughSlowAndFailedRefreshes(t *testing.T) {
@@ -41,7 +42,7 @@ func TestCredentialAliasesStayStableThroughSlowAndFailedRefreshes(t *testing.T) 
 	var mode atomic.Int32
 	gate := make(chan struct{})
 	started := make(chan struct{}, 2)
-	a, _, _ := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+	a, _ := newTestCredentialsService(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		switch mode.Load() {
 		case 1:
@@ -90,11 +91,11 @@ func TestCredentialAliasesStayStableThroughSlowAndFailedRefreshes(t *testing.T) 
 	if got := a.usageCredentialAliases(context.Background(), records, true)[1]; got != "Work account" {
 		t.Fatal("failure replaced previous successful aliases")
 	}
-	c := &a.credentialAliases
+	c := &a.aliases
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, item := range c.items {
-		if item.raw != nil || item.usageMatcher != nil {
+		if item.Raw != nil || item.usageMatcher != nil {
 			t.Fatal("alias cache retained raw credentials")
 		}
 	}
@@ -107,17 +108,17 @@ func TestCredentialAliasEditClearAndDeleteBeatOlderInflightInventory(t *testing.
 	gate := make(chan struct{})
 	started := make(chan struct{}, 1)
 	var removed atomic.Bool
-	a, _, _ := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+	a, _ := newTestCredentialsService(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPatch {
 			var fields map[string]any
 			json.NewDecoder(r.Body).Decode(&fields)
 			note.Store(fields["note"].(string))
-			writeJSON(w, 200, map[string]any{"status": "ok"})
+			core.WriteJSON(w, 200, map[string]any{"status": "ok"})
 			return
 		}
 		if r.Method == http.MethodDelete {
 			removed.Store(true)
-			writeJSON(w, 200, map[string]any{"status": "ok"})
+			core.WriteJSON(w, 200, map[string]any{"status": "ok"})
 			return
 		}
 		captured := note.Load()
@@ -133,15 +134,15 @@ func TestCredentialAliasEditClearAndDeleteBeatOlderInflightInventory(t *testing.
 		if !removed.Load() {
 			files = append(files, map[string]any{"name": "one.json", "auth_index": "one", "provider": "codex", "note": captured})
 		}
-		writeJSON(w, 200, map[string]any{"files": files})
+		core.WriteJSON(w, 200, map[string]any{"files": files})
 	})
 	records := aliasTestRecords()
 	if got := a.usageCredentialAliases(context.Background(), records, true)[1]; got != "First" {
 		t.Fatal(got)
 	}
-	a.credentialAliases.mu.Lock()
-	item := a.credentialAliases.items[0]
-	a.credentialAliases.mu.Unlock()
+	a.aliases.mu.Lock()
+	item := a.aliases.items[0]
+	a.aliases.mu.Unlock()
 	block.Store(true)
 	expireAliasCache(a)
 	_ = a.usageCredentialAliases(context.Background(), records, true)
@@ -184,14 +185,14 @@ func TestCredentialAliasEditClearAndDeleteBeatOlderInflightInventory(t *testing.
 func TestCredentialAliasColdRequestsShareFetchAndRespectCallerCancellation(t *testing.T) {
 	var calls atomic.Int32
 	gate := make(chan struct{})
-	a, _, _ := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+	a, _ := newTestCredentialsService(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		select {
 		case <-gate:
 		case <-r.Context().Done():
 			return
 		}
-		writeJSON(w, 200, map[string]any{"files": []any{map[string]any{"name": "one.json", "auth_index": "one", "provider": "codex", "note": "Shared"}}})
+		core.WriteJSON(w, 200, map[string]any{"files": []any{map[string]any{"name": "one.json", "auth_index": "one", "provider": "codex", "note": "Shared"}}})
 	})
 	records := aliasTestRecords()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -239,18 +240,18 @@ func TestCredentialAliasColdRequestsShareFetchAndRespectCallerCancellation(t *te
 func TestCredentialAliasConfigSwitchDoesNotReuseOtherCPAAliases(t *testing.T) {
 	first := httptestAliasServer(t, "First")
 	second := httptestAliasServer(t, "Second")
-	a, _, _ := credentialTestApp(t, first)
+	a, _ := newTestCredentialsService(t, first)
 	if got := a.usageCredentialAliases(context.Background(), aliasTestRecords(), true)[1]; got != "First" {
 		t.Fatal(got)
 	}
 	remote := httptest.NewServer(second)
 	defer remote.Close()
-	cfg, err := a.loadConfig(context.Background())
+	cfg, err := a.rt.LoadConfig(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg.Collector.CLIProxyURL = remote.URL
-	if err := a.saveConfig(context.Background(), cfg); err != nil {
+	if err := a.rt.SaveConfig(context.Background(), cfg); err != nil {
 		t.Fatal(err)
 	}
 	if got := a.usageCredentialAliases(context.Background(), aliasTestRecords(), true)[1]; got != "Second" {
@@ -260,6 +261,6 @@ func TestCredentialAliasConfigSwitchDoesNotReuseOtherCPAAliases(t *testing.T) {
 func httptestAliasServer(t *testing.T, note string) http.HandlerFunc {
 	t.Helper()
 	return func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]any{"files": []any{map[string]any{"name": "one.json", "auth_index": "one", "provider": "codex", "note": note}}})
+		core.WriteJSON(w, 200, map[string]any{"files": []any{map[string]any{"name": "one.json", "auth_index": "one", "provider": "codex", "note": note}}})
 	}
 }

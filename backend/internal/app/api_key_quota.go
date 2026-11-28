@@ -102,8 +102,8 @@ func (a *App) rotateAPIKeyQuotaTx(ctx context.Context, tx *sql.Tx, oldHash, newH
 }
 
 func (a *App) updateAPIKeyQuota(ctx context.Context, userID int, hash string, limit *float64) (UserApiKeySummary, error) {
-	a.usageMu.Lock()
-	defer a.usageMu.Unlock()
+	a.runtime().UsageMu.Lock()
+	defer a.runtime().UsageMu.Unlock()
 	limit, err := normalizedQuotaAmount(limit)
 	if err != nil {
 		return UserApiKeySummary{}, err
@@ -393,11 +393,11 @@ func (r *APIKeyQuotaRunner) Start(parent context.Context) {
 				}
 
 				if hasUnsettled {
-					r.app.usageMu.Lock()
+					r.app.runtime().UsageMu.Lock()
 					if err := r.app.recoverQuotaCharges(runCtx); err != nil && ctx.Err() == nil {
 						log.Printf("recover API key billing: %v", err)
 					}
-					r.app.usageMu.Unlock()
+					r.app.runtime().UsageMu.Unlock()
 				}
 				if hasSyncTargets {
 					if err := r.app.syncAPIKeyQuotasBackground(runCtx); err != nil && ctx.Err() == nil {
@@ -417,10 +417,10 @@ func (a *App) syncAPIKeyQuotasBackground(ctx context.Context) error {
 	// Read bindings under a brief read lock, perform remote CPA HTTP sync
 	// WITHOUT holding usageMu so frontend pages and usage ingestion never stall,
 	// then persist sync results directly.
-	a.usageMu.Lock()
+	a.runtime().UsageMu.Lock()
 	rows, err := a.db.QueryContext(ctx, `SELECT q.id,k.api_key_hash,k.api_key,k.user_id,q.limit_usd IS NOT NULL AND q.used_usd>=q.limit_usd FROM api_key_quotas q JOIN api_key_quota_hashes h ON h.quota_id=q.id JOIN user_api_keys k ON k.api_key_hash=h.api_key_hash WHERE (q.started_at IS NOT NULL OR q.remote_paused OR q.sync_error IS NOT NULL)`)
 	if err != nil {
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		return err
 	}
 	type binding struct {
@@ -434,7 +434,7 @@ func (a *App) syncAPIKeyQuotasBackground(ctx context.Context) error {
 		var raw sql.NullString
 		if err = rows.Scan(&b.id, &b.hash, &raw, &b.userID, &b.paused); err != nil {
 			rows.Close()
-			a.usageMu.Unlock()
+			a.runtime().UsageMu.Unlock()
 			return err
 		}
 		b.raw = nullableString(raw)
@@ -443,22 +443,22 @@ func (a *App) syncAPIKeyQuotasBackground(ctx context.Context) error {
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		return err
 	}
 	if len(bindings) == 0 {
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		return nil
 	}
 	for i := range bindings {
 		user, e := a.getUser(ctx, bindings[i].userID)
 		if e != nil {
-			a.usageMu.Unlock()
+			a.runtime().UsageMu.Unlock()
 			return e
 		}
 		bindings[i].paused = bindings[i].paused || user.DisabledAt != nil
 	}
-	a.usageMu.Unlock()
+	a.runtime().UsageMu.Unlock()
 
 	cfg, err := a.apiKeySyncConfig(ctx)
 	if err == nil {

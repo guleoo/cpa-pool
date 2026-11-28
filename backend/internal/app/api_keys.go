@@ -26,8 +26,8 @@ func normalizeCustomAPIKey(value string) (string, error) {
 }
 
 func (a *App) createAPIKeyForUser(ctx context.Context, userID int, username string, payload apiKeyPayload) (UserApiKeySummary, error) {
-	a.usageMu.Lock()
-	defer a.usageMu.Unlock()
+	a.runtime().UsageMu.Lock()
+	defer a.runtime().UsageMu.Unlock()
 	limit, err := normalizedQuotaAmount(payload.LimitUSD)
 	if err != nil {
 		return UserApiKeySummary{}, err
@@ -110,8 +110,8 @@ func (a *App) createAPIKeyForUser(ctx context.Context, userID int, username stri
 }
 
 func (a *App) updateCurrentUserAPIKey(ctx context.Context, user *AuthUser, apiKeyHash string, payload apiKeyPayload) (UserApiKeySummary, error) {
-	a.usageMu.Lock()
-	defer a.usageMu.Unlock()
+	a.runtime().UsageMu.Lock()
+	defer a.runtime().UsageMu.Unlock()
 	existing, err := a.getAPIKey(ctx, apiKeyHash)
 	if err != nil {
 		return UserApiKeySummary{}, err

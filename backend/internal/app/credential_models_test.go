@@ -60,7 +60,7 @@ func TestCredentialModelsCompositeIdentityAndMetadata(t *testing.T) {
 	if len(list.Items) != 1 {
 		t.Fatal("missing credential")
 	}
-	target := list.Items[0].target()
+	target := list.Items[0].Target()
 	payload := map[string]any{"targets": []CredentialTarget{target}, "action": "models"}
 	unauth := credentialRecorder(handler, "/api/credentials/action", payload, nil)
 	if unauth.Code != http.StatusUnauthorized {

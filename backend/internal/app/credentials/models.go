@@ -1,4 +1,4 @@
-package app
+package credentials
 
 // (MIT). Requests stay behind Helper's admin/credential identity boundary.
 import (
@@ -38,8 +38,8 @@ type credentialModelRead struct {
 	version string
 }
 
-func (a *App) readCredentialModelSource(ctx context.Context, path string, query url.Values) credentialModelRead {
-	response, body, err := a.cpaManagementRequest(ctx, http.MethodGet, path, query, nil)
+func (s *Service) readCredentialModelSource(ctx context.Context, path string, query url.Values) credentialModelRead {
+	response, body, err := s.rt.CPAManagementRequest(ctx, http.MethodGet, path, query, nil)
 	result := credentialModelRead{state: "error"}
 	if response != nil {
 		result.version = strings.TrimSpace(response.Header.Get("X-Cpa-Version"))
@@ -62,7 +62,7 @@ func (a *App) readCredentialModelSource(ctx context.Context, path string, query 
 
 // Called only by credentialAction("models") after handleCredentials has checked
 // admin authorization and matched ID/name/auth_index against current inventory.
-func (a *App) credentialModels(ctx context.Context, item credentialItem) (any, error) {
+func (s *Service) credentialModels(ctx context.Context, item credentialItem) (any, error) {
 	channel := strings.ToLower(strings.TrimSpace(item.Provider))
 	if channel == "gemini-cli" {
 		channel = "gemini"
@@ -78,7 +78,7 @@ func (a *App) credentialModels(ctx context.Context, item credentialItem) (any, e
 			if index == 0 {
 				query = url.Values{"name": {item.Name}}
 			}
-			sources[index] = a.readCredentialModelSource(ctx, path, query)
+			sources[index] = s.readCredentialModelSource(ctx, path, query)
 		}(index, path)
 	}
 	workers.Wait()

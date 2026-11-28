@@ -1,16 +1,17 @@
-package app
+package credentials
 
 import (
+	"cpa-pool/backend/internal/app/core"
 	"context"
 	"strings"
 )
 
-func (a *App) usageCredentialAliases(ctx context.Context, records []UsageRecord, isAdmin bool) map[int]string {
+func (s *Service) usageCredentialAliases(ctx context.Context, records []core.UsageRecord, isAdmin bool) map[int]string {
 	aliases := make(map[int]string)
 	if !isAdmin || len(records) == 0 {
 		return aliases
 	}
-	inventory, err := a.credentialAliasInventory(ctx)
+	inventory, err := s.credentialAliasInventory(ctx)
 	if err != nil {
 		return aliases
 	}
@@ -25,24 +26,24 @@ func (a *App) usageCredentialAliases(ctx context.Context, records []UsageRecord,
 
 // Identity collisions remain unresolved even when one candidate has no note.
 // An alias belongs to a credential, not to the first matching nonempty label.
-func usageCredentialAlias(record UsageRecord, matcher *credentialUsageMatcher) string {
-	provider := strings.TrimSpace(valueOr(record.Provider, ""))
-	if snapshot := rawJSONStringField(record.RawJSON, "auth_provider_snapshot"); snapshot != nil {
+func usageCredentialAlias(record core.UsageRecord, matcher *credentialUsageMatcher) string {
+	provider := strings.TrimSpace(core.ValueOr(record.Provider, ""))
+	if snapshot := core.RawJSONStringField(record.RawJSON, "auth_provider_snapshot"); snapshot != nil {
 		provider = strings.TrimSpace(*snapshot)
 	}
-	if rawJSONStringField(record.RawJSON, "auth_provider_snapshot") == nil {
-		if snapshot := rawJSONStringField(record.RawJSON, "authProviderSnapshot"); snapshot != nil {
+	if core.RawJSONStringField(record.RawJSON, "auth_provider_snapshot") == nil {
+		if snapshot := core.RawJSONStringField(record.RawJSON, "authProviderSnapshot"); snapshot != nil {
 			provider = strings.TrimSpace(*snapshot)
 		}
 	}
-	index := strings.TrimSpace(valueOr(record.AuthIndex, ""))
+	index := strings.TrimSpace(core.ValueOr(record.AuthIndex, ""))
 	if index == "" {
-		if raw := rawJSONStringField(record.RawJSON, "auth_index"); raw != nil {
+		if raw := core.RawJSONStringField(record.RawJSON, "auth_index"); raw != nil {
 			index = strings.TrimSpace(*raw)
 		}
 	}
 	if index == "" {
-		if raw := rawJSONStringField(record.RawJSON, "authIndex"); raw != nil {
+		if raw := core.RawJSONStringField(record.RawJSON, "authIndex"); raw != nil {
 			index = strings.TrimSpace(*raw)
 		}
 	}

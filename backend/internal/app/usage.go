@@ -401,19 +401,19 @@ func (a *App) usageRecords(w http.ResponseWriter, r *http.Request, filters Usage
 	if pageSize > 200 {
 		pageSize = 200
 	}
-	a.usageMu.RLock()
+	a.runtime().UsageMu.RLock()
 	records, err := a.pagedUsageRecords(r.Context(), scoped, page, pageSize)
 	if err != nil {
-		a.usageMu.RUnlock()
+		a.runtime().UsageMu.RUnlock()
 		return err
 	}
 	prices, err := a.priceMap(r.Context())
 	if err != nil {
-		a.usageMu.RUnlock()
+		a.runtime().UsageMu.RUnlock()
 		return err
 	}
 	summary, err := a.filteredUsageSummary(r.Context(), scoped, prices)
-	a.usageMu.RUnlock()
+	a.runtime().UsageMu.RUnlock()
 	if err != nil {
 		return err
 	}
@@ -486,8 +486,8 @@ func usageOptionFilters(filters UsageFilters) UsageFilters {
 }
 
 func (a *App) usageOptionsResponse(ctx context.Context, user *AuthUser, filters UsageFilters) (map[string]any, error) {
-	a.usageMu.RLock()
-	defer a.usageMu.RUnlock()
+	a.runtime().UsageMu.RLock()
+	defer a.runtime().UsageMu.RUnlock()
 	scope := accessScope(user, filters.Scope)
 	scoped, err := a.scopedFilters(ctx, filters, scope)
 	if err != nil {
@@ -668,8 +668,8 @@ func (a *App) statisticsUsageRecords(ctx context.Context, filters UsageFilters, 
 }
 
 func (a *App) statisticsUsageRecordsWithFilters(ctx context.Context, filters UsageFilters, orderBy string) ([]UsageRecord, UsageFilters, error) {
-	a.usageMu.RLock()
-	defer a.usageMu.RUnlock()
+	a.runtime().UsageMu.RLock()
+	defer a.runtime().UsageMu.RUnlock()
 	filters, err := a.normalizeSnapshotFilters(ctx, filters)
 	if err != nil {
 		return nil, filters, err
@@ -1421,10 +1421,10 @@ func (a *App) saveUsageMessage(ctx context.Context, raw []byte) (UsageRecord, bo
 }
 
 func (a *App) saveUsageMessageWithPrices(ctx context.Context, raw []byte, cachedPrices *map[[2]string]ModelPrice) (UsageRecord, bool, error) {
-	if err := lockUsageForCollector(ctx, &a.usageMu); err != nil {
+	if err := lockUsageForCollector(ctx, &a.runtime().UsageMu); err != nil {
 		return UsageRecord{}, false, err
 	}
-	defer a.usageMu.Unlock()
+	defer a.runtime().UsageMu.Unlock()
 	normalized, err := normalizeUsage(raw)
 	if err != nil {
 		return UsageRecord{}, false, err

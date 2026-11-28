@@ -1,4 +1,4 @@
-package app
+package credentials
 
 import (
 	"context"
@@ -9,9 +9,9 @@ import (
 )
 
 func TestCredentialResetCreditsSeparateBalanceAndAccountIdentity(t *testing.T) {
-	item := credentialItem{Provider: "codex", AuthIndex: "index", raw: map[string]any{"id_token": map[string]any{"chatgpt_account_id": "workspace"}}}
+	item := credentialItem{Provider: "codex", AuthIndex: "index", Raw: map[string]any{"id_token": map[string]any{"chatgpt_account_id": "workspace"}}}
 	dedicated := 0
-	a, _, _ := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+	a, _ := newTestCredentialsService(t, func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			URL    string            `json:"url"`
 			Header map[string]string `json:"header"`
@@ -31,7 +31,7 @@ func TestCredentialResetCreditsSeparateBalanceAndAccountIdentity(t *testing.T) {
 	if balance := credentialCreditsBalance(summary, "codex"); balance == nil || *balance != 12.345 {
 		t.Fatal("balance replaced by reset count")
 	}
-	item.raw["account_id"] = "other-workspace"
+	item.Raw["account_id"] = "other-workspace"
 	if _, err := credentialCodexHeaders(item, true); err == nil {
 		t.Fatal("conflicting workspace identity accepted")
 	}
@@ -40,7 +40,7 @@ func TestCredentialResetQuotaRequiresConfirmationFreshCreditsAndExplicitOutcome(
 	for _, outcome := range []string{"reset", "already_redeemed", "nothing_to_reset", "no_credit", "", "other"} {
 		t.Run(outcome, func(t *testing.T) {
 			reads, consumes, cooldowns := 0, 0, 0
-			a, _, _ := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+			a, _ := newTestCredentialsService(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/v0/management/reset-quota" {
 					cooldowns++
 					json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
@@ -81,7 +81,7 @@ func TestCredentialResetQuotaRequiresConfirmationFreshCreditsAndExplicitOutcome(
 	}
 }
 func TestCredentialResetCreditFailureDoesNotEnableSpendOrLeakProviderBody(t *testing.T) {
-	a, _, _ := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+	a, _ := newTestCredentialsService(t, func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"status_code": 401, "body": "private-provider-secret"})
 	})
 	item := credentialItem{Provider: "codex", AuthIndex: "index"}

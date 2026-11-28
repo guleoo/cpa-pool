@@ -1,7 +1,8 @@
-package app
+package credentials
 
 // resolve subscription fields server-side, never return the identity token.
 import (
+	"cpa-pool/backend/internal/app/core"
 	"encoding/base64"
 	"encoding/json"
 	"strings"
@@ -50,7 +51,7 @@ func credentialSubscriptionTime(value any) *string {
 	if millis <= 0 || millis > 253402300799999 {
 		return nil
 	}
-	formatted := apiDateTime(time.UnixMilli(millis))
+	formatted := core.APIDateTime(time.UnixMilli(millis))
 	return &formatted
 }
 func credentialTokenSubscriptionUntil(raw map[string]any, provider string) *string {

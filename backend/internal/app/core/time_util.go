@@ -1,11 +1,15 @@
 package core
 
 import (
+	"context"
 	"database/sql"
+	"encoding/json"
 	"math"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/robfig/cron/v3"
@@ -389,4 +393,93 @@ func SortedPriorityRules(rules map[string]int) []map[string]any {
 		items = append(items, map[string]any{"account_type": key, "priority": rules[key]})
 	}
 	return items
+}
+
+func RawJSONStringField(rawJSON, fieldName string) *string {
+	var payload map[string]any
+	if json.Unmarshal([]byte(rawJSON), &payload) != nil {
+		return nil
+	}
+	value, ok := payload[fieldName]
+	if !ok || value == nil {
+		return nil
+	}
+	switch typed := value.(type) {
+	case string:
+		normalized := strings.TrimSpace(typed)
+		if normalized == "" {
+			return nil
+		}
+		return &normalized
+	case float64:
+		text := strconv.FormatFloat(typed, 'f', -1, 64)
+		return &text
+	case bool:
+		text := strconv.FormatBool(typed)
+		return &text
+	default:
+		return nil
+	}
+}
+
+type TryLocker interface {
+	TryLock() bool
+}
+
+func LockUsage(ctx context.Context, mu TryLocker) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if mu.TryLock() {
+		return nil
+	}
+	delay := 5 * time.Millisecond
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+		}
+		if mu.TryLock() {
+			return nil
+		}
+		if delay < 40*time.Millisecond {
+			delay *= 2
+			if delay > 40*time.Millisecond {
+				delay = 40 * time.Millisecond
+			}
+		}
+		timer.Reset(delay)
+	}
+}
+
+func RLockUsage(ctx context.Context, mu *sync.RWMutex) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if mu.TryRLock() {
+		return nil
+	}
+	delay := 5 * time.Millisecond
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+		}
+		if mu.TryRLock() {
+			return nil
+		}
+		if delay < 40*time.Millisecond {
+			delay *= 2
+			if delay > 40*time.Millisecond {
+				delay = 40 * time.Millisecond
+			}
+		}
+		timer.Reset(delay)
+	}
 }

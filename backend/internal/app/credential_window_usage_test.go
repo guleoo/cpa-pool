@@ -144,7 +144,7 @@ func TestCredentialWindowUsageIncludesVerifiedSub2EmailWithSharedInventory(t *te
 	items := []credentialItem{{ID: "one", Provider: "codex", Name: "one.json", AuthIndex: "current-index", Account: email}}
 	matcher := newCredentialUsageMatcher(items)
 	for i := range items {
-		items[i].usageMatcher = matcher
+		items[i].SetUsageMatcher(matcher)
 	}
 	windows := func() []map[string]any {
 		return []map[string]any{{"name": "five_hour", "provider_window_id": "rate_limit / primary_window", "remaining_percent": 50.0, "period_seconds": int64(18000), "reset_at": start.Add(5 * time.Hour).Format(time.RFC3339)}}
@@ -161,7 +161,7 @@ func TestCredentialWindowUsageIncludesVerifiedSub2EmailWithSharedInventory(t *te
 	duplicate := append(items, credentialItem{ID: "second", Provider: "codex", Name: "second.json", AuthIndex: "second-index", Account: email})
 	duplicateMatcher := newCredentialUsageMatcher(duplicate)
 	for i := range duplicate {
-		duplicate[i].usageMatcher = duplicateMatcher
+		duplicate[i].SetUsageMatcher(duplicateMatcher)
 	}
 	ambiguous := windows()
 	if err := a.credentialWindowUsage(ctx, duplicate[0], ambiguous, now); err != nil {

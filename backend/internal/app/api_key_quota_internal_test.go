@@ -29,9 +29,9 @@ func TestAPIKeyQuotaSyncMissingRawKeyDoesNotBlockRevocation(t *testing.T) {
 	remote.mu.Lock()
 	remote.keys = []string{"unrelated", "exhausted-key"}
 	remote.mu.Unlock()
-	a.usageMu.Lock()
+	a.runtime().UsageMu.Lock()
 	err = a.syncAPIKeyQuotas(ctx, "")
-	a.usageMu.Unlock()
+	a.runtime().UsageMu.Unlock()
 	if err == nil {
 		t.Fatal("missing raw key was not reported")
 	}

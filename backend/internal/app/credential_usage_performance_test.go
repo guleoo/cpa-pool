@@ -124,7 +124,7 @@ func TestCredentialUsageAggregateMatchesRecordCosts(t *testing.T) {
 		if _, err = statement.Exec(dbTime(baseTime), dbTime(r.Timestamp), provider, model, source, nil, nil, index, r.Failed, r.InputTokens, r.OutputTokens, r.CachedTokens, r.CacheReadTokens, r.CacheCreationTokens, r.ReasoningTokens, r.TotalTokens, fmt.Sprint("perf-", i), tierStr); err != nil {
 			t.Fatal(err)
 		}
-		at, uncertain := matcher.match(observedCredentialIdentity(r))
+		at, uncertain := matcher.Match(observedCredentialIdentity(r))
 		coverage.Incomplete = coverage.Incomplete || uncertain
 		if at >= 0 {
 			cost, missing := recordCost(r, prices)
@@ -135,7 +135,7 @@ func TestCredentialUsageAggregateMatchesRecordCosts(t *testing.T) {
 			if missing {
 				unpriced = 1
 			}
-			reference.add(at, 1, failed, usageAggregateInputTokens(r), nonNegativeTokens(r.OutputTokens), nonNegativeTokens(r.CachedTokens), usageAggregateTotalTokens(r), cost, unpriced, r.Timestamp, r.Timestamp)
+			reference.Add(at, 1, failed, usageAggregateInputTokens(r), nonNegativeTokens(r.OutputTokens), nonNegativeTokens(r.CachedTokens), usageAggregateTotalTokens(r), cost, unpriced, r.Timestamp, r.Timestamp)
 			expected[at].Stats.Recent = append([]bool{!r.Failed}, expected[at].Stats.Recent...)
 			if len(expected[at].Stats.Recent) > 20 {
 				expected[at].Stats.Recent = expected[at].Stats.Recent[:20]
@@ -146,14 +146,14 @@ func TestCredentialUsageAggregateMatchesRecordCosts(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	reference.finish(&coverage)
+	reference.Finish(&coverage)
 	actual := newItems()
 	totals := newCredentialUsageAccumulator(actual)
 	gotCoverage := credentialUsageCoverage{}
 	if err := a.accumulateCredentialDetails(ctx, actual, newCredentialUsageMatcher(actual), totals, &gotCoverage, prices); err != nil {
 		t.Fatal(err)
 	}
-	totals.finish(&gotCoverage)
+	totals.Finish(&gotCoverage)
 	for i := range actual {
 		if math.Abs(actual[i].Stats.Cost-expected[i].Stats.Cost) > 1e-10 {
 			t.Fatalf("credential %d cost %.12f != reference %.12f", i, actual[i].Stats.Cost, expected[i].Stats.Cost)
@@ -235,7 +235,7 @@ func TestCredentialUsagePerformanceFixture(t *testing.T) {
 		if aggregate {
 			err = a.accumulateCredentialDetails(context.Background(), items, matcher, totals, &coverage, prices)
 		} else {
-			where, args := matcher.detailCandidatesSQL()
+			where, args := matcher.DetailCandidatesSQL()
 			rows, queryErr := a.db.Query(`SELECT CAST(timestamp AS TEXT),provider,model,source,source_account,auth,auth_index,failed,input_tokens,output_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens,`+usagePricingProjectionSQL()+` FROM usage_records WHERE `+where+` ORDER BY timestamp DESC,id DESC`, args...)
 			if queryErr != nil {
 				t.Fatal(queryErr)
@@ -248,14 +248,14 @@ func TestCredentialUsagePerformanceFixture(t *testing.T) {
 					t.Fatal(err)
 				}
 				r.Provider, r.Model, r.Source, r.SourceAccount, r.Auth, r.AuthIndex = nullableString(provider), nullableString(model), nullableString(source), nullableString(account), nullableString(auth), nullableString(index)
-				i, _ := matcher.match(observedCredentialIdentity(r))
+				i, _ := matcher.Match(observedCredentialIdentity(r))
 				if i < 0 {
 					continue
 				}
 				r.Timestamp, _ = parseDBTime(stamp)
 				r.ServiceTier = usageServiceTier(r.RawJSON, r.Provider, nil)
 				cost, _ := recordCost(r, prices)
-				totals.add(i, 1, 0, usageAggregateInputTokens(r), nonNegativeTokens(r.OutputTokens), nonNegativeTokens(r.CachedTokens), usageAggregateTotalTokens(r), cost, 0, r.Timestamp, r.Timestamp)
+				totals.Add(i, 1, 0, usageAggregateInputTokens(r), nonNegativeTokens(r.OutputTokens), nonNegativeTokens(r.CachedTokens), usageAggregateTotalTokens(r), cost, 0, r.Timestamp, r.Timestamp)
 			}
 			err = rows.Err()
 			rows.Close()

@@ -710,9 +710,9 @@ func (a *App) loadAllPlanRecords(ctx context.Context) ([]planRecord, map[int][]p
 func (a *App) reconcileAllPlans(ctx context.Context, forceNoTolerance bool, reason string) (int, error) {
 	a.refreshResourceWindowsIfNeeded(ctx)
 
-	a.usageMu.Lock()
+	a.runtime().UsageMu.Lock()
 	changed, routerDirty, err := a.reconcileAllPlansLocked(ctx, forceNoTolerance, reason)
-	a.usageMu.Unlock()
+	a.runtime().UsageMu.Unlock()
 	if err != nil {
 		return 0, err
 	}
@@ -1963,15 +1963,15 @@ func (a *App) validateAndNormalizePlanPayload(ctx context.Context, editingPlanID
 }
 
 func (a *App) createPlan(ctx context.Context, payload planSavePayload) (PlanRow, error) {
-	a.usageMu.Lock()
+	a.runtime().UsageMu.Lock()
 	rec, members, err := a.validateAndNormalizePlanPayload(ctx, 0, payload)
 	if err != nil {
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		return PlanRow{}, err
 	}
 	windowsByRes, _, err := a.loadPoolResourceWindowsMap(ctx)
 	if err != nil {
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		return PlanRow{}, err
 	}
 	now := time.Now()
@@ -1983,7 +1983,7 @@ func (a *App) createPlan(ctx context.Context, payload planSavePayload) (PlanRow,
 
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		return PlanRow{}, err
 	}
 	committed := false
@@ -2011,7 +2011,7 @@ func (a *App) createPlan(ctx context.Context, payload planSavePayload) (PlanRow,
 		nowStr, nowStr, nowStr,
 	)
 	if err != nil {
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		return PlanRow{}, err
 	}
 	planID64, _ := res.LastInsertId()
@@ -2030,42 +2030,42 @@ func (a *App) createPlan(ctx context.Context, payload planSavePayload) (PlanRow,
 				plan_id, user_id, share_percent, fixed_balance_usd, allocated_usd, used_usd, cycle_key, exhausted, updated_at
 			) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
 		`, planID, m.UserID, m.SharePercent, m.FixedBalanceUSD, alloc, cycleKey, exhausted, nowStr); err != nil {
-			a.usageMu.Unlock()
+			a.runtime().UsageMu.Unlock()
 			return PlanRow{}, err
 		}
 	}
 	a.insertPlanLogTx(ctx, tx, planID, rec.Name, 0, "", "plan_created", nil, nil, nil, 0, 0, 0, poolUSD, cycleKey, fmt.Sprintf("创建计划（%d 位成员）", len(members)), nowStr)
 	if err := tx.Commit(); err != nil {
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		return PlanRow{}, err
 	}
 	committed = true
-	a.usageMu.Unlock()
+	a.runtime().UsageMu.Unlock()
 
 	a.bumpRouterRulesAndPushAsync(ctx)
 	return a.getPlanRow(ctx, planID)
 }
 
 func (a *App) updatePlan(ctx context.Context, planID int, payload planSavePayload) (PlanRow, error) {
-	a.usageMu.Lock()
+	a.runtime().UsageMu.Lock()
 	existing, err := scanPlanRecord(a.db.QueryRowContext(ctx, `SELECT `+planSelectColumns+` FROM plans WHERE id = ?`, planID))
 	if errors.Is(err, sql.ErrNoRows) {
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		return PlanRow{}, notFoundError("计划不存在")
 	}
 	if err != nil {
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		return PlanRow{}, err
 	}
 
 	rec, members, err := a.validateAndNormalizePlanPayload(ctx, planID, payload)
 	if err != nil {
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		return PlanRow{}, err
 	}
 	windowsByRes, _, err := a.loadPoolResourceWindowsMap(ctx)
 	if err != nil {
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		return PlanRow{}, err
 	}
 	rec.CreatedAt = existing.CreatedAt
@@ -2088,7 +2088,7 @@ func (a *App) updatePlan(ctx context.Context, planID int, payload planSavePayloa
 		SELECT id, user_id, allocated_usd, used_usd, cycle_key FROM plan_members WHERE plan_id = ?
 	`, planID)
 	if err != nil {
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		return PlanRow{}, err
 	}
 	for mRows.Next() {
@@ -2101,7 +2101,7 @@ func (a *App) updatePlan(ctx context.Context, planID int, payload planSavePayloa
 
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		return PlanRow{}, err
 	}
 	committed := false
@@ -2128,7 +2128,7 @@ func (a *App) updatePlan(ctx context.Context, planID int, payload planSavePayloa
 		rec.AllocationMode, rec.RecalcIntervalMinutes, rec.ToleranceUSD,
 		nowStr, nowStr, planID,
 	); err != nil {
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		return PlanRow{}, err
 	}
 
@@ -2152,7 +2152,7 @@ func (a *App) updatePlan(ctx context.Context, planID int, payload planSavePayloa
 				SET share_percent = ?, fixed_balance_usd = ?, allocated_usd = ?, used_usd = ?, cycle_key = ?, exhausted = ?, updated_at = ?
 				WHERE id = ?
 			`, m.SharePercent, m.FixedBalanceUSD, alloc, mathRound(used, 8), cycleKey, exhausted, nowStr, old.ID); err != nil {
-				a.usageMu.Unlock()
+				a.runtime().UsageMu.Unlock()
 				return PlanRow{}, err
 			}
 		} else {
@@ -2162,7 +2162,7 @@ func (a *App) updatePlan(ctx context.Context, planID int, payload planSavePayloa
 					plan_id, user_id, share_percent, fixed_balance_usd, allocated_usd, used_usd, cycle_key, exhausted, updated_at
 				) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
 			`, planID, m.UserID, m.SharePercent, m.FixedBalanceUSD, alloc, cycleKey, exhausted, nowStr); err != nil {
-				a.usageMu.Unlock()
+				a.runtime().UsageMu.Unlock()
 				return PlanRow{}, err
 			}
 		}
@@ -2170,7 +2170,7 @@ func (a *App) updatePlan(ctx context.Context, planID int, payload planSavePayloa
 	for uid, old := range existingMembers {
 		if !keepUserIDs[uid] {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM plan_members WHERE id = ?`, old.ID); err != nil {
-				a.usageMu.Unlock()
+				a.runtime().UsageMu.Unlock()
 				return PlanRow{}, err
 			}
 		}
@@ -2178,44 +2178,44 @@ func (a *App) updatePlan(ctx context.Context, planID int, payload planSavePayloa
 
 	a.insertPlanLogTx(ctx, tx, planID, rec.Name, 0, "", "plan_updated", nil, nil, nil, 0, 0, 0, poolUSD, cycleKey, fmt.Sprintf("更新计划配置（%d 位成员）", len(members)), nowStr)
 	if err := tx.Commit(); err != nil {
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		return PlanRow{}, err
 	}
 	committed = true
-	a.usageMu.Unlock()
+	a.runtime().UsageMu.Unlock()
 
 	a.bumpRouterRulesAndPushAsync(ctx)
 	return a.getPlanRow(ctx, planID)
 }
 
 func (a *App) deletePlan(ctx context.Context, planID int) error {
-	a.usageMu.Lock()
+	a.runtime().UsageMu.Lock()
 	var name string
 	err := a.db.QueryRowContext(ctx, `SELECT name FROM plans WHERE id = ?`, planID).Scan(&name)
 	if errors.Is(err, sql.ErrNoRows) {
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		return notFoundError("计划不存在")
 	}
 	if err != nil {
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		return err
 	}
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM plans WHERE id = ?`, planID); err != nil {
 		_ = tx.Rollback()
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		return err
 	}
 	a.insertPlanLogTx(ctx, tx, planID, name, 0, "", "plan_deleted", nil, nil, nil, 0, 0, 0, 0, "", "删除计划", dbTime(time.Now()))
 	if err := tx.Commit(); err != nil {
-		a.usageMu.Unlock()
+		a.runtime().UsageMu.Unlock()
 		return err
 	}
-	a.usageMu.Unlock()
+	a.runtime().UsageMu.Unlock()
 	a.bumpRouterRulesAndPushAsync(ctx)
 	return nil
 }
@@ -2380,15 +2380,15 @@ func (a *App) handlePlans(w http.ResponseWriter, r *http.Request) error {
 			if err := requireMethod(r, http.MethodPost); err != nil {
 				return err
 			}
-			a.usageMu.Lock()
+			a.runtime().UsageMu.Lock()
 			plans, membersByPlan, err := a.loadAllPlanRecords(r.Context())
 			if err != nil {
-				a.usageMu.Unlock()
+				a.runtime().UsageMu.Unlock()
 				return err
 			}
 			windowsByRes, _, err := a.loadPoolResourceWindowsMap(r.Context())
 			if err != nil {
-				a.usageMu.Unlock()
+				a.runtime().UsageMu.Unlock()
 				return err
 			}
 			found := false
@@ -2400,7 +2400,7 @@ func (a *App) handlePlans(w http.ResponseWriter, r *http.Request) error {
 					break
 				}
 			}
-			a.usageMu.Unlock()
+			a.runtime().UsageMu.Unlock()
 			if err != nil {
 				return err
 			}
