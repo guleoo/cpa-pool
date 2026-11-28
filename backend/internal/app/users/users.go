@@ -1,4 +1,4 @@
-package app
+package users
 
 import (
 	"context"
@@ -41,7 +41,6 @@ type apiKeyQuotaPayload struct {
 	LimitUSD *float64 `json:"limit_usd"`
 }
 
-type UserRecord = core.UserRecord
 
 type UserAPIKey struct {
 	Quota       APIKeyQuotaStatus
@@ -115,66 +114,66 @@ type UserSummaryResponse struct {
 	LastModel             *string             `json:"last_model"`
 	Providers             []string            `json:"providers"`
 	Models                []string            `json:"models"`
-	Plans                 []UserPlanBrief     `json:"plans"`
+	Plans                 []core.UserPlanBrief     `json:"plans"`
 }
 
-func (a *App) handleUsers(w http.ResponseWriter, r *http.Request) error {
-	if _, err := a.adminUser(r.Context(), r); err != nil {
+func (s *Service) handleUsers(w http.ResponseWriter, r *http.Request) error {
+	if _, err := s.rt.AdminUser(r.Context(), r); err != nil {
 		return err
 	}
 	switch r.Method {
 	case http.MethodGet:
-		users, err := a.listUsers(r.Context())
+		users, err := s.listUsers(r.Context())
 		if err != nil {
 			return err
 		}
-		writeJSON(w, http.StatusOK, users)
+		core.WriteJSON(w, http.StatusOK, users)
 		return nil
 	case http.MethodPost:
 		var payload userPayload
-		if err := decodeJSON(r, &payload); err != nil {
+		if err := core.DecodeJSON(r, &payload); err != nil {
 			return err
 		}
-		user, err := a.createUser(r.Context(), payload)
+		user, err := s.createUser(r.Context(), payload)
 		if err != nil {
 			return err
 		}
-		writeJSON(w, http.StatusOK, user)
+		core.WriteJSON(w, http.StatusOK, user)
 		return nil
 	default:
-		return methodNotAllowed()
+		return core.MethodNotAllowed()
 	}
 }
 
-func (a *App) handleUserByPath(w http.ResponseWriter, r *http.Request) error {
-	if _, err := a.adminUser(r.Context(), r); err != nil {
+func (s *Service) handleUserByPath(w http.ResponseWriter, r *http.Request) error {
+	if _, err := s.rt.AdminUser(r.Context(), r); err != nil {
 		return err
 	}
-	parts := splitPath(r.URL.Path, "/api/users/")
+	parts := core.SplitPath(r.URL.Path, "/api/users/")
 	if len(parts) == 3 && parts[0] == "unbound-api-keys" && parts[2] == "bind" {
-		return a.handleBindUnboundAPIKey(w, r, parts[1])
+		return s.handleBindUnboundAPIKey(w, r, parts[1])
 	}
 	if len(parts) == 2 && parts[0] == "unbound-api-keys" {
-		return a.handleDeleteUnboundAPIKey(w, r, parts[1])
+		return s.handleDeleteUnboundAPIKey(w, r, parts[1])
 	}
 	if len(parts) == 1 && parts[0] == "unbound-api-keys" {
-		return a.handleUnboundAPIKeys(w, r)
+		return s.handleUnboundAPIKeys(w, r)
 	}
 	if len(parts) == 1 && parts[0] == "observed-api-keys" {
-		if err := requireMethod(r, http.MethodGet); err != nil {
+		if err := core.RequireMethod(r, http.MethodGet); err != nil {
 			return err
 		}
-		keys, err := a.keySummaries(r.Context())
+		keys, err := s.keySummaries(r.Context())
 		if err != nil {
 			return err
 		}
-		writeJSON(w, http.StatusOK, keys)
+		core.WriteJSON(w, http.StatusOK, keys)
 		return nil
 	}
 	if len(parts) < 1 {
-		return notFoundError("Not Found")
+		return core.NotFoundError("Not Found")
 	}
-	userID, err := parseIntPath(parts[0])
+	userID, err := core.ParseIntPath(parts[0])
 	if err != nil {
 		return err
 	}
@@ -182,181 +181,181 @@ func (a *App) handleUserByPath(w http.ResponseWriter, r *http.Request) error {
 		switch r.Method {
 		case http.MethodPut:
 			var payload userPayload
-			if err := decodeJSON(r, &payload); err != nil {
+			if err := core.DecodeJSON(r, &payload); err != nil {
 				return err
 			}
-			user, err := a.updateUser(r.Context(), userID, payload)
+			user, err := s.updateUser(r.Context(), userID, payload)
 			if err != nil {
 				return err
 			}
-			writeJSON(w, http.StatusOK, user)
+			core.WriteJSON(w, http.StatusOK, user)
 			return nil
 		case http.MethodDelete:
-			if err := a.disableUser(r.Context(), userID); err != nil {
+			if err := s.disableUser(r.Context(), userID); err != nil {
 				return err
 			}
-			writeNoContent(w)
+			core.WriteNoContent(w)
 			return nil
 		default:
-			return methodNotAllowed()
+			return core.MethodNotAllowed()
 		}
 	}
 	if len(parts) == 2 && parts[1] == "disable" {
-		if err := requireMethod(r, http.MethodPost); err != nil {
+		if err := core.RequireMethod(r, http.MethodPost); err != nil {
 			return err
 		}
-		if err := a.disableUser(r.Context(), userID); err != nil {
+		if err := s.disableUser(r.Context(), userID); err != nil {
 			return err
 		}
-		writeNoContent(w)
+		core.WriteNoContent(w)
 		return nil
 	}
 	if len(parts) == 2 && parts[1] == "enable" {
-		if err := requireMethod(r, http.MethodPost); err != nil {
+		if err := core.RequireMethod(r, http.MethodPost); err != nil {
 			return err
 		}
-		if err := a.enableUser(r.Context(), userID); err != nil {
+		if err := s.enableUser(r.Context(), userID); err != nil {
 			return err
 		}
-		writeNoContent(w)
+		core.WriteNoContent(w)
 		return nil
 	}
 	if len(parts) == 2 && parts[1] == "api-keys" {
-		if err := requireMethod(r, http.MethodPost); err != nil {
+		if err := core.RequireMethod(r, http.MethodPost); err != nil {
 			return err
 		}
 		var payload userAPIKeyBindPayload
-		if err := decodeJSON(r, &payload); err != nil {
+		if err := core.DecodeJSON(r, &payload); err != nil {
 			return err
 		}
-		summary, err := a.bindUserAPIKey(r.Context(), userID, payload)
+		summary, err := s.bindUserAPIKey(r.Context(), userID, payload)
 		if err != nil {
 			return err
 		}
-		writeJSON(w, http.StatusOK, summary)
+		core.WriteJSON(w, http.StatusOK, summary)
 		return nil
 	}
 	if len(parts) == 4 && parts[1] == "api-keys" && parts[3] == "quota" {
-		if err := requireMethod(r, http.MethodPut); err != nil {
+		if err := core.RequireMethod(r, http.MethodPut); err != nil {
 			return err
 		}
 		var payload apiKeyQuotaPayload
-		if err := decodeJSON(r, &payload); err != nil {
+		if err := core.DecodeJSON(r, &payload); err != nil {
 			return err
 		}
-		summary, err := a.updateAPIKeyQuota(r.Context(), userID, parts[2], payload.LimitUSD)
+		summary, err := s.updateAPIKeyQuota(r.Context(), userID, parts[2], payload.LimitUSD)
 		if err != nil {
 			return err
 		}
-		writeJSON(w, http.StatusOK, summary)
+		core.WriteJSON(w, http.StatusOK, summary)
 		return nil
 	}
 	if len(parts) == 3 && parts[1] == "api-keys" {
-		if err := requireMethod(r, http.MethodDelete); err != nil {
+		if err := core.RequireMethod(r, http.MethodDelete); err != nil {
 			return err
 		}
-		if err := a.unbindUserAPIKey(r.Context(), userID, parts[2]); err != nil {
+		if err := s.unbindUserAPIKey(r.Context(), userID, parts[2]); err != nil {
 			return err
 		}
-		writeNoContent(w)
+		core.WriteNoContent(w)
 		return nil
 	}
-	return notFoundError("Not Found")
+	return core.NotFoundError("Not Found")
 }
 
-func (a *App) handleCurrentUserAPIKeys(w http.ResponseWriter, r *http.Request) error {
-	user, err := a.readyUser(r.Context(), r)
+func (s *Service) handleCurrentUserAPIKeys(w http.ResponseWriter, r *http.Request) error {
+	user, err := s.rt.ReadyUser(r.Context(), r)
 	if err != nil {
 		return err
 	}
 	switch r.Method {
 	case http.MethodGet:
-		keys, err := a.currentUserAPIKeys(r.Context(), user)
+		keys, err := s.currentUserAPIKeys(r.Context(), user)
 		if err != nil {
 			return err
 		}
-		writeJSON(w, http.StatusOK, keys)
+		core.WriteJSON(w, http.StatusOK, keys)
 		return nil
 	case http.MethodPost:
 		var payload apiKeyPayload
-		if err := decodeJSON(r, &payload); err != nil {
+		if err := core.DecodeJSON(r, &payload); err != nil {
 			return err
 		}
-		summary, err := a.createAPIKeyForUser(r.Context(), user.ID, user.Username, payload)
+		summary, err := s.createAPIKeyForUser(r.Context(), user.ID, user.Username, payload)
 		if err != nil {
 			return err
 		}
-		writeJSON(w, http.StatusOK, summary)
+		core.WriteJSON(w, http.StatusOK, summary)
 		return nil
 	default:
-		return methodNotAllowed()
+		return core.MethodNotAllowed()
 	}
 }
 
-func (a *App) handleCurrentUserAPIKeyByHash(w http.ResponseWriter, r *http.Request) error {
-	user, err := a.readyUser(r.Context(), r)
+func (s *Service) handleCurrentUserAPIKeyByHash(w http.ResponseWriter, r *http.Request) error {
+	user, err := s.rt.ReadyUser(r.Context(), r)
 	if err != nil {
 		return err
 	}
-	parts := splitPath(r.URL.Path, "/api/api-keys/")
+	parts := core.SplitPath(r.URL.Path, "/api/api-keys/")
 	if len(parts) == 2 && parts[1] == "quota" {
-		if err := requireMethod(r, http.MethodPut); err != nil {
+		if err := core.RequireMethod(r, http.MethodPut); err != nil {
 			return err
 		}
 		var payload apiKeyQuotaPayload
-		if err := decodeJSON(r, &payload); err != nil {
+		if err := core.DecodeJSON(r, &payload); err != nil {
 			return err
 		}
-		summary, err := a.updateAPIKeyQuota(r.Context(), user.ID, parts[0], payload.LimitUSD)
+		summary, err := s.updateAPIKeyQuota(r.Context(), user.ID, parts[0], payload.LimitUSD)
 		if err != nil {
 			return err
 		}
-		writeJSON(w, http.StatusOK, summary)
+		core.WriteJSON(w, http.StatusOK, summary)
 		return nil
 	}
 	if len(parts) != 1 {
-		return notFoundError("API KEY 不存在")
+		return core.NotFoundError("API KEY 不存在")
 	}
 	apiKeyHash := parts[0]
 	if apiKeyHash == "" {
-		return notFoundError("API KEY 不存在")
+		return core.NotFoundError("API KEY 不存在")
 	}
 	switch r.Method {
 	case http.MethodPut:
 		var payload apiKeyPayload
-		if err := decodeJSON(r, &payload); err != nil {
+		if err := core.DecodeJSON(r, &payload); err != nil {
 			return err
 		}
-		summary, err := a.updateCurrentUserAPIKey(r.Context(), user, apiKeyHash, payload)
+		summary, err := s.updateCurrentUserAPIKey(r.Context(), user, apiKeyHash, payload)
 		if err != nil {
 			return err
 		}
-		writeJSON(w, http.StatusOK, summary)
+		core.WriteJSON(w, http.StatusOK, summary)
 		return nil
 	case http.MethodDelete:
-		if err := a.deleteCurrentUserAPIKey(r.Context(), user, apiKeyHash); err != nil {
+		if err := s.deleteCurrentUserAPIKey(r.Context(), user, apiKeyHash); err != nil {
 			return err
 		}
-		writeNoContent(w)
+		core.WriteNoContent(w)
 		return nil
 	default:
-		return methodNotAllowed()
+		return core.MethodNotAllowed()
 	}
 }
 
-func (a *App) listUsers(ctx context.Context) ([]UserSummaryResponse, error) {
-	if err := a.ensureUsersInitialized(ctx); err != nil {
+func (s *Service) listUsers(ctx context.Context) ([]UserSummaryResponse, error) {
+	if err := s.deps.Auth.EnsureUsersInitialized(ctx); err != nil {
 		return nil, err
 	}
-	users, err := a.allUsers(ctx)
+	users, err := s.allUsers(ctx)
 	if err != nil {
 		return nil, err
 	}
-	keys, err := a.keySummaries(ctx)
+	keys, err := s.keySummaries(ctx)
 	if err != nil {
 		return nil, err
 	}
-	usage, err := a.userUsageSummaries(ctx)
+	usage, err := s.userUsageSummaries(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -366,7 +365,7 @@ func (a *App) listUsers(ctx context.Context) ([]UserSummaryResponse, error) {
 			keysByUser[*key.UserID] = append(keysByUser[*key.UserID], key)
 		}
 	}
-	plansByUser, err := a.loadUserPlansBriefMap(ctx)
+	plansByUser, err := s.deps.LoadUserPlansBriefMap(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -378,78 +377,78 @@ func (a *App) listUsers(ctx context.Context) ([]UserSummaryResponse, error) {
 	return responses, nil
 }
 
-func (a *App) createUser(ctx context.Context, payload userPayload) (UserSummaryResponse, error) {
-	if err := a.ensureUsersInitialized(ctx); err != nil {
+func (s *Service) createUser(ctx context.Context, payload userPayload) (UserSummaryResponse, error) {
+	if err := s.deps.Auth.EnsureUsersInitialized(ctx); err != nil {
 		return UserSummaryResponse{}, err
 	}
 	username := strings.TrimSpace(payload.Username)
 	nickname := strings.TrimSpace(payload.Nickname)
 	if username == "" || nickname == "" {
-		return UserSummaryResponse{}, validationError("账号和昵称不能为空")
+		return UserSummaryResponse{}, core.ValidationError("账号和昵称不能为空")
 	}
 	if payload.Password == nil || strings.TrimSpace(*payload.Password) == "" {
-		return UserSummaryResponse{}, validationError("密码不能为空")
+		return UserSummaryResponse{}, core.ValidationError("密码不能为空")
 	}
-	if err := a.ensureUsernameAvailable(ctx, username, nil); err != nil {
+	if err := s.ensureUsernameAvailable(ctx, username, nil); err != nil {
 		return UserSummaryResponse{}, err
 	}
-	salt, err := createSalt()
+	salt, err := core.CreateSalt()
 	if err != nil {
 		return UserSummaryResponse{}, err
 	}
-	now := dbTime(time.Now())
-	result, err := a.db.ExecContext(ctx, `
+	now := core.DBTime(time.Now())
+	result, err := s.rt.DB.ExecContext(ctx, `
 		INSERT INTO users (username, password_hash, password_salt, is_admin, nickname, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
-	`, username, hashPassword(*payload.Password, salt), salt, payload.IsAdmin, nickname, now, now)
+	`, username, core.HashPassword(*payload.Password, salt), salt, payload.IsAdmin, nickname, now, now)
 	if err != nil {
 		return UserSummaryResponse{}, err
 	}
 	id, _ := result.LastInsertId()
-	user, err := a.getUser(ctx, int(id))
+	user, err := s.getUser(ctx, int(id))
 	if err != nil {
 		return UserSummaryResponse{}, err
 	}
 	return userSummaryResponse(user, nil, emptyUserUsageSummary(), nil), nil
 }
 
-func (a *App) updateUser(ctx context.Context, id int, payload userPayload) (UserSummaryResponse, error) {
-	user, err := a.getUser(ctx, id)
+func (s *Service) updateUser(ctx context.Context, id int, payload userPayload) (UserSummaryResponse, error) {
+	user, err := s.getUser(ctx, id)
 	if err != nil {
 		return UserSummaryResponse{}, err
 	}
 	username := strings.TrimSpace(payload.Username)
 	if username != user.Username {
-		return UserSummaryResponse{}, conflictError("账号不允许修改")
+		return UserSummaryResponse{}, core.ConflictError("账号不允许修改")
 	}
-	firstID, err := a.firstActiveUserID(ctx)
+	firstID, err := s.deps.Auth.FirstActiveUserID(ctx)
 	if err != nil {
 		return UserSummaryResponse{}, err
 	}
 	if firstID != nil && user.ID == *firstID && !payload.IsAdmin {
-		return UserSummaryResponse{}, conflictError("第一个管理员账号不能取消管理员权限")
+		return UserSummaryResponse{}, core.ConflictError("第一个管理员账号不能取消管理员权限")
 	}
 	nickname := strings.TrimSpace(payload.Nickname)
 	if nickname == "" {
-		return UserSummaryResponse{}, validationError("昵称不能为空")
+		return UserSummaryResponse{}, core.ValidationError("昵称不能为空")
 	}
 	if payload.Password != nil && strings.TrimSpace(*payload.Password) != "" {
-		salt, err := createSalt()
+		salt, err := core.CreateSalt()
 		if err != nil {
 			return UserSummaryResponse{}, err
 		}
-		_, err = a.db.ExecContext(ctx, `UPDATE users SET nickname = ?, is_admin = ?, password_hash = ?, password_salt = ?, updated_at = ? WHERE id = ?`, nickname, payload.IsAdmin, hashPassword(*payload.Password, salt), salt, dbTime(time.Now()), id)
+		_, err = s.rt.DB.ExecContext(ctx, `UPDATE users SET nickname = ?, is_admin = ?, password_hash = ?, password_salt = ?, updated_at = ? WHERE id = ?`, nickname, payload.IsAdmin, core.HashPassword(*payload.Password, salt), salt, core.DBTime(time.Now()), id)
 		if err != nil {
 			return UserSummaryResponse{}, err
 		}
 	} else {
-		_, err = a.db.ExecContext(ctx, `UPDATE users SET nickname = ?, is_admin = ?, updated_at = ? WHERE id = ?`, nickname, payload.IsAdmin, dbTime(time.Now()), id)
+		_, err = s.rt.DB.ExecContext(ctx, `UPDATE users SET nickname = ?, is_admin = ?, updated_at = ? WHERE id = ?`, nickname, payload.IsAdmin, core.DBTime(time.Now()), id)
 		if err != nil {
 			return UserSummaryResponse{}, err
 		}
 	}
-	a.bumpUsageRev()
-	users, err := a.listUsers(ctx)
+	s.rt.BumpUsageRev()
+	users, err := s.listUsers(ctx)
 	if err != nil {
 		return UserSummaryResponse{}, err
 	}
@@ -458,46 +457,46 @@ func (a *App) updateUser(ctx context.Context, id int, payload userPayload) (User
 			return item, nil
 		}
 	}
-	return UserSummaryResponse{}, notFoundError("用户不存在")
+	return UserSummaryResponse{}, core.NotFoundError("用户不存在")
 }
 
-func (a *App) disableUser(ctx context.Context, id int) error {
-	a.runtime().UsageMu.Lock()
-	defer a.runtime().UsageMu.Unlock()
-	user, err := a.getUser(ctx, id)
+func (s *Service) disableUser(ctx context.Context, id int) error {
+	s.rt.UsageMu.Lock()
+	defer s.rt.UsageMu.Unlock()
+	user, err := s.getUser(ctx, id)
 	if err != nil {
 		return err
 	}
 	if user.ID == 1 {
-		return conflictError("第一个用户不能禁用")
+		return core.ConflictError("第一个用户不能禁用")
 	}
-	keys, err := a.userAPIKeys(ctx, id)
+	keys, err := s.userAPIKeys(ctx, id)
 	if err != nil {
 		return err
 	}
 	for _, key := range keys {
-		if err := a.removeRemoteAPIKeyHash(ctx, key.APIKeyHash); err != nil {
+		if err := s.rt.RemoveRemoteAPIKeyHash(ctx, key.APIKeyHash); err != nil {
 			return err
 		}
 	}
-	_, err = a.db.ExecContext(ctx, `UPDATE users SET disabled_at = ?, updated_at = ? WHERE id = ?`, dbTime(time.Now()), dbTime(time.Now()), id)
+	_, err = s.rt.DB.ExecContext(ctx, `UPDATE users SET disabled_at = ?, updated_at = ? WHERE id = ?`, core.DBTime(time.Now()), core.DBTime(time.Now()), id)
 	if err == nil {
-		a.bumpRouterRulesAndPushAsync(ctx)
+		s.rt.NotifyRouterDirty(ctx)
 	}
 	return err
 }
 
-func (a *App) enableUser(ctx context.Context, id int) error {
-	a.runtime().UsageMu.Lock()
-	defer a.runtime().UsageMu.Unlock()
-	user, err := a.getUser(ctx, id)
+func (s *Service) enableUser(ctx context.Context, id int) error {
+	s.rt.UsageMu.Lock()
+	defer s.rt.UsageMu.Unlock()
+	user, err := s.getUser(ctx, id)
 	if err != nil {
 		return err
 	}
 	if user.DisabledAt == nil {
 		return nil
 	}
-	keys, err := a.userAPIKeys(ctx, id)
+	keys, err := s.userAPIKeys(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -506,7 +505,7 @@ func (a *App) enableUser(ctx context.Context, id int) error {
 			continue
 		}
 		if key.APIKey == nil {
-			return conflictError("存在无法恢复的 API KEY，请重新绑定后再启用")
+			return core.ConflictError("存在无法恢复的 API KEY，请重新绑定后再启用")
 		}
 	}
 	restored := []string{}
@@ -517,34 +516,34 @@ func (a *App) enableUser(ctx context.Context, id int) error {
 		if key.APIKey == nil {
 			continue
 		}
-		if err := a.addRemoteAPIKey(ctx, *key.APIKey); err != nil {
+		if err := s.rt.AddRemoteAPIKey(ctx, *key.APIKey); err != nil {
 			for _, hash := range restored {
-				_ = a.removeRemoteAPIKeyHash(ctx, hash)
+				_ = s.rt.RemoveRemoteAPIKeyHash(ctx, hash)
 			}
 			return err
 		}
 		restored = append(restored, key.APIKeyHash)
 	}
-	_, err = a.db.ExecContext(ctx, `UPDATE users SET disabled_at = NULL, updated_at = ? WHERE id = ?`, dbTime(time.Now()), id)
+	_, err = s.rt.DB.ExecContext(ctx, `UPDATE users SET disabled_at = NULL, updated_at = ? WHERE id = ?`, core.DBTime(time.Now()), id)
 	if err == nil {
-		a.bumpRouterRulesAndPushAsync(ctx)
+		s.rt.NotifyRouterDirty(ctx)
 	}
 	return err
 }
 
-func (a *App) bindUserAPIKey(ctx context.Context, userID int, payload userAPIKeyBindPayload) (UserApiKeySummary, error) {
-	a.runtime().UsageMu.Lock()
-	defer a.runtime().UsageMu.Unlock()
-	user, err := a.getActiveUser(ctx, userID)
+func (s *Service) bindUserAPIKey(ctx context.Context, userID int, payload userAPIKeyBindPayload) (UserApiKeySummary, error) {
+	s.rt.UsageMu.Lock()
+	defer s.rt.UsageMu.Unlock()
+	user, err := s.getActiveUser(ctx, userID)
 	if err != nil {
 		return UserApiKeySummary{}, err
 	}
-	if err := a.ensureUserQuotaReadyForKeys(ctx, user.ID); err != nil {
+	if err := s.ensureUserQuotaReadyForKeys(ctx, user.ID); err != nil {
 		return UserApiKeySummary{}, err
 	}
 	description := strings.TrimSpace(payload.Description)
 	if description == "" {
-		return UserApiKeySummary{}, validationError("API KEY 描述不能为空")
+		return UserApiKeySummary{}, core.ValidationError("API KEY 描述不能为空")
 	}
 	var apiKeyHash string
 	if payload.APIKeyHash != nil {
@@ -554,57 +553,57 @@ func (a *App) bindUserAPIKey(ctx context.Context, userID int, payload userAPIKey
 	if payload.APIKey != nil {
 		normalized := strings.TrimSpace(*payload.APIKey)
 		if normalized == "" {
-			return UserApiKeySummary{}, validationError("API KEY 不能为空")
+			return UserApiKeySummary{}, core.ValidationError("API KEY 不能为空")
 		}
 		apiKey = &normalized
-		calculated := hashAPIKey(normalized)
+		calculated := core.HashAPIKey(normalized)
 		if apiKeyHash != "" && calculated != apiKeyHash {
-			return UserApiKeySummary{}, conflictError("API KEY 与 API KEY 标识不匹配")
+			return UserApiKeySummary{}, core.ConflictError("API KEY 与 API KEY 标识不匹配")
 		}
 		apiKeyHash = calculated
 	}
 	if apiKeyHash == "" {
-		return UserApiKeySummary{}, validationError("API KEY 或 API KEY 标识不能为空")
+		return UserApiKeySummary{}, core.ValidationError("API KEY 或 API KEY 标识不能为空")
 	}
 	if apiKey == nil {
-		existing, err := a.getAPIKey(ctx, apiKeyHash)
+		existing, err := s.getAPIKey(ctx, apiKeyHash)
 		if err != nil {
-			return UserApiKeySummary{}, notFoundError("未找到完整 API KEY，请粘贴原始 API KEY")
+			return UserApiKeySummary{}, core.NotFoundError("未找到完整 API KEY，请粘贴原始 API KEY")
 		}
 		apiKey = existing.APIKey
 	}
 	if apiKey == nil {
-		return UserApiKeySummary{}, notFoundError("未找到完整 API KEY，请粘贴原始 API KEY")
+		return UserApiKeySummary{}, core.NotFoundError("未找到完整 API KEY，请粘贴原始 API KEY")
 	}
-	if err := a.upsertUserAPIKey(ctx, user.ID, apiKeyHash, *apiKey, description); err != nil {
+	if err := s.upsertUserAPIKey(ctx, user.ID, apiKeyHash, *apiKey, description); err != nil {
 		return UserApiKeySummary{}, err
 	}
-	a.bumpUsageRev()
-	a.bumpRouterRulesAndPushAsync(ctx)
-	return a.keySummaryByHash(ctx, apiKeyHash, nil)
+	s.rt.BumpUsageRev()
+	s.rt.NotifyRouterDirty(ctx)
+	return s.keySummaryByHash(ctx, apiKeyHash, nil)
 }
 
-func (a *App) unbindUserAPIKey(ctx context.Context, userID int, apiKeyHash string) error {
-	a.runtime().UsageMu.Lock()
-	defer a.runtime().UsageMu.Unlock()
-	return a.removeUserAPIKey(ctx, userID, apiKeyHash)
+func (s *Service) unbindUserAPIKey(ctx context.Context, userID int, apiKeyHash string) error {
+	s.rt.UsageMu.Lock()
+	defer s.rt.UsageMu.Unlock()
+	return s.removeUserAPIKey(ctx, userID, apiKeyHash)
 }
 
 // Quota identities and old hash aliases survive removal of the active binding.
-func (a *App) removeUserAPIKey(ctx context.Context, userID int, apiKeyHash string) error {
-	existing, err := a.getAPIKey(ctx, apiKeyHash)
+func (s *Service) removeUserAPIKey(ctx context.Context, userID int, apiKeyHash string) error {
+	existing, err := s.getAPIKey(ctx, apiKeyHash)
 	if err != nil {
 		return err
 	}
 	if existing.UserID != userID {
-		return notFoundError("API KEY 不存在")
+		return core.NotFoundError("API KEY 不存在")
 	}
-	cfg, err := a.apiKeySyncConfig(ctx)
+	cfg, err := s.rt.APIKeySyncConfig(ctx)
 	if err != nil {
 		return err
 	}
-	err = a.withAPIKeyTransaction(ctx, func(tx *sql.Tx) (func(context.Context) error, error) {
-		undo, err := a.removeRemoteAPIKeyForMutation(ctx, cfg, apiKeyHash)
+	err = s.withAPIKeyTransaction(ctx, func(tx *sql.Tx) (func(context.Context) error, error) {
+		undo, err := s.removeRemoteAPIKeyForMutation(ctx, cfg, apiKeyHash)
 		if err != nil {
 			return undo, err
 		}
@@ -614,14 +613,14 @@ func (a *App) removeUserAPIKey(ctx context.Context, userID int, apiKeyHash strin
 		return undo, nil
 	})
 	if err == nil {
-		a.bumpUsageRev()
-		a.bumpRouterRulesAndPushAsync(ctx)
+		s.rt.BumpUsageRev()
+		s.rt.NotifyRouterDirty(ctx)
 	}
 	return err
 }
 
-func (a *App) currentUserAPIKeys(ctx context.Context, user *AuthUser) ([]UserApiKeySummary, error) {
-	keys, err := a.keySummaries(ctx)
+func (s *Service) currentUserAPIKeys(ctx context.Context, user *core.AuthUser) ([]UserApiKeySummary, error) {
+	keys, err := s.keySummaries(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -636,27 +635,27 @@ func (a *App) currentUserAPIKeys(ctx context.Context, user *AuthUser) ([]UserApi
 	return result, nil
 }
 
-func (a *App) deleteCurrentUserAPIKey(ctx context.Context, user *AuthUser, apiKeyHash string) error {
-	a.runtime().UsageMu.Lock()
-	defer a.runtime().UsageMu.Unlock()
-	return a.removeUserAPIKey(ctx, user.ID, apiKeyHash)
+func (s *Service) deleteCurrentUserAPIKey(ctx context.Context, user *core.AuthUser, apiKeyHash string) error {
+	s.rt.UsageMu.Lock()
+	defer s.rt.UsageMu.Unlock()
+	return s.removeUserAPIKey(ctx, user.ID, apiKeyHash)
 }
 
-func (a *App) upsertUserAPIKey(ctx context.Context, userID int, apiKeyHash, apiKey, description string) error {
-	now := dbTime(time.Now())
-	status, err := a.apiKeyQuotaStatus(ctx, apiKeyHash)
+func (s *Service) upsertUserAPIKey(ctx context.Context, userID int, apiKeyHash, apiKey, description string) error {
+	now := core.DBTime(time.Now())
+	status, err := s.apiKeyQuotaStatus(ctx, apiKeyHash)
 	if err != nil {
 		return err
 	}
-	var cfg AppConfig
+	var cfg core.AppConfig
 	if status.Exhausted {
-		cfg, err = a.apiKeySyncConfig(ctx)
+		cfg, err = s.rt.APIKeySyncConfig(ctx)
 		if err != nil {
 			return err
 		}
 	}
-	return a.withAPIKeyTransaction(ctx, func(tx *sql.Tx) (func(context.Context) error, error) {
-		if _, err := a.ensureAPIKeyQuotaTx(ctx, tx, apiKeyHash); err != nil {
+	return s.withAPIKeyTransaction(ctx, func(tx *sql.Tx) (func(context.Context) error, error) {
+		if _, err := s.ensureAPIKeyQuotaTx(ctx, tx, apiKeyHash); err != nil {
 			return nil, err
 		}
 		_, err := tx.ExecContext(ctx, `
@@ -673,13 +672,13 @@ func (a *App) upsertUserAPIKey(ctx context.Context, userID int, apiKeyHash, apiK
 			return nil, err
 		}
 		if status.Exhausted {
-			return a.removeRemoteAPIKeyForMutation(ctx, cfg, apiKeyHash)
+			return s.removeRemoteAPIKeyForMutation(ctx, cfg, apiKeyHash)
 		}
 		return nil, nil
 	})
 }
 
-func (a *App) generateUniqueAPIKey(ctx context.Context) (string, error) {
+func (s *Service) generateUniqueAPIKey(ctx context.Context) (string, error) {
 	for i := 0; i < 10; i++ {
 		var builder strings.Builder
 		builder.WriteString(generatedAPIKeyPrefix)
@@ -692,26 +691,26 @@ func (a *App) generateUniqueAPIKey(ctx context.Context) (string, error) {
 		}
 		apiKey := builder.String()
 		var count int
-		if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_api_keys WHERE api_key_hash = ?`, hashAPIKey(apiKey)).Scan(&count); err != nil {
+		if err := s.rt.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_api_keys WHERE api_key_hash = ?`, core.HashAPIKey(apiKey)).Scan(&count); err != nil {
 			return "", err
 		}
 		if count == 0 {
 			return apiKey, nil
 		}
 	}
-	return "", conflictError("生成 API KEY 失败，请重试")
+	return "", core.ConflictError("生成 API KEY 失败，请重试")
 }
 
 const userSelectColumns = `id, username, is_admin, nickname, CAST(disabled_at AS TEXT), password_hash, password_salt,
 	CAST(created_at AS TEXT), CAST(updated_at AS TEXT)`
 
-func (a *App) allUsers(ctx context.Context) ([]UserRecord, error) {
-	rows, err := a.db.QueryContext(ctx, `SELECT `+userSelectColumns+` FROM users ORDER BY id`)
+func (s *Service) allUsers(ctx context.Context) ([]core.UserRecord, error) {
+	rows, err := s.rt.DB.QueryContext(ctx, `SELECT `+userSelectColumns+` FROM users ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var users []UserRecord
+	var users []core.UserRecord
 	for rows.Next() {
 		user, err := scanUser(rows)
 		if err != nil {
@@ -726,59 +725,59 @@ type userScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanUser(scanner userScanner) (UserRecord, error) {
-	var user UserRecord
+func scanUser(scanner userScanner) (core.UserRecord, error) {
+	var user core.UserRecord
 	var disabledAt, passwordHash, passwordSalt, createdAt, updatedAt sql.NullString
 	err := scanner.Scan(
 		&user.ID, &user.Username, &user.IsAdmin, &user.Nickname, &disabledAt,
 		&passwordHash, &passwordSalt, &createdAt, &updatedAt,
 	)
 	if err != nil {
-		return UserRecord{}, err
+		return core.UserRecord{}, err
 	}
-	user.DisabledAt = timePtr(disabledAt)
-	user.PasswordHash = nullableString(passwordHash)
-	user.PasswordSalt = nullableString(passwordSalt)
-	if parsed, ok := parseDBTime(createdAt.String); ok {
+	user.DisabledAt = core.TimePtr(disabledAt)
+	user.PasswordHash = core.NullableString(passwordHash)
+	user.PasswordSalt = core.NullableString(passwordSalt)
+	if parsed, ok := core.ParseDBTime(createdAt.String); ok {
 		user.CreatedAt = parsed
 	}
-	if parsed, ok := parseDBTime(updatedAt.String); ok {
+	if parsed, ok := core.ParseDBTime(updatedAt.String); ok {
 		user.UpdatedAt = parsed
 	}
 	return user, nil
 }
 
-func (a *App) getUser(ctx context.Context, id int) (UserRecord, error) {
-	row := a.db.QueryRowContext(ctx, `SELECT `+userSelectColumns+` FROM users WHERE id = ?`, id)
+func (s *Service) getUser(ctx context.Context, id int) (core.UserRecord, error) {
+	row := s.rt.DB.QueryRowContext(ctx, `SELECT `+userSelectColumns+` FROM users WHERE id = ?`, id)
 	user, err := scanUser(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return UserRecord{}, notFoundError("用户不存在")
+			return core.UserRecord{}, core.NotFoundError("用户不存在")
 		}
-		return UserRecord{}, err
+		return core.UserRecord{}, err
 	}
 	return user, nil
 }
 
-func (a *App) userByUsername(ctx context.Context, username string) (UserRecord, error) {
-	row := a.db.QueryRowContext(ctx, `SELECT `+userSelectColumns+` FROM users WHERE username = ?`, username)
+func (s *Service) userByUsername(ctx context.Context, username string) (core.UserRecord, error) {
+	row := s.rt.DB.QueryRowContext(ctx, `SELECT `+userSelectColumns+` FROM users WHERE username = ?`, username)
 	return scanUser(row)
 }
 
-func (a *App) getActiveUser(ctx context.Context, id int) (UserRecord, error) {
-	user, err := a.getUser(ctx, id)
+func (s *Service) getActiveUser(ctx context.Context, id int) (core.UserRecord, error) {
+	user, err := s.getUser(ctx, id)
 	if err != nil {
-		return UserRecord{}, err
+		return core.UserRecord{}, err
 	}
 	if user.DisabledAt != nil {
-		return UserRecord{}, conflictError("用户已禁用")
+		return core.UserRecord{}, core.ConflictError("用户已禁用")
 	}
 	return user, nil
 }
 
-func (a *App) ensureUsernameAvailable(ctx context.Context, username string, exceptID *int) error {
+func (s *Service) ensureUsernameAvailable(ctx context.Context, username string, exceptID *int) error {
 	var id int
-	err := a.db.QueryRowContext(ctx, `SELECT id FROM users WHERE username = ?`, username).Scan(&id)
+	err := s.rt.DB.QueryRowContext(ctx, `SELECT id FROM users WHERE username = ?`, username).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -786,13 +785,13 @@ func (a *App) ensureUsernameAvailable(ctx context.Context, username string, exce
 		return err
 	}
 	if exceptID == nil || id != *exceptID {
-		return conflictError("账号已存在")
+		return core.ConflictError("账号已存在")
 	}
 	return nil
 }
 
-func (a *App) userAPIKeys(ctx context.Context, userID int) ([]UserAPIKey, error) {
-	rows, err := a.db.QueryContext(ctx, `SELECT api_key_hash, user_id, api_key, description, CAST(created_at AS TEXT), CAST(updated_at AS TEXT) FROM user_api_keys WHERE user_id = ? ORDER BY created_at, api_key_hash`, userID)
+func (s *Service) userAPIKeys(ctx context.Context, userID int) ([]UserAPIKey, error) {
+	rows, err := s.rt.DB.QueryContext(ctx, `SELECT api_key_hash, user_id, api_key, description, CAST(created_at AS TEXT), CAST(updated_at AS TEXT) FROM user_api_keys WHERE user_id = ? ORDER BY created_at, api_key_hash`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -803,7 +802,7 @@ func (a *App) userAPIKeys(ctx context.Context, userID int) ([]UserAPIKey, error)
 		return nil, err
 	}
 	for i := range keys {
-		keys[i].Quota, err = a.apiKeyQuotaStatus(ctx, keys[i].APIKeyHash)
+		keys[i].Quota, err = s.apiKeyQuotaStatus(ctx, keys[i].APIKeyHash)
 		if err != nil {
 			return nil, err
 		}
@@ -811,8 +810,8 @@ func (a *App) userAPIKeys(ctx context.Context, userID int) ([]UserAPIKey, error)
 	return keys, nil
 }
 
-func (a *App) getAPIKey(ctx context.Context, apiKeyHash string) (UserAPIKey, error) {
-	rows, err := a.db.QueryContext(ctx, `SELECT api_key_hash, user_id, api_key, description, CAST(created_at AS TEXT), CAST(updated_at AS TEXT) FROM user_api_keys WHERE api_key_hash = ?`, apiKeyHash)
+func (s *Service) getAPIKey(ctx context.Context, apiKeyHash string) (UserAPIKey, error) {
+	rows, err := s.rt.DB.QueryContext(ctx, `SELECT api_key_hash, user_id, api_key, description, CAST(created_at AS TEXT), CAST(updated_at AS TEXT) FROM user_api_keys WHERE api_key_hash = ?`, apiKeyHash)
 	if err != nil {
 		return UserAPIKey{}, err
 	}
@@ -823,9 +822,9 @@ func (a *App) getAPIKey(ctx context.Context, apiKeyHash string) (UserAPIKey, err
 		return UserAPIKey{}, err
 	}
 	if len(keys) == 0 {
-		return UserAPIKey{}, notFoundError("API KEY 不存在")
+		return UserAPIKey{}, core.NotFoundError("API KEY 不存在")
 	}
-	keys[0].Quota, err = a.apiKeyQuotaStatus(ctx, keys[0].APIKeyHash)
+	keys[0].Quota, err = s.apiKeyQuotaStatus(ctx, keys[0].APIKeyHash)
 	if err != nil {
 		return UserAPIKey{}, err
 	}
@@ -840,16 +839,16 @@ func scanAPIKeys(rows *sql.Rows) ([]UserAPIKey, error) {
 		if err := rows.Scan(&key.APIKeyHash, &key.UserID, &apiKey, &key.Description, &createdAt, &updatedAt); err != nil {
 			return nil, err
 		}
-		key.APIKey = nullableString(apiKey)
-		key.CreatedAt = timePtr(createdAt)
-		key.UpdatedAt = timePtr(updatedAt)
+		key.APIKey = core.NullableString(apiKey)
+		key.CreatedAt = core.TimePtr(createdAt)
+		key.UpdatedAt = core.TimePtr(updatedAt)
 		keys = append(keys, key)
 	}
 	return keys, rows.Err()
 }
 
-func (a *App) keySummaries(ctx context.Context) ([]UserApiKeySummary, error) {
-	rows, err := a.db.QueryContext(ctx, `
+func (s *Service) keySummaries(ctx context.Context) ([]UserApiKeySummary, error) {
+	rows, err := s.rt.DB.QueryContext(ctx, `
 		SELECT k.api_key_hash, k.user_id, k.api_key, k.description, CAST(k.created_at AS TEXT), CAST(k.updated_at AS TEXT),
 		       u.nickname, u.username
 		FROM user_api_keys k
@@ -867,9 +866,9 @@ func (a *App) keySummaries(ctx context.Context) ([]UserApiKeySummary, error) {
 		if err := rows.Scan(&summary.APIKeyHash, &userID, &apiKey, &summary.Description, &createdAt, &updatedAt, &nickname, &username); err != nil {
 			return nil, err
 		}
-		summary.APIKey = nullableString(apiKey)
-		summary.CreatedAt = timePtr(createdAt)
-		summary.UpdatedAt = timePtr(updatedAt)
+		summary.APIKey = core.NullableString(apiKey)
+		summary.CreatedAt = core.TimePtr(createdAt)
+		summary.UpdatedAt = core.TimePtr(updatedAt)
 		summary.UserID = &userID
 		if username.Valid {
 			label := strings.TrimSpace(nickname.String)
@@ -887,7 +886,7 @@ func (a *App) keySummaries(ctx context.Context) ([]UserApiKeySummary, error) {
 	}
 	rows.Close()
 	for i := range summaries {
-		summaries[i].Quota, err = a.apiKeyQuotaStatus(ctx, summaries[i].APIKeyHash)
+		summaries[i].Quota, err = s.apiKeyQuotaStatus(ctx, summaries[i].APIKeyHash)
 		if err != nil {
 			return nil, err
 		}
@@ -905,8 +904,8 @@ func (a *App) keySummaries(ctx context.Context) ([]UserApiKeySummary, error) {
 	return summaries, nil
 }
 
-func (a *App) keySummaryByHash(ctx context.Context, apiKeyHash string, fullKey *string) (UserApiKeySummary, error) {
-	summaries, err := a.keySummaries(ctx)
+func (s *Service) keySummaryByHash(ctx context.Context, apiKeyHash string, fullKey *string) (UserApiKeySummary, error) {
+	summaries, err := s.keySummaries(ctx)
 	if err != nil {
 		return UserApiKeySummary{}, err
 	}
@@ -918,7 +917,7 @@ func (a *App) keySummaryByHash(ctx context.Context, apiKeyHash string, fullKey *
 			return summary, nil
 		}
 	}
-	return UserApiKeySummary{}, notFoundError("API KEY 不存在")
+	return UserApiKeySummary{}, core.NotFoundError("API KEY 不存在")
 }
 
 type userUsageSummary struct {
@@ -948,8 +947,8 @@ func emptyUserUsageSummary() userUsageSummary {
 	return userUsageSummary{Providers: []string{}, Models: []string{}}
 }
 
-func (a *App) userUsageSummaries(ctx context.Context) (map[string]userUsageSummary, error) {
-	return a.streamUserUsageSummaries(ctx)
+func (s *Service) userUsageSummaries(ctx context.Context) (map[string]userUsageSummary, error) {
+	return s.streamUserUsageSummaries(ctx)
 }
 
 func appendUniqueString(items *[]string, seen map[string]bool, value *string) {
@@ -964,7 +963,7 @@ func appendUniqueString(items *[]string, seen map[string]bool, value *string) {
 	*items = append(*items, normalized)
 }
 
-func displayUserName(user UserRecord) string {
+func displayUserName(user core.UserRecord) string {
 	if strings.TrimSpace(user.Nickname) != "" {
 		return strings.TrimSpace(user.Nickname)
 	}
@@ -974,12 +973,12 @@ func displayUserName(user UserRecord) string {
 	return "未知用户"
 }
 
-func userSummaryResponse(user UserRecord, keys []UserApiKeySummary, usage userUsageSummary, plans []UserPlanBrief) UserSummaryResponse {
+func userSummaryResponse(user core.UserRecord, keys []UserApiKeySummary, usage userUsageSummary, plans []core.UserPlanBrief) UserSummaryResponse {
 	if usage.Providers == nil {
 		usage = emptyUserUsageSummary()
 	}
 	if plans == nil {
-		plans = []UserPlanBrief{}
+		plans = []core.UserPlanBrief{}
 	}
 	return UserSummaryResponse{
 		ID:                    user.ID,

@@ -1,6 +1,7 @@
-package app
+package users
 
 import (
+	"cpa-pool/backend/internal/app/core"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -15,25 +16,25 @@ const maxAPIKeyLength = 400
 func normalizeCustomAPIKey(value string) (string, error) {
 	value = strings.TrimSpace(value)
 	if len(value) > maxAPIKeyLength {
-		return "", validationError("API KEY 不能超过 400 个字符")
+		return "", core.ValidationError("API KEY 不能超过 400 个字符")
 	}
 	for _, char := range value {
 		if char < '!' || char > '~' {
-			return "", validationError("API KEY 只能包含可见 ASCII 字符，不能包含空格或控制字符")
+			return "", core.ValidationError("API KEY 只能包含可见 ASCII 字符，不能包含空格或控制字符")
 		}
 	}
 	return value, nil
 }
 
-func (a *App) createAPIKeyForUser(ctx context.Context, userID int, username string, payload apiKeyPayload) (UserApiKeySummary, error) {
-	a.runtime().UsageMu.Lock()
-	defer a.runtime().UsageMu.Unlock()
-	limit, err := normalizedQuotaAmount(payload.LimitUSD)
+func (s *Service) createAPIKeyForUser(ctx context.Context, userID int, username string, payload apiKeyPayload) (UserApiKeySummary, error) {
+	s.rt.UsageMu.Lock()
+	defer s.rt.UsageMu.Unlock()
+	limit, err := core.NormalizedQuotaAmount(payload.LimitUSD)
 	if err != nil {
 		return UserApiKeySummary{}, err
 	}
 	if payload.Description == nil || strings.TrimSpace(*payload.Description) == "" {
-		return UserApiKeySummary{}, validationError("API KEY 描述不能为空")
+		return UserApiKeySummary{}, core.ValidationError("API KEY 描述不能为空")
 	}
 	description := strings.TrimSpace(*payload.Description)
 	apiKey, err := normalizeCustomAPIKey(payload.APIKey)
@@ -41,30 +42,30 @@ func (a *App) createAPIKeyForUser(ctx context.Context, userID int, username stri
 		return UserApiKeySummary{}, err
 	}
 	custom := apiKey != ""
-	if _, err := a.getActiveUser(ctx, userID); err != nil {
+	if _, err := s.getActiveUser(ctx, userID); err != nil {
 		return UserApiKeySummary{}, err
 	}
-	if err := a.ensureUserQuotaReadyForKeys(ctx, userID); err != nil {
+	if err := s.ensureUserQuotaReadyForKeys(ctx, userID); err != nil {
 		return UserApiKeySummary{}, err
 	}
 	if !custom {
-		apiKey, err = a.generateUniqueAPIKey(ctx)
+		apiKey, err = s.generateUniqueAPIKey(ctx)
 		if err != nil {
 			return UserApiKeySummary{}, err
 		}
 	}
-	cfg, err := a.apiKeySyncConfig(ctx)
+	cfg, err := s.rt.APIKeySyncConfig(ctx)
 	if err != nil {
 		return UserApiKeySummary{}, err
 	}
-	apiKeyHash := hashAPIKey(apiKey)
-	err = a.withAPIKeyTransaction(ctx, func(tx *sql.Tx) (func(context.Context) error, error) {
-		now := dbTime(time.Now())
-		quotaID, err := a.ensureAPIKeyQuotaTx(ctx, tx, apiKeyHash)
+	apiKeyHash := core.HashAPIKey(apiKey)
+	err = s.withAPIKeyTransaction(ctx, func(tx *sql.Tx) (func(context.Context) error, error) {
+		now := core.DBTime(time.Now())
+		quotaID, err := s.ensureAPIKeyQuotaTx(ctx, tx, apiKeyHash)
 		if err != nil {
 			return nil, err
 		}
-		if err := a.setAPIKeyLimitTx(ctx, tx, quotaID, limit); err != nil {
+		if err := s.setAPIKeyLimitTx(ctx, tx, quotaID, limit); err != nil {
 			return nil, err
 		}
 		result, err := tx.ExecContext(ctx, `
@@ -77,7 +78,7 @@ func (a *App) createAPIKeyForUser(ctx context.Context, userID int, username stri
 		if affected, err := result.RowsAffected(); err != nil {
 			return nil, err
 		} else if affected == 0 {
-			return nil, conflictError("API KEY 已存在，请使用其他值")
+			return nil, core.ConflictError("API KEY 已存在，请使用其他值")
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE users SET updated_at = ? WHERE id = ?`, now, userID); err != nil {
 			return nil, err
@@ -87,40 +88,40 @@ func (a *App) createAPIKeyForUser(ctx context.Context, userID int, username stri
 			return nil, err
 		}
 		if exhausted {
-			return a.removeRemoteAPIKeyForMutation(ctx, cfg, apiKeyHash)
+			return s.removeRemoteAPIKeyForMutation(ctx, cfg, apiKeyHash)
 		}
 		if custom {
-			return a.replaceRemoteAPIKey(ctx, cfg, "", apiKey)
+			return s.rt.ReplaceRemoteAPIKey(ctx, cfg, "", apiKey)
 		}
-		if err := a.addRemoteAPIKeyWithConfig(ctx, cfg, apiKey); err != nil {
+		if err := s.rt.AddRemoteAPIKeyWithConfig(ctx, cfg, apiKey); err != nil {
 			return nil, err
 		}
 		return func(rollbackCtx context.Context) error {
-			return a.removeRemoteAPIKeyHashWithConfig(rollbackCtx, cfg, apiKeyHash)
+			return s.rt.RemoveRemoteAPIKeyHashWithConfig(rollbackCtx, cfg, apiKeyHash)
 		}, nil
 	})
 	if err != nil {
 		return UserApiKeySummary{}, err
 	}
-	a.bumpUsageRev()
-	a.bumpRouterRulesAndPushAsync(ctx)
-	summary, err := a.keySummaryByHash(ctx, apiKeyHash, &apiKey)
+	s.rt.BumpUsageRev()
+	s.rt.NotifyRouterDirty(ctx)
+	summary, err := s.keySummaryByHash(ctx, apiKeyHash, &apiKey)
 	summary.UserName = &username
 	return summary, err
 }
 
-func (a *App) updateCurrentUserAPIKey(ctx context.Context, user *AuthUser, apiKeyHash string, payload apiKeyPayload) (UserApiKeySummary, error) {
-	a.runtime().UsageMu.Lock()
-	defer a.runtime().UsageMu.Unlock()
-	existing, err := a.getAPIKey(ctx, apiKeyHash)
+func (s *Service) updateCurrentUserAPIKey(ctx context.Context, user *core.AuthUser, apiKeyHash string, payload apiKeyPayload) (UserApiKeySummary, error) {
+	s.rt.UsageMu.Lock()
+	defer s.rt.UsageMu.Unlock()
+	existing, err := s.getAPIKey(ctx, apiKeyHash)
 	if err != nil {
 		return UserApiKeySummary{}, err
 	}
 	if existing.UserID != user.ID {
-		return UserApiKeySummary{}, notFoundError("API KEY 不存在")
+		return UserApiKeySummary{}, core.NotFoundError("API KEY 不存在")
 	}
 	if payload.Description != nil && strings.TrimSpace(*payload.Description) == "" {
-		return UserApiKeySummary{}, validationError("API KEY 描述不能为空")
+		return UserApiKeySummary{}, core.ValidationError("API KEY 描述不能为空")
 	}
 	apiKey, err := normalizeCustomAPIKey(payload.APIKey)
 	if err != nil {
@@ -128,24 +129,24 @@ func (a *App) updateCurrentUserAPIKey(ctx context.Context, user *AuthUser, apiKe
 	}
 	nextHash := apiKeyHash
 	if apiKey != "" {
-		nextHash = hashAPIKey(apiKey)
+		nextHash = core.HashAPIKey(apiKey)
 	}
 	changingKey := nextHash != apiKeyHash
-	var cfg AppConfig
+	var cfg core.AppConfig
 	if changingKey {
-		if err := a.ensureUserQuotaReadyForKeys(ctx, user.ID); err != nil {
+		if err := s.ensureUserQuotaReadyForKeys(ctx, user.ID); err != nil {
 			return UserApiKeySummary{}, err
 		}
-		cfg, err = a.apiKeySyncConfig(ctx)
+		cfg, err = s.rt.APIKeySyncConfig(ctx)
 		if err != nil {
 			return UserApiKeySummary{}, err
 		}
 	}
-	err = a.withAPIKeyTransaction(ctx, func(tx *sql.Tx) (func(context.Context) error, error) {
+	err = s.withAPIKeyTransaction(ctx, func(tx *sql.Tx) (func(context.Context) error, error) {
 		var description string
 		err := tx.QueryRowContext(ctx, `SELECT description FROM user_api_keys WHERE user_id = ? AND api_key_hash = ?`, user.ID, apiKeyHash).Scan(&description)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, notFoundError("API KEY 不存在")
+			return nil, core.NotFoundError("API KEY 不存在")
 		}
 		if err != nil {
 			return nil, err
@@ -153,16 +154,16 @@ func (a *App) updateCurrentUserAPIKey(ctx context.Context, user *AuthUser, apiKe
 		if payload.Description != nil {
 			description = strings.TrimSpace(*payload.Description)
 		}
-		now := dbTime(time.Now())
+		now := core.DBTime(time.Now())
 		if changingKey {
 			var count int
 			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_api_keys WHERE api_key_hash = ?`, nextHash).Scan(&count); err != nil {
 				return nil, err
 			}
 			if count != 0 {
-				return nil, conflictError("API KEY 已存在，请使用其他值")
+				return nil, core.ConflictError("API KEY 已存在，请使用其他值")
 			}
-			if err := a.rotateAPIKeyQuotaTx(ctx, tx, apiKeyHash, nextHash); err != nil {
+			if err := s.rotateAPIKeyQuotaTx(ctx, tx, apiKeyHash, nextHash); err != nil {
 				return nil, err
 			}
 			_, err = tx.ExecContext(ctx, `UPDATE user_api_keys SET api_key_hash = ?, api_key = ?, description = ?, updated_at = ? WHERE user_id = ? AND api_key_hash = ?`, nextHash, apiKey, description, now, user.ID, apiKeyHash)
@@ -177,36 +178,36 @@ func (a *App) updateCurrentUserAPIKey(ctx context.Context, user *AuthUser, apiKe
 		}
 		if changingKey {
 			if existing.Quota.Exhausted {
-				return a.removeRemoteAPIKeyForMutation(ctx, cfg, apiKeyHash)
+				return s.removeRemoteAPIKeyForMutation(ctx, cfg, apiKeyHash)
 			}
-			return a.replaceRemoteAPIKey(ctx, cfg, apiKeyHash, apiKey)
+			return s.rt.ReplaceRemoteAPIKey(ctx, cfg, apiKeyHash, apiKey)
 		}
 		return nil, nil
 	})
 	if err != nil {
 		return UserApiKeySummary{}, err
 	}
-	a.bumpUsageRev()
+	s.rt.BumpUsageRev()
 	if changingKey {
-		a.bumpRouterRulesAndPushAsync(ctx)
+		s.rt.NotifyRouterDirty(ctx)
 	}
-	summary, err := a.keySummaryByHash(ctx, nextHash, nil)
+	summary, err := s.keySummaryByHash(ctx, nextHash, nil)
 	name := user.Username
 	summary.UserName = &name
 	return summary, err
 }
 
 // Only remote operations are performed here: the caller may own the sole DB connection.
-func (a *App) removeRemoteAPIKeyForMutation(ctx context.Context, cfg AppConfig, hash string) (func(context.Context) error, error) {
-	a.runtime().RemoteKeysMu.Lock()
-	defer a.runtime().RemoteKeysMu.Unlock()
-	keys, err := a.remoteAPIKeys(ctx, cfg)
+func (s *Service) removeRemoteAPIKeyForMutation(ctx context.Context, cfg core.AppConfig, hash string) (func(context.Context) error, error) {
+	s.rt.RemoteKeysMu.Lock()
+	defer s.rt.RemoteKeysMu.Unlock()
+	keys, err := s.rt.RemoteAPIKeys(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
 	next := make([]string, 0, len(keys))
 	for _, key := range keys {
-		if hashAPIKey(key) != hash {
+		if core.HashAPIKey(key) != hash {
 			next = append(next, key)
 		}
 	}
@@ -214,17 +215,17 @@ func (a *App) removeRemoteAPIKeyForMutation(ctx context.Context, cfg AppConfig, 
 		return nil, nil
 	}
 	undo := func(rollbackCtx context.Context) error {
-		a.runtime().RemoteKeysMu.Lock()
-		defer a.runtime().RemoteKeysMu.Unlock()
-		return a.putRemoteAPIKeys(rollbackCtx, cfg, keys)
+		s.rt.RemoteKeysMu.Lock()
+		defer s.rt.RemoteKeysMu.Unlock()
+		return s.rt.PutRemoteAPIKeys(rollbackCtx, cfg, keys)
 	}
-	return undo, a.putRemoteAPIKeys(ctx, cfg, next)
+	return undo, s.rt.PutRemoteAPIKeys(ctx, cfg, next)
 }
 
 // Hold the single SQLite connection through sync and compensation so another
-// local mutation cannot race a rollback. Callbacks must use tx, not a.db.
-func (a *App) withAPIKeyTransaction(ctx context.Context, mutate func(*sql.Tx) (func(context.Context) error, error)) error {
-	conn, err := a.db.Conn(ctx)
+// local mutation cannot race a rollback. Callbacks must use tx, not s.rt.DB.
+func (s *Service) withAPIKeyTransaction(ctx context.Context, mutate func(*sql.Tx) (func(context.Context) error, error)) error {
+	conn, err := s.rt.DB.Conn(ctx)
 	if err != nil {
 		return err
 	}
@@ -248,11 +249,11 @@ func (a *App) withAPIKeyTransaction(ctx context.Context, mutate func(*sql.Tx) (f
 	}
 	_ = tx.Rollback()
 	if undoRemote != nil {
-		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), apiKeySyncTimeout)
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), core.APIKeySyncTimeout)
 		defer cancel()
 		if rollbackErr := undoRemote(rollbackCtx); rollbackErr != nil {
 			log.Printf("API key sync rollback failed: %v", rollbackErr)
-			return validationError("API KEY 保存失败，且 CPA 回滚失败，请联系管理员检查密钥配置")
+			return core.ValidationError("API KEY 保存失败，且 CPA 回滚失败，请联系管理员检查密钥配置")
 		}
 	}
 	return err

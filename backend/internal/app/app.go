@@ -18,6 +18,7 @@ import (
 	"cpa-pool/backend/internal/app/pricing"
 	"cpa-pool/backend/internal/app/providers"
 	"cpa-pool/backend/internal/app/usage"
+	"cpa-pool/backend/internal/app/users"
 	"cpa-pool/backend/internal/app/web"
 	"cpa-pool/backend/internal/pool"
 	"cpa-pool/backend/internal/pricecatalog"
@@ -55,6 +56,23 @@ type (
 	UsageSnapshotRunner       = usage.UsageSnapshotRunner
 	usageRedactionOptions     = usage.RedactionOptions
 	usageAccessScope          = usage.AccessScope
+	UserRecord                = core.UserRecord
+	UserPlanBrief             = core.UserPlanBrief
+	AvailableModelSource      = core.AvailableModelSource
+	AvailableModelPrice       = core.AvailableModelPrice
+	AvailableModelItem        = core.AvailableModelItem
+	AvailableModelKeyError    = core.AvailableModelKeyError
+	AvailableModelsResponse   = core.AvailableModelsResponse
+	UserAPIKey                = users.UserAPIKey
+	UserApiKeySummary         = users.UserApiKeySummary
+	UserSummaryResponse       = users.UserSummaryResponse
+	APIKeyQuotaStatus         = users.APIKeyQuotaStatus
+	APIKeyQuotaRunner         = users.APIKeyQuotaRunner
+	apiKeyPayload             = users.APIKeyPayload
+	userAPIKeyBindPayload     = users.UserAPIKeyBindPayload
+	userUsageSummary          = users.UserUsageSummary
+	unboundAPIKeySummary      = users.UnboundAPIKeySummary
+	unboundAPIKeyBindPayload  = users.UnboundAPIKeyBindPayload
 )
 
 type App struct {
@@ -65,6 +83,7 @@ type App struct {
 	providersSvc   *providers.Service
 	credentialsSvc *credentials.Service
 	usageSvc       *usage.Service
+	usersSvc       *users.Service
 
 	routerCacheMu    sync.RWMutex
 	routerCache       *cachedRouterSnapshot
@@ -166,7 +185,7 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 
 	app.authSvc = auth.NewService(rt, auth.Deps{
 		GetAPIKey: func(c context.Context, apiKeyHash string) (auth.APIKeyTestInfo, error) {
-			k, err := app.getAPIKey(c, apiKeyHash)
+			k, err := app.usersSvc.GetAPIKey(c, apiKeyHash)
 			if err != nil {
 				return auth.APIKeyTestInfo{}, err
 			}
@@ -181,11 +200,15 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 		UpsertPoolResources: app.upsertPoolResources,
 	})
 	app.pricingSvc = pricing.NewService(rt, pricing.Deps{
-		StrictUnboundRemoteAPIKeys: app.strictUnboundRemoteAPIKeys,
-		APIKeyQuotaAvailable:       app.apiKeyQuotaAvailable,
-		FetchAvailableModelItems:   fetchAvailableModelItems,
-		ParseAvailableModel:        parseAvailableModel,
-		MergeAvailableModel:        mergeAvailableModel,
+		StrictUnboundRemoteAPIKeys: func(c context.Context, cfg core.AppConfig) ([]string, error) {
+			return app.usersSvc.StrictUnboundRemoteAPIKeys(c, cfg)
+		},
+		APIKeyQuotaAvailable: func(c context.Context, apiKeyHash string) (bool, error) {
+			return app.usersSvc.APIKeyQuotaAvailable(c, apiKeyHash)
+		},
+		FetchAvailableModelItems: users.FetchAvailableModelItems,
+		ParseAvailableModel:      users.ParseAvailableModel,
+		MergeAvailableModel:      users.MergeAvailableModel,
 	})
 	app.credentialsSvc = credentials.NewService(rt, credentials.Deps{
 		Pricing:                         app.pricingSvc,
@@ -193,15 +216,30 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 		ObserveCredentialWindowForecast: app.observeCredentialWindowForecast,
 	})
 	app.usageSvc = usage.NewService(rt, usage.Deps{
-		Auth:                             app.authSvc,
-		Pricing:                          app.pricingSvc,
-		Credentials:                      app.credentialsSvc,
-		AllUsers:                         app.allUsers,
-		GetUser:                          app.getUser,
-		DisplayUserName:                  displayUserName,
-		ApplyQuotaChargeWithPrices:       app.applyQuotaChargeWithPrices,
-		ApplyAPIKeyQuotaChargeWithPrices: app.applyAPIKeyQuotaChargeWithPrices,
+		Auth:        app.authSvc,
+		Pricing:     app.pricingSvc,
+		Credentials: app.credentialsSvc,
+		AllUsers: func(c context.Context) ([]core.UserRecord, error) {
+			return app.usersSvc.AllUsers(c)
+		},
+		GetUser: func(c context.Context, id int) (core.UserRecord, error) {
+			return app.usersSvc.GetUser(c, id)
+		},
+		DisplayUserName: users.DisplayUserName,
+		ApplyQuotaChargeWithPrices: func(c context.Context, record core.UsageRecord, cachedPrices *map[[2]string]pricing.ModelPrice) error {
+			return app.usersSvc.ApplyQuotaChargeWithPrices(c, record, cachedPrices)
+		},
+		ApplyAPIKeyQuotaChargeWithPrices: func(c context.Context, record core.UsageRecord, cachedPrices *map[[2]string]pricing.ModelPrice) error {
+			return app.usersSvc.ApplyAPIKeyQuotaChargeWithPrices(c, record, cachedPrices)
+		},
 		SettleUsageAfterInsertWithPrices: app.settleUsageAfterInsertWithPrices,
+	})
+	app.usersSvc = users.NewService(rt, users.Deps{
+		Auth:                      app.authSvc,
+		Pricing:                   app.pricingSvc,
+		Usage:                     app.usageSvc,
+		ApplyPlanChargeWithPrices: app.applyPlanChargeWithPrices,
+		LoadUserPlansBriefMap:     app.loadUserPlansBriefMap,
 	})
 
 	if options.Migrate {
@@ -230,7 +268,7 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 }
 
 func (a *App) startBackground(ctx context.Context) {
-	a.keyQuotas = &APIKeyQuotaRunner{app: a}
+	a.keyQuotas = users.NewAPIKeyQuotaRunner(a.usersSvc)
 	a.keyQuotas.Start(ctx)
 	a.snapshots = usage.NewSnapshotRunner(a.usageSvc)
 	a.snapshots.Start(ctx)
@@ -306,12 +344,12 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("/api/credentials/", a.wrap(a.credentialsSvc.HandleCredentials))
 	mux.HandleFunc("/api/model-prices", a.wrap(a.pricingSvc.HandleModelPrices))
 	mux.HandleFunc("/api/model-prices/", a.wrap(a.pricingSvc.HandleModelPriceByPath))
-	mux.HandleFunc("/api/users", a.wrap(a.handleUsers))
-	mux.HandleFunc("/api/users/", a.wrap(a.handleUserByPath))
+	mux.HandleFunc("/api/users", a.wrap(a.usersSvc.HandleUsers))
+	mux.HandleFunc("/api/users/", a.wrap(a.usersSvc.HandleUserByPath))
 	mux.HandleFunc("/api/account/plans", a.wrap(a.handleCurrentUserPlans))
-	mux.HandleFunc("/api/api-keys", a.wrap(a.handleCurrentUserAPIKeys))
-	mux.HandleFunc("/api/api-keys/", a.wrap(a.handleCurrentUserAPIKeyByHash))
-	mux.HandleFunc("/api/account/models", a.wrap(a.handleAvailableModels))
+	mux.HandleFunc("/api/api-keys", a.wrap(a.usersSvc.HandleCurrentUserAPIKeys))
+	mux.HandleFunc("/api/api-keys/", a.wrap(a.usersSvc.HandleCurrentUserAPIKeyByHash))
+	mux.HandleFunc("/api/account/models", a.wrap(a.usersSvc.HandleAvailableModels))
 	mux.HandleFunc("/api/account/model-request/test", a.wrap(a.authSvc.HandleCurrentModelRequestTest))
 	mux.HandleFunc("/api/account/model-request", a.wrap(a.authSvc.HandleCurrentModelRequestGuide))
 	mux.HandleFunc("/api/account-inspection/", a.wrap(a.handleAccountInspection))
@@ -529,7 +567,7 @@ type (
 func (a *App) getPrice(ctx context.Context, id int) (ModelPrice, error)                 { return a.pricingSvc.GetPrice(ctx, id) }
 func (a *App) modelCatalogAPIKeys(ctx context.Context) ([]modelCatalogAPIKey, error)    { return a.pricingSvc.ModelCatalogAPIKeys(ctx) }
 func fetchModelCatalogLists(ctx context.Context, cfg AppConfig, bindings []modelCatalogAPIKey) []modelCatalogListResult {
-	svc := pricing.NewService(nil, pricing.Deps{FetchAvailableModelItems: fetchAvailableModelItems})
+	svc := pricing.NewService(nil, pricing.Deps{FetchAvailableModelItems: users.FetchAvailableModelItems})
 	return svc.FetchModelCatalogLists(ctx, cfg, bindings)
 }
 func (a *App) listPrices(ctx context.Context) ([]ModelPrice, error)                      { return a.pricingSvc.ListPrices(ctx) }
@@ -757,3 +795,75 @@ func rawJSONStringField(rawJSON, fieldName string) *string { return core.RawJSON
 func lockUsageForCollector(ctx context.Context, mu core.TryLocker) error { return core.LockUsage(ctx, mu) }
 func rLockUsageForCollector(ctx context.Context, mu *sync.RWMutex) error { return core.RLockUsage(ctx, mu) }
 func NewCollectorRunner(a *App) *CollectorRunner         { return usage.NewCollectorRunner(a.usageSvc) }
+
+// Transitional delegates for users & api keys while remaining modules migrate.
+func (a *App) allUsers(ctx context.Context) ([]UserRecord, error)       { return a.usersSvc.AllUsers(ctx) }
+func (a *App) getUser(ctx context.Context, id int) (UserRecord, error)  { return a.usersSvc.GetUser(ctx, id) }
+func (a *App) userByUsername(ctx context.Context, username string) (UserRecord, error) {
+	return a.usersSvc.UserByUsername(ctx, username)
+}
+func (a *App) getAPIKey(ctx context.Context, apiKeyHash string) (UserAPIKey, error) {
+	return a.usersSvc.GetAPIKey(ctx, apiKeyHash)
+}
+func (a *App) apiKeyQuotaStatus(ctx context.Context, hash string) (APIKeyQuotaStatus, error) {
+	return a.usersSvc.APIKeyQuotaStatus(ctx, hash)
+}
+func (a *App) updateAPIKeyQuota(ctx context.Context, userID int, hash string, limit *float64) (UserApiKeySummary, error) {
+	return a.usersSvc.UpdateAPIKeyQuota(ctx, userID, hash, limit)
+}
+func (a *App) recoverQuotaCharges(ctx context.Context) error            { return a.usersSvc.RecoverQuotaCharges(ctx) }
+func (a *App) syncAPIKeyQuotas(ctx context.Context, onlyID string) error { return a.usersSvc.SyncAPIKeyQuotas(ctx, onlyID) }
+func (a *App) createAPIKeyForUser(ctx context.Context, userID int, username string, payload apiKeyPayload) (UserApiKeySummary, error) {
+	return a.usersSvc.CreateAPIKeyForUser(ctx, userID, username, payload)
+}
+func (a *App) updateCurrentUserAPIKey(ctx context.Context, user *AuthUser, apiKeyHash string, payload apiKeyPayload) (UserApiKeySummary, error) {
+	return a.usersSvc.UpdateCurrentUserAPIKey(ctx, user, apiKeyHash, payload)
+}
+func (a *App) deleteCurrentUserAPIKey(ctx context.Context, user *AuthUser, apiKeyHash string) error {
+	return a.usersSvc.DeleteCurrentUserAPIKey(ctx, user, apiKeyHash)
+}
+func (a *App) bindUserAPIKey(ctx context.Context, userID int, payload userAPIKeyBindPayload) (UserApiKeySummary, error) {
+	return a.usersSvc.BindUserAPIKey(ctx, userID, payload)
+}
+func (a *App) disableUser(ctx context.Context, id int) error            { return a.usersSvc.DisableUser(ctx, id) }
+func (a *App) enableUser(ctx context.Context, id int) error             { return a.usersSvc.EnableUser(ctx, id) }
+func (a *App) availableModelsForUser(ctx context.Context, userID int) (AvailableModelsResponse, error) {
+	return a.usersSvc.AvailableModelsForUser(ctx, userID)
+}
+func (a *App) streamUserUsageSummaries(ctx context.Context) (map[string]userUsageSummary, error) {
+	return a.usersSvc.StreamUserUsageSummaries(ctx)
+}
+func (a *App) unboundAPIKeyHistory(ctx context.Context) (map[string]unboundAPIKeySummary, error) {
+	return a.usersSvc.UnboundAPIKeyHistory(ctx)
+}
+func (a *App) unboundAPIKeys(ctx context.Context) ([]unboundAPIKeySummary, error) {
+	return a.usersSvc.UnboundAPIKeys(ctx)
+}
+func (a *App) deleteUnboundAPIKey(ctx context.Context, hash string) error {
+	return a.usersSvc.DeleteUnboundAPIKey(ctx, hash)
+}
+func (a *App) bindUnboundAPIKey(ctx context.Context, hash string, payload unboundAPIKeyBindPayload) error {
+	return a.usersSvc.BindUnboundAPIKey(ctx, hash, payload)
+}
+func sameUnboundRemoteKeys(left, right []string) bool                   { return users.SameUnboundRemoteKeys(left, right) }
+
+const (
+	generatedAPIKeyPrefix = users.GeneratedAPIKeyPrefix
+	generatedAPIKeyLength = users.GeneratedAPIKeyLength
+)
+func (a *App) userUsageSummaries(ctx context.Context) (map[string]userUsageSummary, error) {
+	return a.usersSvc.UserUsageSummaries(ctx)
+}
+func quotaAmountArg(value *float64) any                                  { return core.QuotaAmountArg(value) }
+func isUniqueConstraintError(err error) bool                             { return core.IsUniqueConstraintError(err) }
+func displayUserName(u UserRecord) string                                { return users.DisplayUserName(u) }
+func stringValue(value any) *string                                      { return users.StringValue(value) }
+func fetchAvailableModelItems(ctx context.Context, cfg AppConfig, apiKey string) ([]any, error) {
+	return users.FetchAvailableModelItems(ctx, cfg, apiKey)
+}
+func parseAvailableModel(raw any, source AvailableModelSource) *AvailableModelItem {
+	return users.ParseAvailableModel(raw, source)
+}
+func mergeAvailableModel(dst *AvailableModelItem, src AvailableModelItem) {
+	users.MergeAvailableModel(dst, src)
+}

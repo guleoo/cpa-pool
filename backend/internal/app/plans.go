@@ -138,35 +138,6 @@ type PlansStateResponse struct {
 	Resources  []PoolResourceView   `json:"resources"`
 }
 
-type UserPlanBrief struct {
-	PlanID               int     `json:"plan_id"`
-	PlanName             string  `json:"plan_name"`
-	Description          string  `json:"description"`
-	ResourceKey          string  `json:"resource_key"`
-	ResourceKind         string  `json:"resource_kind"`
-	ResourceProvider     string  `json:"resource_provider"`
-	ResourceLabel        string  `json:"resource_label"`
-	ResourceStatus       string  `json:"resource_status"`
-	BudgetMode           string  `json:"budget_mode"`
-	WindowKey            string  `json:"window_key"`
-	CycleMode            string  `json:"cycle_mode"`
-	CycleDurationSeconds int64   `json:"cycle_duration_seconds"`
-	AllocationMode       string  `json:"allocation_mode"`
-	SharePercent         float64 `json:"share_percent"`
-	AllocatedUSD         float64 `json:"allocated_usd"`
-	UsedUSD              float64 `json:"used_usd"`
-	RemainingUSD         float64 `json:"remaining_usd"`
-	ConsumedPercent      float64 `json:"consumed_percent"`
-	Enabled              bool    `json:"enabled"`
-	ActiveNow            bool    `json:"active_now"`
-	Exhausted            bool    `json:"exhausted"`
-	CurrentCycleStartAt  *string `json:"current_cycle_start_at"`
-	CurrentCycleEndAt    *string `json:"current_cycle_end_at"`
-	EffectivePoolUSD     float64 `json:"effective_pool_usd"`
-	PoolBasis            string  `json:"pool_basis"`
-	ResourceSharePercent float64 `json:"resource_share_percent"`
-}
-
 type CurrentUserPlansResponse struct {
 	Plans             []UserPlanBrief `json:"plans"`
 	Logs              []PlanLogItem   `json:"logs"`

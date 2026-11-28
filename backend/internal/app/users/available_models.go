@@ -1,6 +1,7 @@
-package app
+package users
 
 import (
+	"cpa-pool/backend/internal/app/pricing"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -25,44 +26,37 @@ var (
 	}
 )
 
-type (
-	AvailableModelSource    = core.AvailableModelSource
-	AvailableModelPrice     = core.AvailableModelPrice
-	AvailableModelItem      = core.AvailableModelItem
-	AvailableModelKeyError  = core.AvailableModelKeyError
-	AvailableModelsResponse = core.AvailableModelsResponse
-)
 
-func (a *App) handleAvailableModels(w http.ResponseWriter, r *http.Request) error {
-	if err := requireMethod(r, http.MethodGet); err != nil {
+func (s *Service) handleAvailableModels(w http.ResponseWriter, r *http.Request) error {
+	if err := core.RequireMethod(r, http.MethodGet); err != nil {
 		return err
 	}
-	user, err := a.readyUser(r.Context(), r)
+	user, err := s.rt.ReadyUser(r.Context(), r)
 	if err != nil {
 		return err
 	}
-	response, err := a.availableModelsForUser(r.Context(), user.ID)
+	response, err := s.availableModelsForUser(r.Context(), user.ID)
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, response)
+	core.WriteJSON(w, http.StatusOK, response)
 	return nil
 }
 
-func (a *App) availableModelsForUser(ctx context.Context, userID int) (AvailableModelsResponse, error) {
-	user, err := a.getActiveUser(ctx, userID)
+func (s *Service) availableModelsForUser(ctx context.Context, userID int) (core.AvailableModelsResponse, error) {
+	user, err := s.getActiveUser(ctx, userID)
 	if err != nil {
-		return AvailableModelsResponse{}, err
+		return core.AvailableModelsResponse{}, err
 	}
-	bindings, err := a.userAPIKeys(ctx, userID)
+	bindings, err := s.userAPIKeys(ctx, userID)
 	if err != nil {
-		return AvailableModelsResponse{}, err
+		return core.AvailableModelsResponse{}, err
 	}
-	response := AvailableModelsResponse{
+	response := core.AvailableModelsResponse{
 		HasAPIKeys:  len(bindings) > 0,
 		APIKeyCount: len(bindings),
-		Models:      []AvailableModelItem{},
-		Errors:      []AvailableModelKeyError{},
+		Models:      []core.AvailableModelItem{},
+		Errors:      []core.AvailableModelKeyError{},
 	}
 	if len(bindings) == 0 {
 		return response, nil
@@ -77,20 +71,20 @@ func (a *App) availableModelsForUser(ctx context.Context, userID int) (Available
 	if len(queryable) == 0 {
 		return response, nil
 	}
-	cfg, err := a.loadConfig(ctx)
+	cfg, err := s.rt.LoadConfig(ctx)
 	if err != nil {
-		return AvailableModelsResponse{}, err
+		return core.AvailableModelsResponse{}, err
 	}
-	prices, err := a.priceMap(ctx)
+	prices, err := s.deps.Pricing.PriceMap(ctx)
 	if err != nil {
-		return AvailableModelsResponse{}, err
+		return core.AvailableModelsResponse{}, err
 	}
-	modelsByID := map[string]AvailableModelItem{}
+	modelsByID := map[string]core.AvailableModelItem{}
 	for _, binding := range queryable {
 		source := availableModelSource(binding)
 		models, err := fetchAvailableModelItems(ctx, cfg, *binding.APIKey)
 		if err != nil {
-			response.Errors = append(response.Errors, AvailableModelKeyError{
+			response.Errors = append(response.Errors, core.AvailableModelKeyError{
 				APIKeyHash:    source.APIKeyHash,
 				APIKeyPreview: source.APIKeyPreview,
 				Description:   source.Description,
@@ -120,11 +114,11 @@ func (a *App) availableModelsForUser(ctx context.Context, userID int) (Available
 				break
 			}
 		}
-		return AvailableModelsResponse{}, validationError("查询 CPA 可用模型失败：" + strings.Join(messages, "；"))
+		return core.AvailableModelsResponse{}, core.ValidationError("查询 CPA 可用模型失败：" + strings.Join(messages, "；"))
 	}
 	for _, model := range modelsByID {
-		if price := findMatchingPrice(prices, model.Owner, &model.ID); price != nil {
-			model.Price = &AvailableModelPrice{
+		if price := pricing.FindMatchingPrice(prices, model.Owner, &model.ID); price != nil {
+			model.Price = &core.AvailableModelPrice{
 				Provider:                   price.Provider,
 				Model:                      price.Model,
 				InputUSDPerMillion:         price.InputUSDPerMillion,
@@ -142,10 +136,10 @@ func (a *App) availableModelsForUser(ctx context.Context, userID int) (Available
 	return response, nil
 }
 
-func fetchAvailableModelItems(ctx context.Context, cfg AppConfig, apiKey string) ([]any, error) {
+func fetchAvailableModelItems(ctx context.Context, cfg core.AppConfig, apiKey string) ([]any, error) {
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+apiKey)
-	response, payload, err := doJSON(ctx, httpClient(modelListTimeout), http.MethodGet, makeURL(cfg.Collector.CLIProxyURL, "/v1/models", nil), headers, nil)
+	response, payload, err := core.DoJSON(ctx, core.HTTPClient(modelListTimeout), http.MethodGet, core.MakeURL(cfg.Collector.CLIProxyURL, "/v1/models", nil), headers, nil)
 	if err != nil {
 		return nil, fmt.Errorf("CPA 模型列表请求失败：%s", err.Error())
 	}
@@ -183,17 +177,17 @@ func extractAvailableModelItems(payload any) ([]any, error) {
 	return nil, fmt.Errorf("CPA 模型列表响应缺少模型列表")
 }
 
-func parseAvailableModel(raw any, source AvailableModelSource) *AvailableModelItem {
+func parseAvailableModel(raw any, source core.AvailableModelSource) *core.AvailableModelItem {
 	if text, ok := raw.(string); ok {
 		modelID := strings.TrimSpace(text)
 		if modelID == "" {
 			return nil
 		}
-		return &AvailableModelItem{
+		return &core.AvailableModelItem{
 			ID:       modelID,
 			Name:     modelID,
 			Metadata: map[string]any{},
-			Sources:  []AvailableModelSource{source},
+			Sources:  []core.AvailableModelSource{source},
 		}
 	}
 	object, ok := raw.(map[string]any)
@@ -208,18 +202,18 @@ func parseAvailableModel(raw any, source AvailableModelSource) *AvailableModelIt
 	if value := stringValue(object["name"]); value != nil {
 		name = value
 	}
-	return &AvailableModelItem{
+	return &core.AvailableModelItem{
 		ID:       *modelID,
 		Name:     *name,
 		Object:   stringValue(object["object"]),
 		Owner:    firstStringValue(object, modelOwnerKeys),
 		Created:  intValuePtr(object["created"]),
 		Metadata: metadataFromModelObject(object),
-		Sources:  []AvailableModelSource{source},
+		Sources:  []core.AvailableModelSource{source},
 	}
 }
 
-func mergeAvailableModel(target *AvailableModelItem, incoming AvailableModelItem) {
+func mergeAvailableModel(target *core.AvailableModelItem, incoming core.AvailableModelItem) {
 	if target.Name == target.ID && incoming.Name != incoming.ID {
 		target.Name = incoming.Name
 	}
@@ -267,14 +261,14 @@ func metadataFromModelObject(object map[string]any) map[string]any {
 	return metadata
 }
 
-func availableModelSource(binding UserAPIKey) AvailableModelSource {
+func availableModelSource(binding UserAPIKey) core.AvailableModelSource {
 	description := strings.TrimSpace(binding.Description)
 	if description == "" {
 		description = "未命名 Key"
 	}
-	return AvailableModelSource{
+	return core.AvailableModelSource{
 		APIKeyHash:    binding.APIKeyHash,
-		APIKeyPreview: maskSecret(binding.APIKey),
+		APIKeyPreview: core.MaskSecret(binding.APIKey),
 		Description:   description,
 	}
 }
