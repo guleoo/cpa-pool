@@ -6,7 +6,7 @@ import {
   toggleLanguage,
   useLanguagePreference,
 } from './language'
-import { copiedText, errorText, localizedKeeperStatusDetail, localizedServerMessage } from './messages'
+import { copiedText, errorText, localizedServerMessage } from './messages'
 
 export {
   currentLanguage,
@@ -17,7 +17,7 @@ export {
   useLanguagePreference,
   type AppLanguage,
 } from './language'
-export { copiedText, errorText, localizedApiErrorMessage, localizedKeeperStatusDetail, localizedServerMessage } from './messages'
+export { copiedText, errorText, localizedApiErrorMessage, localizedServerMessage } from './messages'
 
 export function useI18n() {
   return {
@@ -25,7 +25,6 @@ export function useI18n() {
     currentLanguage,
     errorText,
     isEnglish,
-    keeperStatusText: localizedKeeperStatusDetail,
     language: currentLanguage,
     localize,
     serverText: localizedServerMessage,

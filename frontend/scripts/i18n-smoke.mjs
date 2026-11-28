@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
-const languageStorageKey = 'cpa-helper-language'
+const languageStorageKey = 'cpa-helper-next-language'
 
 const server = await createServer({
   root,
@@ -58,7 +58,6 @@ try {
 
   let {
     localizedApiErrorMessage,
-    localizedKeeperStatusDetail,
     localizedServerMessage,
     setLanguage,
   } = await server.ssrLoadModule('/src/shared/i18n/index.ts')
@@ -76,33 +75,12 @@ try {
   assert.equal(localizedServerMessage('CPA 管理请求失败：HTTP 401'), 'CPA management request failed: HTTP 401')
   assert.equal(localizedApiErrorMessage('validation_error', null), 'Invalid request parameters')
   assert.equal(localizedApiErrorMessage(null, null), 'Request failed')
-  assert.equal(localizedServerMessage('巡检完成'), 'Inspection complete')
-  assert.equal(
-    localizedServerMessage('巡检完成：健康 1，坏凭证禁用 2，恢复启用 3，优先级降级 4，网络错误 5，缓存跳过 6'),
-    'Inspection complete: 1 healthy, 2 bad credentials disabled, 3 restored, 4 priorities lowered, 5 network errors, 6 skipped by cache',
-  )
-  assert.equal(
-    localizedServerMessage('Codex Keeper 已开始按计划自动巡检'),
-    'Codex Keeper scheduled automatic inspection started',
-  )
-  assert.equal(
-    localizedServerMessage('Codex Keeper 已停止自动巡检'),
-    'Codex Keeper automatic inspection stopped',
-  )
-  assert.equal(
-    localizedServerMessage('codex@example.com-plus.json: 降为低优先级：额度使用率达到阈值 100%'),
-    'codex@example.com-plus.json: Lowered priority: quota usage reached the 100% threshold',
-  )
-  assert.equal(
-    localizedServerMessage('codex@example.com-plus.json: 已启用 WebSocket 传输'),
-    'codex@example.com-plus.json: enabled WebSocket transport',
-  )
-  assert.equal(localizedKeeperStatusDetail('守护运行中'), 'Automatic inspection running')
+  assert.equal(localizedServerMessage('阈值必须在 0 到 100 之间'), 'Threshold must be between 0 and 100')
+  assert.equal(localizedServerMessage('保护阈值必须在 0 到 99.9 之间'), 'Protection threshold must be between 0 and 99.9')
 
   setLanguage('zh')
   assert.equal(localizedApiErrorMessage('validation_error', null), '请求参数无效')
   assert.equal(localizedApiErrorMessage(null, null), '请求失败')
-  assert.equal(localizedKeeperStatusDetail('守护运行中'), '自动巡检运行中')
   const { formatCompact } = await server.ssrLoadModule('/src/shared/utils/format.ts')
   assert.equal(formatCompact(12_300), '12.3K')
   assert.equal(formatCompact(52_646_000), '52.6M')
@@ -134,7 +112,7 @@ try {
   })
   assert.equal(browserCase.i18n.currentLanguage.value, 'en')
 
-  ;({ localizedApiErrorMessage, localizedKeeperStatusDetail, localizedServerMessage, setLanguage } =
+  ;({ localizedApiErrorMessage, localizedServerMessage, setLanguage } =
     browserCase.i18n)
   setLanguage('en')
   assert.equal(
@@ -161,7 +139,6 @@ try {
     localizedServerMessage('请求体不是有效 JSON'),
     'Request body is not valid JSON',
   )
-  assert.equal(localizedKeeperStatusDetail(null), 'Not running')
 
   const { apiClient } = await server.ssrLoadModule(`/src/shared/api/apiClient.ts?case=${moduleCase++}`)
   globalThis.fetch = async () => ({

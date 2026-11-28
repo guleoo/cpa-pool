@@ -15,9 +15,10 @@ import {
 import { getUsageDashboard } from '@/features/usage/api/usageApi'
 import { tokenBreakdown } from '@/features/usage/model/tokenBreakdown'
 import { formatRequestRate } from '@/features/usage/model/requestRate'
-import { getCurrentUserQuota } from '@/features/users/api/usersApi'
+import { getCurrentUserPlans } from '@/features/users/api/usersApi'
 import ChartPanel, { type ChartOption } from '@/features/usage/components/ChartPanel.vue'
 import type {
+  CurrentUserPlansResponse,
   DistributionItem,
   RankingItem,
   TrendPoint,
@@ -27,7 +28,6 @@ import type {
   UsageOverviewResponse,
   UsageRankingsResponse,
   UsageSummary,
-  UserQuotaStatus,
 } from '@/shared/types/api'
 import {
   BEIJING_TIME_ZONE,
@@ -89,7 +89,7 @@ interface HourActivityItem {
   tokenStyle: Record<string, string>
 }
 
-const AUTO_REFRESH_INTERVAL_MS = 5000
+const AUTO_REFRESH_INTERVAL_MS = 15000
 const HOUR_MS = 60 * 60 * 1000
 const DAY_MS = 24 * HOUR_MS
 const DISTRIBUTION_CHART_COLORS = [
@@ -112,7 +112,7 @@ const auxiliaryError = ref<string | null>(null)
 const lastRefreshedAt = ref<Date | null>(null)
 const filtersExpanded = ref(false)
 const summary = ref<UsageSummary | null>(null)
-const quotaStatus = ref<UserQuotaStatus | null>(null)
+const plansState = ref<CurrentUserPlansResponse | null>(null)
 const realtimeSummary = ref<UsageSummary | null>(null)
 const todayTrends = ref<TrendPoint[]>([])
 const failedSummary = ref<UsageSummary | null>(null)
@@ -324,8 +324,8 @@ const pageSubtitle = computed(() =>
   isAccountScope.value
     ? t('仅聚合当前登录账号自己的本地用量记录', 'Only local usage records for your account are aggregated')
     : t(
-        '合并请求明细和历史快照；明细费用按当前价格估算，快照费用保持合并时的金额',
-        'Aggregated from request details and daily snapshots; detail costs use current prices and snapshot costs remain frozen.',
+        '聚合请求明细与每日快照，实时统计当日用量并保留历史计费快照',
+        'Aggregates live request details with frozen daily billing snapshots',
       ),
 )
 const rankingTitle = computed(() =>
@@ -509,9 +509,10 @@ async function refresh({ silent = false }: RefreshOptions = {}) {
   try {
     const filters = buildFilters()
     const usedServerDefaultRange = filters.start === undefined && filters.end === undefined
-    const [dashboardResult, quotaResult] = await Promise.allSettled([
-      getUsageDashboard(filters, activeQuickRange.value === 'today'),
-      isAccountScope.value ? getCurrentUserQuota() : Promise.resolve(null),
+    const includeOptions = !silent || options.value.models.length === 0
+    const [dashboardResult, plansResult] = await Promise.allSettled([
+      getUsageDashboard(filters, activeQuickRange.value === 'today', includeOptions),
+      isAccountScope.value ? getCurrentUserPlans() : Promise.resolve(null),
     ] as const)
     if (dashboardResult.status === 'rejected') { throw dashboardResult.reason }
     const dashboard = dashboardResult.value
@@ -531,7 +532,9 @@ async function refresh({ silent = false }: RefreshOptions = {}) {
       : (overview.user_ranking ?? emptyRanking('user')).items
     modelRanking.value = (overview.model_ranking ?? emptyRanking('model')).items
     distributions.value = normalizeUsageDistributions(overview.distributions)
-    options.value = normalizeUsageOptions(overview.options)
+    if (overview.options) {
+      options.value = normalizeUsageOptions(overview.options)
+    }
 
     todayTrends.value = dashboard.today_trends
     failedSummary.value = dashboard.failed_summary
@@ -539,14 +542,14 @@ async function refresh({ silent = false }: RefreshOptions = {}) {
     failedEndpointDistribution.value = dashboard.failed_endpoints
     realtimeSummary.value = dashboard.realtime_summary
 
-    if (quotaResult.status === 'fulfilled') {
-      quotaStatus.value = quotaResult.value
+    if (plansResult.status === 'fulfilled') {
+      plansState.value = plansResult.value
     } else if (isAccountScope.value) {
-      quotaStatus.value = null
+      plansState.value = null
     }
 
     auxiliaryError.value =
-      quotaResult.status === 'rejected'
+      plansResult.status === 'rejected'
         ? t('部分辅助指标加载失败', 'Some auxiliary metrics failed to load')
         : null
 
@@ -694,41 +697,30 @@ const requestsPerMinute = computed(() => {
   return (currentSummary?.total_records ?? 0) / summaryDurationMinutes(currentSummary)
 })
 
-function quotaValueText(quota: UserQuotaStatus | null): string {
-  if (!quota) {
+function planValueText(state: CurrentUserPlansResponse | null): string {
+  if (!state) {
     return t('加载中', 'Loading')
   }
-  if (quota.unlimited) {
-    return t('每月余额 无限制', 'Monthly balance unlimited')
+  if (state.plans.length === 0) {
+    return t('未分配计划', 'No plans')
   }
   return t(
-    `每月余额 ${formatUsd(quota.monthly_remaining_usd ?? 0)}`,
-    `Monthly balance ${formatUsd(quota.monthly_remaining_usd ?? 0)}`,
+    `计划余额 ${formatUsd(state.total_remaining_usd)}`,
+    `Plan balance ${formatUsd(state.total_remaining_usd)}`,
   )
 }
 
-function quotaFootnote(quota: UserQuotaStatus | null): string {
-  if (!quota) {
-    return t('额度加载中', 'Quota loading')
+function planFootnote(state: CurrentUserPlansResponse | null): string {
+  if (!state) {
+    return t('计划加载中', 'Loading plans')
   }
-  if (quota.unlimited) {
-    return t('不限时余额 无限制', 'Lifetime balance unlimited')
+  if (state.plans.length === 0) {
+    return t('联系管理员分配计划', 'Ask an admin to assign a plan')
   }
-  const lifetimeText = t(
-    `不限时余额 ${formatUsd(quota.lifetime_remaining_usd ?? 0)}`,
-    `Lifetime balance ${formatUsd(quota.lifetime_remaining_usd ?? 0)}`,
+  return t(
+    `可用计划 ${state.eligible_plan_count}/${state.active_plan_count} · 已用 ${formatUsd(state.total_used_usd)}`,
+    `${state.eligible_plan_count}/${state.active_plan_count} eligible · Used ${formatUsd(state.total_used_usd)}`,
   )
-  const notes: string[] = []
-  if (quota.sync_error) {
-    notes.push(t('Key 同步异常', 'Key sync error'))
-  }
-  if (quota.unpriced_records > 0) {
-    notes.push(t(`未定价 ${formatInteger(quota.unpriced_records)} 条`, `${formatInteger(quota.unpriced_records)} unpriced records`))
-  }
-  if (quota.paused) {
-    notes.push(t('Key 已因余额暂停', 'Key paused due to balance'))
-  }
-  return notes.length > 0 ? `${lifetimeText} · ${notes.join(' · ')}` : lifetimeText
 }
 
 const metricCards = computed<MetricCardConfig[]>(() => {
@@ -1122,14 +1114,40 @@ const maxCostRankingAmount = computed(() =>
 
 let autoRefreshTimer: number | undefined
 
+function isViewingClosedHistoricalRange(): boolean {
+  if (activeQuickRange.value !== null) {
+    return false
+  }
+  if (!dateRange.value) {
+    return false
+  }
+  const now = new Date()
+  const todayStartMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  return dateRange.value[1] <= todayStartMs
+}
+
+function shouldAutoRefreshNow(): boolean {
+  return !document.hidden && !isViewingClosedHistoricalRange()
+}
+
+function handleVisibilityChange() {
+  if (!document.hidden && !isViewingClosedHistoricalRange()) {
+    void refresh({ silent: true })
+  }
+}
+
 onMounted(() => {
   void refresh()
+  document.addEventListener('visibilitychange', handleVisibilityChange)
   autoRefreshTimer = window.setInterval(() => {
-    void refresh({ silent: true })
+    if (shouldAutoRefreshNow()) {
+      void refresh({ silent: true })
+    }
   }, AUTO_REFRESH_INTERVAL_MS)
 })
 
 onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
   if (autoRefreshTimer !== undefined) {
     window.clearInterval(autoRefreshTimer)
   }
@@ -1148,14 +1166,14 @@ onBeforeUnmount(() => {
           v-if="isAccountScope"
           class="quota-status-pill"
           :class="{
-            'is-paused': quotaStatus?.paused,
-            'is-warning': (quotaStatus?.unpriced_records ?? 0) > 0 || !!quotaStatus?.sync_error,
+            'is-paused': !!plansState && plansState.active_plan_count > 0 && plansState.eligible_plan_count === 0,
+            'is-warning': !!plansState && plansState.active_plan_count === 0,
           }"
-          :title="quotaFootnote(quotaStatus)"
+          :title="planFootnote(plansState)"
         >
           <CircleDollarSign :size="14" :stroke-width="2.2" aria-hidden="true" />
-          <strong>{{ quotaValueText(quotaStatus) }}</strong>
-          <small>{{ quotaFootnote(quotaStatus) }}</small>
+          <strong>{{ planValueText(plansState) }}</strong>
+          <small>{{ planFootnote(plansState) }}</small>
         </span>
         <span class="refresh-status" :class="{ 'is-error': autoRefreshError }">
           {{ refreshStatusText }}

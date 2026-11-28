@@ -4,7 +4,7 @@ import type { AuthUser } from '@/shared/types/api'
 
 const currentUser = ref<AuthUser | null>(null)
 const sessionCacheMs = 30_000
-const sessionEventKey = 'cpa-helper-session-event'
+const sessionEventKey = 'cpa-helper-next-session-event'
 let verifiedAt = 0
 let generation = 0
 let pending: { generation: number; promise: Promise<AuthUser> } | null = null

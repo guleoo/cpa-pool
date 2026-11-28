@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import {
   NButton,
@@ -28,13 +28,13 @@ import {
   type CredentialQuota,
   type CredentialModels,
 } from '../api/credentialsApi'
-import AccountOverviewTab from '../components/accountDetail/AccountOverviewTab.vue'
-import AccountQuotaTab from '../components/accountDetail/AccountQuotaTab.vue'
+const AccountOverviewTab = defineAsyncComponent(() => import('../components/accountDetail/AccountOverviewTab.vue'))
+const AccountQuotaTab = defineAsyncComponent(() => import('../components/accountDetail/AccountQuotaTab.vue'))
 import { buildAccountDetailViewModel } from '../model/accountDetailViewModel'
 import { credentialHealth } from '../model/credentialHealth'
-import AccountModelsTab from '../components/accountDetail/AccountModelsTab.vue'
+const AccountModelsTab = defineAsyncComponent(() => import('../components/accountDetail/AccountModelsTab.vue'))
 import { useCredentialConfiguration } from '../model/useCredentialConfiguration'
-import CredentialConfiguration from '../components/CredentialConfiguration.vue'
+const CredentialConfiguration = defineAsyncComponent(() => import('../components/CredentialConfiguration.vue'))
 import { isCodexCredential } from '../model/accountSubscriptionPresentation'
 import { maskQuotaAccountText } from '../model/maskQuotaAccountText'
 import CredentialItem from '../components/CredentialItem.vue'
@@ -81,16 +81,16 @@ function readPreference(key: string, fallback: string) {
   }
 }
 const storedMode = readPreference(
-  'cpa-helper-credentials-layout',
+  'cpa-helper-next-credentials-layout',
   window.matchMedia('(max-width:720px)').matches ? 'grid' : 'table',
 )
 const mode = ref(storedMode === 'grid' ? 'grid' : 'table')
 const masked = ref(
-  readPreference('cpa-helper-credentials-display', 'masked') !== 'full',
+  readPreference('cpa-helper-next-credentials-display', 'masked') !== 'full',
 )
 watch(mode, (value) => {
   try {
-    localStorage.setItem('cpa-helper-credentials-layout', value)
+    localStorage.setItem('cpa-helper-next-credentials-layout', value)
   } catch {
     /* Private browsing may reject writes. */
   }
@@ -98,7 +98,7 @@ watch(mode, (value) => {
 watch(masked, (value) => {
   try {
     localStorage.setItem(
-      'cpa-helper-credentials-display',
+      'cpa-helper-next-credentials-display',
       value ? 'masked' : 'full',
     )
   } catch {
@@ -1072,7 +1072,7 @@ onMounted(refresh)
       v-model:show="importOpen"
       preset="card"
       :title="t('导入凭证 JSON', 'Import credential JSON')"
-      class="credential-modal"
+      :style="{ width: 'min(560px, calc(100vw - 32px))' }"
     >
       <n-space vertical>
         <n-input
@@ -1100,7 +1100,7 @@ onMounted(refresh)
           ? t('调整优先级', 'Edit priority')
           : t('编辑别名', 'Edit alias')
       "
-      class="credential-modal"
+      :style="{ width: 'min(480px, calc(100vw - 32px))' }"
     >
       <n-space vertical>
         <n-input-number

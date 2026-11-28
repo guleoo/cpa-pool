@@ -70,14 +70,18 @@ export const router = createRouter({
         {
           path: 'admin/account-inspection',
           name: 'admin-account-inspection',
-          component: () => import('@/features/codex-keeper/views/CodexKeeperInspectionView.vue'),
+          component: () => import('@/features/account-inspection/views/AccountInspectionView.vue'),
           meta: { requiresAdmin: true },
         },
         {
-          path: 'admin/account-status',
-          name: 'admin-account-status',
-          component: () => import('@/features/codex-keeper/views/CodexKeeperStatusView.vue'),
+          path: 'admin/plans',
+          name: 'admin-plans',
+          component: () => import('@/features/plans/views/PlansView.vue'),
           meta: { requiresAdmin: true },
+        },
+        {
+          path: 'admin/quota-allocation',
+          redirect: '/admin/plans',
         },
         {
           path: 'admin/pricing',
@@ -102,6 +106,11 @@ export const router = createRouter({
           name: 'account-records',
           component: () => import('@/features/usage/views/UsageRecordsView.vue'),
           props: { scope: 'account' },
+        },
+        {
+          path: 'account/plans',
+          name: 'account-plans',
+          component: () => import('@/features/plans/views/MyPlansView.vue'),
         },
         {
           path: 'account/keys',
@@ -149,6 +158,12 @@ export const router = createRouter({
       name: 'legacy-pricing',
       component: () => import('@/app/layout/AppShell.vue'),
       meta: { adminTarget: '/admin/pricing', accountTarget: '/account/usage' },
+    },
+    {
+      path: '/plans',
+      name: 'legacy-plans',
+      component: () => import('@/app/layout/AppShell.vue'),
+      meta: { adminTarget: '/admin/plans', accountTarget: '/account/plans' },
     },
     {
       path: '/settings',

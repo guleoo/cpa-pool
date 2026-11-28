@@ -50,7 +50,7 @@ interface Props {
   scope: UsageScope
 }
 
-const AUTO_REFRESH_INTERVAL_MS = 5000
+const AUTO_REFRESH_INTERVAL_MS = 15000
 const HOUR_MS = 60 * 60 * 1000
 const DAY_MS = 24 * HOUR_MS
 const ALL_RECORDS_START_PARAM = '0001-01-01T00:00:00+08:00'
@@ -753,11 +753,35 @@ const columns = computed<DataTableColumns<UsageRecordListItem>>(() => [
 
 let autoRefreshTimer: number | undefined
 
+function isViewingClosedHistoricalRange(): boolean {
+  if (activeQuickRange.value === 'yesterday') {
+    return true
+  }
+  if (activeQuickRange.value !== null) {
+    return false
+  }
+  if (!dateRange.value) {
+    return false
+  }
+  const now = new Date()
+  const todayStartMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  return dateRange.value[1] <= todayStartMs
+}
+
+function handleVisibilityChange() {
+  if (!document.hidden && !isViewingClosedHistoricalRange()) {
+    void refresh({ silent: true })
+  }
+}
+
 onMounted(() => {
   desktopRecordsLayoutQuery.addEventListener('change', handleRecordsLayoutChange)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
   void refresh()
   autoRefreshTimer = window.setInterval(() => {
-    void refresh({ silent: true })
+    if (!document.hidden && !isViewingClosedHistoricalRange()) {
+      void refresh({ silent: true })
+    }
   }, AUTO_REFRESH_INTERVAL_MS)
 })
 
@@ -774,6 +798,7 @@ watch(() => props.scope, () => {
 onBeforeUnmount(() => {
   disposed = true
   desktopRecordsLayoutQuery.removeEventListener('change', handleRecordsLayoutChange)
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
   if (autoRefreshTimer !== undefined) {
     window.clearInterval(autoRefreshTimer)
   }

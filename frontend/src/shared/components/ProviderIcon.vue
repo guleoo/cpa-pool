@@ -1,17 +1,22 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watchEffect } from 'vue'
 import { KeyRound } from 'lucide-vue-next'
 import { useThemePreference } from '@/shared/composables/useThemePreference'
+
 const props = withDefaults(defineProps<{ provider: string; size?: number }>(), {
   size: 40,
 })
 const { isDark } = useThemePreference()
-const assets = import.meta.glob('../assets/provider-icons/*.svg', {
-  eager: true,
+
+const loaders = import.meta.glob('../assets/provider-icons/*.svg', {
   query: '?url',
   import: 'default',
-}) as Record<string, string>
-const source = computed(() => {
+}) as Record<string, () => Promise<string>>
+
+const resolvedCache = new Map<string, string>()
+const source = ref<string | undefined>(undefined)
+
+const assetKey = computed(() => {
   const raw = props.provider.toLowerCase().replace(/_/g, '-')
   const aliases: Record<string, string> = {
     'gemini-cli': 'gemini',
@@ -28,7 +33,30 @@ const source = computed(() => {
     grok: isDark.value ? 'grok-dark' : 'grok',
     devin: isDark.value ? 'devin-dark' : 'devin',
   }
-  return assets[`../assets/provider-icons/${variants[name] ?? name}.svg`]
+  return `../assets/provider-icons/${variants[name] ?? name}.svg`
+})
+
+watchEffect(() => {
+  const key = assetKey.value
+  if (resolvedCache.has(key)) {
+    source.value = resolvedCache.get(key)
+    return
+  }
+  const loader = loaders[key]
+  if (!loader) {
+    source.value = undefined
+    return
+  }
+  let cancelled = false
+  void loader().then((url) => {
+    resolvedCache.set(key, url)
+    if (!cancelled && assetKey.value === key) {
+      source.value = url
+    }
+  })
+  return () => {
+    cancelled = true
+  }
 })
 </script>
 <template>
@@ -58,6 +86,6 @@ const source = computed(() => {
   padding: 0;
   box-sizing: border-box;
   background: var(--cpa-surface-muted);
-  border-radius: 10px;
+  border-radius: 8px;
 }
 </style>

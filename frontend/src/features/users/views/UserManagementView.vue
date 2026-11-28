@@ -26,7 +26,6 @@ import {
   enableUser,
   listUsers,
   updateUser,
-  updateUserQuota,
   updateUserApiKeyQuota,
 } from '@/features/users/api/usersApi'
 import UnboundApiKeysModal from '../components/UnboundApiKeysModal.vue'
@@ -47,9 +46,6 @@ const userAccount = ref('')
 const userPassword = ref('')
 const isUserAdmin = ref(false)
 const userNickname = ref('')
-const quotaUnlimited = ref(true)
-const quotaLifetimeUsd = ref(0)
-const quotaMonthlyUsd = ref(0)
 const keyQuotaVisible = ref(false)
 const keyQuotaUserId = ref<number | null>(null)
 const keyQuotaDrafts = ref<Record<string, number | null>>({})
@@ -111,38 +107,6 @@ function userLabel(row: UserSummary): string {
   return row.nickname.trim() || row.username.trim() || t('未知用户', 'Unknown user')
 }
 
-function quotaBalanceValue(row: UserSummary, bucket: 'monthly' | 'lifetime'): string {
-  if (row.quota.unlimited) {
-    return t('无限制', 'Unlimited')
-  }
-
-  const value = bucket === 'monthly' ? row.quota.monthly_remaining_usd : row.quota.lifetime_remaining_usd
-  return formatUsd(value)
-}
-
-function quotaBalanceClass(row: UserSummary): string {
-  if (row.quota.paused || !row.quota.can_create_keys) {
-    return 'is-error'
-  }
-  if (row.quota.unpriced_records > 0) {
-    return 'is-warning'
-  }
-  return row.quota.unlimited ? 'is-unlimited' : 'is-normal'
-}
-
-function quotaDetail(row: UserSummary): string | null {
-  if (row.quota.paused) {
-    return t('Key 已因余额暂停', 'Keys paused due to balance')
-  }
-  if (row.quota.sync_error) {
-    return t('同步异常', 'Sync error')
-  }
-  if (row.quota.unpriced_records > 0) {
-    return t(`未定价 ${formatInteger(row.quota.unpriced_records)} 条`, `${formatInteger(row.quota.unpriced_records)} unpriced`)
-  }
-  return null
-}
-
 function todayRequestDetail(row: UserSummary): string {
   if (!row.today_records) {
     return t(`累计 ${formatInteger(row.records)}`, `${formatInteger(row.records)} total`)
@@ -172,23 +136,12 @@ function lastProviderLabel(row: UserSummary): string {
   return row.last_provider ?? t('未知服务商', 'Unknown provider')
 }
 
-function setQuotaLifetimeUsd(value: number | null) {
-  quotaLifetimeUsd.value = value ?? 0
-}
-
-function setQuotaMonthlyUsd(value: number | null) {
-  quotaMonthlyUsd.value = value ?? 0
-}
-
 function resetEditor() {
   editingUserId.value = null
   userAccount.value = ''
   userPassword.value = ''
   isUserAdmin.value = false
   userNickname.value = ''
-  quotaUnlimited.value = true
-  quotaLifetimeUsd.value = 0
-  quotaMonthlyUsd.value = 0
 }
 
 function openCreateUser() {
@@ -203,9 +156,6 @@ function editUser(row: UserSummary) {
   userPassword.value = ''
   isUserAdmin.value = row.id === 1 ? true : row.is_admin
   userNickname.value = row.nickname
-  quotaUnlimited.value = row.quota.unlimited
-  quotaLifetimeUsd.value = row.quota.lifetime_quota_usd ?? 0
-  quotaMonthlyUsd.value = row.quota.monthly_quota_usd ?? 0
   editorVisible.value = true
 }
 
@@ -269,14 +219,11 @@ async function saveUser() {
       is_admin: isEditingFirstUser.value ? true : isUserAdmin.value,
       nickname,
     }
-    const saved =
-      editingUserId.value !== null
-        ? await updateUser(editingUserId.value, payload)
-        : await createUser(payload)
-    await updateUserQuota(saved.id, {
-      lifetime_quota_usd: quotaUnlimited.value ? null : quotaLifetimeUsd.value,
-      monthly_quota_usd: quotaUnlimited.value ? null : quotaMonthlyUsd.value,
-    })
+    if (editingUserId.value !== null) {
+      await updateUser(editingUserId.value, payload)
+    } else {
+      await createUser(payload)
+    }
     message.success(isEditing ? t('用户已保存', 'User saved') : t('用户已创建', 'User created'))
     editorVisible.value = false
     resetEditor()
@@ -348,30 +295,31 @@ const columns = computed<DataTableColumns<UserSummary>>(() => [
       ),
   },
   {
-    title: t('余额', 'Balance'),
-    key: 'quota',
-    width: 210,
+    title: t('所属计划', 'Plans'),
+    key: 'plans',
+    width: 240,
     render: (row) => {
-      const detail = quotaDetail(row)
-      return h('div', { class: ['metric-stack', 'quota-balance-stack'] }, [
-        h('div', { class: ['quota-balance-row', 'is-monthly', quotaBalanceClass(row)] }, [
-          h('span', { class: 'quota-balance-label' }, t('每月余额：', 'Monthly: ')),
-          h('strong', { class: 'quota-balance-value' }, quotaBalanceValue(row, 'monthly')),
-        ]),
-        h('div', { class: ['quota-balance-row', 'is-lifetime', quotaBalanceClass(row)] }, [
-          h('span', { class: 'quota-balance-label' }, t('不限时余额：', 'Lifetime: ')),
-          h('strong', { class: 'quota-balance-value' }, quotaBalanceValue(row, 'lifetime')),
-        ]),
-        ...(detail
-          ? [
-              h(
-                'span',
-                { class: ['metric-muted', 'quota-balance-detail', { 'is-error': row.quota.sync_error || row.quota.paused }] },
-                detail,
-              ),
-            ]
-          : []),
-      ])
+      const plans = row.plans ?? []
+      if (plans.length === 0) {
+        return h('span', { class: 'metric-muted' }, t('未加入计划', 'No plans'))
+      }
+      return h(
+        'div',
+        { class: 'metric-stack' },
+        plans.map((p) =>
+          h(
+            NTag,
+            {
+              size: 'small',
+              bordered: false,
+              type: !p.active_now ? 'default' : p.exhausted ? 'error' : 'success',
+            },
+            {
+              default: () => `${p.plan_name} · ${t('余', 'Rem')} ${formatUsd(p.remaining_usd)}`,
+            },
+          ),
+        ),
+      )
     },
   },
   {
@@ -629,39 +577,8 @@ onMounted(refresh)
         <NFormItem :label="t('是否设为管理员', 'Set as admin')">
           <NSwitch v-model:value="isUserAdmin" :disabled="isEditingFirstUser" />
         </NFormItem>
-        <NFormItem :label="t('余额设置', 'Balance settings')">
-          <div class="quota-unlimited-row">
-            <div>
-              <div class="quota-unlimited-title">{{ t('不限制余额', 'Unlimited balance') }}</div>
-              <div class="quota-unlimited-desc">{{ t('开启后不扣余额，也不会因余额暂停 API Key。', 'When enabled, balances are not deducted and API keys are not paused due to balance.') }}</div>
-            </div>
-            <NSwitch v-model:value="quotaUnlimited" />
-          </div>
-        </NFormItem>
-        <div class="form-grid quota-editor-grid">
-          <NFormItem :label="t('不限时余额 USD', 'Lifetime balance USD')">
-            <NInputNumber
-              :value="quotaLifetimeUsd"
-              :disabled="quotaUnlimited"
-              :min="0"
-              :precision="8"
-              placeholder="0"
-              @update:value="setQuotaLifetimeUsd"
-            />
-          </NFormItem>
-          <NFormItem :label="t('每月余额 USD', 'Monthly balance USD')">
-            <NInputNumber
-              :value="quotaMonthlyUsd"
-              :disabled="quotaUnlimited"
-              :min="0"
-              :precision="8"
-              placeholder="0"
-              @update:value="setQuotaMonthlyUsd"
-            />
-          </NFormItem>
-        </div>
         <NAlert type="info" :bordered="false" class="quota-editor-hint">
-          {{ t('关闭不限制后，扣费顺序：先扣每月余额，不足部分再扣不限时余额；两者都无剩余时暂停该用户的 API Key。', 'After unlimited balance is disabled, charges are deducted from monthly balance first, then lifetime balance. If neither has remaining balance, the user API keys are paused.') }}
+          {{ t('用户不再持有固定余额，请在「计划管理」中将用户加入 Codex 凭证计划或自定义供应商计划。', 'Users no longer hold fixed balances. Assign users to Codex or custom provider plans under Plan Management.') }}
         </NAlert>
         <div class="user-editor-actions">
           <NButton secondary @click="editorVisible = false">{{ t('取消', 'Cancel') }}</NButton>

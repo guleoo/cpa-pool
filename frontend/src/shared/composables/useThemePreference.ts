@@ -3,7 +3,7 @@ import { darkTheme } from 'naive-ui'
 
 import type { ThemePreference } from '@/shared/types/api'
 
-const storageKey = 'cpa-helper-theme'
+const storageKey = 'cpa-helper-next-theme'
 const themeSwitchingClass = 'theme-switching'
 const themeSwitchingDurationMs = 180
 const preference = ref<ThemePreference>(

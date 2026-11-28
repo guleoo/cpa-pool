@@ -52,7 +52,7 @@ async function handleSubmit() {
     <section class="auth-brand-panel" aria-hidden="true">
       <div class="brand-stage">
         <span class="brand-word brand-word-cpa">CPA</span>
-        <span class="brand-word brand-word-helper">HELPER</span>
+        <span class="brand-word brand-word-pool">POOL</span>
       </div>
     </section>
 
@@ -146,7 +146,7 @@ async function handleSubmit() {
   font-size: 172px;
 }
 
-.brand-word-helper {
+.brand-word-pool {
   justify-self: end;
   color: #8d8d8d;
   font-size: 136px;
@@ -235,7 +235,7 @@ p {
     font-size: 148px;
   }
 
-  .brand-word-helper {
+  .brand-word-pool {
     font-size: 118px;
   }
 }
@@ -249,7 +249,7 @@ p {
     font-size: 118px;
   }
 
-  .brand-word-helper {
+  .brand-word-pool {
     font-size: 94px;
   }
 }

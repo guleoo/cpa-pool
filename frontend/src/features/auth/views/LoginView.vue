@@ -21,9 +21,9 @@ const form = reactive({
   password: '',
   nickname: '',
 })
-const headingTitle = computed(() => (setupRequired.value ? t('创建首个管理员账号', 'Create first admin account') : 'CPA-Helper'))
+const headingTitle = computed(() => (setupRequired.value ? t('创建首个管理员账号', 'Create first admin account') : 'CPA-Pool'))
 const headingSubtitle = computed(() =>
-  setupRequired.value ? t('首次使用前需要先录入管理员账号', 'Create an admin account before first use') : t('本地 AI 用量管理控制台', 'Local AI usage management console'),
+  setupRequired.value ? t('首次使用前需要先录入管理员账号', 'Create an admin account before first use') : t('计划模式 AI 资源池控制台', 'Plan-based AI resource pool console'),
 )
 const submitText = computed(() => (setupRequired.value ? t('创建并登录', 'Create and sign in') : t('登录', 'Sign in')))
 
@@ -77,7 +77,7 @@ async function handleSubmit() {
     <section class="auth-brand-panel" aria-hidden="true">
       <div class="brand-stage">
         <span class="brand-word brand-word-cpa">CPA</span>
-        <span class="brand-word brand-word-helper">HELPER</span>
+        <span class="brand-word brand-word-pool">POOL</span>
       </div>
     </section>
 
@@ -170,7 +170,7 @@ async function handleSubmit() {
   font-size: 172px;
 }
 
-.brand-word-helper {
+.brand-word-pool {
   justify-self: end;
   color: #8d8d8d;
   font-size: 136px;
@@ -259,7 +259,7 @@ p {
     font-size: 148px;
   }
 
-  .brand-word-helper {
+  .brand-word-pool {
     font-size: 118px;
   }
 }
@@ -273,7 +273,7 @@ p {
     font-size: 118px;
   }
 
-  .brand-word-helper {
+  .brand-word-pool {
     font-size: 94px;
   }
 }

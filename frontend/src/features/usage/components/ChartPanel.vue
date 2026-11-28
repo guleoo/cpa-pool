@@ -5,9 +5,7 @@ import * as echarts from 'echarts/core'
 import { BarChart, LineChart, PieChart } from 'echarts/charts'
 import {
   AxisPointerComponent,
-  DatasetComponent,
   GridComponent,
-  GridSimpleComponent,
   LegendComponent,
   TooltipComponent,
   type GridComponentOption,
@@ -26,9 +24,7 @@ echarts.use([
   LineChart,
   PieChart,
   AxisPointerComponent,
-  DatasetComponent,
   GridComponent,
-  GridSimpleComponent,
   LegendComponent,
   TooltipComponent,
   CanvasRenderer,

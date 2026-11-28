@@ -2,10 +2,9 @@ import { apiClient } from '@/shared/api/apiClient'
 import type {
   UserApiKeyBindPayload,
   ApiKeyQuotaPayload,
+  CurrentUserPlansResponse,
   UserApiKeySummary,
   UserPayload,
-  UserQuotaPayload,
-  UserQuotaStatus,
   UserSummary,
 } from '@/shared/types/api'
 
@@ -24,15 +23,8 @@ export function updateUser(
   return apiClient.put<UserSummary>(`/users/${userId}`, payload)
 }
 
-export function updateUserQuota(
-  userId: number,
-  payload: UserQuotaPayload,
-): Promise<UserQuotaStatus> {
-  return apiClient.put<UserQuotaStatus>(`/users/${userId}/quota`, payload)
-}
-
-export function getCurrentUserQuota(): Promise<UserQuotaStatus> {
-  return apiClient.get<UserQuotaStatus>('/account/quota')
+export function getCurrentUserPlans(): Promise<CurrentUserPlansResponse> {
+  return apiClient.get<CurrentUserPlansResponse>('/account/plans')
 }
 
 export function disableUser(userId: number): Promise<void> {

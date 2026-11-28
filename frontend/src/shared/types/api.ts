@@ -58,6 +58,7 @@ export interface SettingsUpdatePayload {
 
 export interface AppUiSettings {
   cpa_entry_url: string
+  cpa_version: string
 }
 
 export interface ModelRequestGuide {
@@ -96,141 +97,77 @@ export interface CollectorStatus {
   last_error: string | null
   remote_enabled: boolean | null
   records_collected: number
+  cpa_version?: string
 }
 
-export interface CodexKeeperPriorityRule {
-  account_type: string
-  priority: number
-}
-
-export interface CodexKeeperSettings {
-  cliaproxy_url: string
-  management_key_set: boolean
-  schedule_cron: string
-  next_run_times: string[]
-  quota_threshold: number
-  usage_timeout_seconds: number
-  cpa_timeout_seconds: number
-  max_retries: number
-  worker_threads: number
-  conditional_refresh_interval_seconds: number
-  account_refresh_cache_minutes: number
-  dry_run: boolean
-  enable_credential_websockets: boolean
-  auto_start_daemon: boolean
-  priority_rules: CodexKeeperPriorityRule[]
-}
-
-export interface CodexKeeperSettingsUpdatePayload {
-  schedule_cron?: string
-  quota_threshold?: number
-  usage_timeout_seconds?: number
-  cpa_timeout_seconds?: number
-  max_retries?: number
-  worker_threads?: number
-  conditional_refresh_interval_seconds?: number
-  account_refresh_cache_minutes?: number
-  dry_run?: boolean
-  enable_credential_websockets?: boolean
-  auto_start_daemon?: boolean
-  priority_rules?: CodexKeeperPriorityRule[]
-}
-
-export interface CodexKeeperCronPreviewPayload {
-  schedule_cron: string
-}
-
-export interface CodexKeeperCronPreviewResponse {
-  schedule_cron: string
-  next_run_times: string[]
-}
-
-export interface CodexKeeperStats {
-  total: number
-  healthy: number
-  status_disabled: number
-  status_enabled: number
-  priority_degraded: number
-  priority_restored: number
-  skipped: number
-  network_error: number
-}
-
-export interface CodexKeeperStatus {
-  running: boolean
-  running_modes: string[]
-  daemon_running: boolean
-  state: string
-  detail: string
-  mode: string | null
-  last_started_at: string | null
-  last_finished_at: string | null
-  stats: CodexKeeperStats
-  logs: string[]
-}
-
-export interface CodexKeeperQuotaWindowUsage {
-  window_start: string
-  window_end: string
-  reset_at: string
-  window_seconds: number
-  records: number
-  success_records: number
-  failed_records: number
-  input_tokens: number
-  output_tokens: number
-  cached_tokens: number
-  reasoning_tokens: number
-  total_tokens: number
-  estimated_cost_usd: number
-  unpriced_records: number
-  stale: boolean
-  window_source: string
-}
-
-export interface CodexKeeperAccount {
+export interface InspectionIdentity {
+  id: string
+  auth_index: string
   name: string
-  email: string | null
-  account_type: string | null
+  email: string
+}
+
+export interface InspectionOverride {
+  identity: InspectionIdentity
+  managed?: boolean
+  five_hour?: number
+  weekly?: number
+}
+
+export interface InspectionConfig {
+  enabled: boolean
+  ignore_external_changes: boolean
+  interval_minutes: number
+  min_interval_seconds: number
+  five_hour: number
+  weekly: number
+  overrides: Record<string, InspectionOverride>
+}
+
+export interface InspectionEvent {
+  time: number
+  name: string
+  action: string
+  reason: string
+}
+
+export interface InspectionRow {
+  identity: InspectionIdentity
+  account: string
+  alias: string
+  plan?: string
   disabled: boolean
-  priority: number | null
-  primary_used_percent: number | null
-  secondary_used_percent: number | null
-  primary_reset_at: string | null
-  secondary_reset_at: string | null
-  primary_window_seconds: number | null
-  secondary_window_seconds: number | null
-  primary_window_usage: CodexKeeperQuotaWindowUsage | null
-  secondary_window_usage: CodexKeeperQuotaWindowUsage | null
-  quota_threshold: number | null
-  last_status_code: number | null
-  last_error: string | null
-  latest_action: string | null
-  last_checked_at: string | null
-  last_healthy_at: string | null
-}
-
-export interface CodexKeeperAccountsResponse {
-  items: CodexKeeperAccount[]
-}
-
-export interface CodexKeeperBulkDeletePayload {
-  auth_names: string[]
-}
-
-export interface CodexKeeperRefreshPayload {
-  auth_names: string[]
-}
-
-export interface CodexKeeperBulkDeleteFailure {
-  name: string
-  message: string
-}
-
-export interface CodexKeeperBulkDeleteResponse {
+  managed: boolean
+  owned: boolean
+  five_hour: number | null
+  weekly: number | null
+  five_reset?: number
+  weekly_reset?: number
+  five_hour_threshold: number
+  weekly_threshold: number
+  checked_at: number
   status: string
-  deleted: string[]
-  failed: CodexKeeperBulkDeleteFailure[]
+  reason: string
+  activity_count?: number
+  activity_total?: number
+  last_activity_at?: number
+  next_check?: number
+  interval_seconds?: number
+  five_peak_per_minute?: number
+  weekly_peak_per_minute?: number
+}
+
+export interface InspectionStateResponse {
+  config: InspectionConfig
+  cpa_configured: boolean
+  rows: InspectionRow[]
+  events: InspectionEvent[]
+  history: InspectionRow[]
+  running: boolean
+  last_checked: number
+  check_generation: number
+  next_check: number
+  error: string
 }
 
 export interface UsageFilters {
@@ -531,21 +468,62 @@ export interface UserApiKeySummary {
   models: string[]
 }
 
-export interface UserQuotaStatus {
-  unlimited: boolean
-  lifetime_quota_usd: number | null
-  lifetime_remaining_usd: number | null
-  monthly_quota_usd: number | null
-  monthly_used_usd: number
-  monthly_remaining_usd: number | null
-  quota_month: string
-  paused: boolean
-  paused_at: string | null
-  pause_reason: string | null
-  sync_error: string | null
-  unpriced_records: number
-  can_create_keys: boolean
-  started_at: string | null
+export interface UserPlanBrief {
+  plan_id: number
+  plan_name: string
+  description?: string
+  resource_key: string
+  resource_kind: 'credential' | 'provider'
+  resource_provider: string
+  resource_label: string
+  resource_status?: 'active' | 'disabled' | 'missing'
+  budget_mode: 'window_forecast' | 'fixed'
+  window_key: string
+  cycle_mode: 'one_time' | 'fixed_cycle' | 'follow_resource'
+  cycle_duration_seconds?: number
+  allocation_mode: 'percent' | 'fixed'
+  share_percent: number
+  allocated_usd: number
+  used_usd: number
+  remaining_usd: number
+  consumed_percent: number
+  enabled: boolean
+  active_now: boolean
+  exhausted: boolean
+  current_cycle_start_at: string | null
+  current_cycle_end_at: string | null
+  effective_pool_usd: number
+  pool_basis: string
+  resource_share_percent: number
+}
+
+export interface UserPlanLogItem {
+  id: number
+  plan_id: number
+  plan_name: string
+  user_id: number
+  username: string
+  action: string
+  previous_balance_usd: number | null
+  target_balance_usd: number | null
+  new_balance_usd: number | null
+  delta_usd: number
+  share_percent: number
+  consumed_usd: number
+  plan_pool_usd: number
+  cycle_key: string
+  reason: string
+  created_at: string
+}
+
+export interface CurrentUserPlansResponse {
+  plans: UserPlanBrief[]
+  logs?: UserPlanLogItem[]
+  active_plan_count: number
+  eligible_plan_count: number
+  total_allocated_usd: number
+  total_used_usd: number
+  total_remaining_usd: number
 }
 
 export interface AvailableModelSource {
@@ -623,7 +601,7 @@ export interface UserSummary {
   last_model: string | null
   providers: string[]
   models: string[]
-  quota: UserQuotaStatus
+  plans: UserPlanBrief[]
 }
 
 export interface UserPayload {
@@ -631,11 +609,6 @@ export interface UserPayload {
   password?: string | undefined
   is_admin: boolean
   nickname: string
-}
-
-export interface UserQuotaPayload {
-  lifetime_quota_usd: number | null
-  monthly_quota_usd: number | null
 }
 
 export interface UserApiKeyBindPayload {

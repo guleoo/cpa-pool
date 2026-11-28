@@ -42,7 +42,7 @@ const userOptions = computed(() => props.users.map((user) => ({
   label: user.nickname.trim() && user.nickname !== user.username
     ? `${user.nickname} (${user.username})`
     : user.username,
-  disabled: user.disabled_at !== null || !user.quota.can_create_keys,
+  disabled: user.disabled_at !== null,
 })))
 let generation = 0
 

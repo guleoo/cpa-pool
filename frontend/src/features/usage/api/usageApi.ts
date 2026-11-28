@@ -92,6 +92,14 @@ export function getUsageOptions(
   })
 }
 
-export function getUsageDashboard(filters: UsageFilters, realtime: boolean): Promise<UsageDashboardResponse> {
- return apiClient.get<UsageDashboardResponse>('/usage/dashboard', {...filtersToParams(filters),realtime})
+export function getUsageDashboard(
+  filters: UsageFilters,
+  realtime: boolean,
+  includeOptions = true,
+): Promise<UsageDashboardResponse> {
+  return apiClient.get<UsageDashboardResponse>('/usage/dashboard', {
+    ...filtersToParams(filters),
+    realtime,
+    ...(includeOptions ? {} : { include_options: false }),
+  })
 }

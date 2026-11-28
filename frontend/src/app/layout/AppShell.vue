@@ -26,11 +26,11 @@ import {
   KeyRound,
   Languages,
   List,
-  ListChecks,
   LogOut,
   Menu,
   Monitor,
   Moon,
+  PieChart,
   Settings,
   Shield,
   Sun,
@@ -40,7 +40,7 @@ import {
 
 import { getMe, isAuthUser, logout } from '@/features/auth/api/authApi'
 import { ensureCurrentUser, useCurrentUser } from '@/features/auth/state/currentUser'
-import { useAppUiSettings } from '@/features/settings/state/appUiSettings'
+import { resetAppUiSettings, useAppUiSettings } from '@/features/settings/state/appUiSettings'
 import { useThemePreference } from '@/shared/composables/useThemePreference'
 import { useI18n } from '@/shared/i18n'
 import { logoUrl } from '@/shared/utils/assets'
@@ -127,6 +127,8 @@ const adminMenuItems = computed<MenuOption[]>(() => {
     { label: t('请求明细', 'Request Records'), key: '/admin/records', icon: renderIcon(List) },
     { label: t('AI 提供商', 'AI Providers'), key: '/admin/providers', icon: renderIcon(Blocks) },
     { label: t('凭证管理', 'Credentials'), key: '/admin/credentials', icon: renderIcon(KeyRound) },
+    { label: t('账号巡检', 'Account Inspection'), key: '/admin/account-inspection', icon: renderIcon(Activity) },
+    { label: t('计划管理', 'Plans'), key: '/admin/plans', icon: renderIcon(PieChart) },
     { label: t('用户管理', 'Users'), key: '/admin/users', icon: renderIcon(Users) },
     { label: t('模型价格', 'Model Prices'), key: '/admin/pricing', icon: renderIcon(DollarSign) },
   ]
@@ -143,18 +145,10 @@ const adminMenuItems = computed<MenuOption[]>(() => {
   return items
 })
 
-const accountInspectionMenuItems = computed<MenuOption[]>(() => [
-  {
-    label: t('巡检设置', 'Inspection Settings'),
-    key: '/admin/account-inspection',
-    icon: renderIcon(Activity),
-  },
-  { label: t('账号状态', 'Account Status'), key: '/admin/account-status', icon: renderIcon(ListChecks) },
-])
-
 const accountMenuItems = computed<MenuOption[]>(() => [
   { label: t('我的用量', 'My Usage'), key: '/account/usage', icon: renderIcon(BarChart3) },
   { label: t('我的明细', 'My Records'), key: '/account/records', icon: renderIcon(List) },
+  { label: t('我的计划', 'My Plans'), key: '/account/plans', icon: renderIcon(PieChart) },
   { label: t('API 密钥', 'API Keys'), key: '/account/keys', icon: renderIcon(KeyRound) },
   { label: t('可用模型', 'Available Models'), key: '/account/models', icon: renderIcon(Cpu) },
   { label: t('账户设置', 'Account Settings'), key: '/account/settings', icon: renderIcon(UserRound) },
@@ -177,6 +171,8 @@ watch(
   (admin) => {
     if (admin) {
       void loadAppUiSettings()
+    } else {
+      resetAppUiSettings()
     }
   },
   { immediate: true },
@@ -208,6 +204,13 @@ function formatAppVersion(value: string | undefined): string {
 }
 
 const appVersion = formatAppVersion(import.meta.env.VITE_APP_VERSION)
+const cpaVersion = computed(() => {
+  const raw = appUiSettings.value.cpa_version?.trim()
+  if (!raw) {
+    return ''
+  }
+  return formatAppVersion(raw)
+})
 
 const menuOptions = computed<MenuOption[]>(() => {
   const groups: MenuOption[] = []
@@ -218,13 +221,6 @@ const menuOptions = computed<MenuOption[]>(() => {
       key: 'admin-group',
       icon: renderIcon(Shield),
       children: adminMenuItems.value,
-    })
-    groups.push({
-      type: 'group',
-      label: t('账号巡检', 'Account Inspection'),
-      key: 'account-inspection-group',
-      icon: renderIcon(Activity),
-      children: accountInspectionMenuItems.value,
     })
   }
   groups.push({
@@ -239,7 +235,7 @@ const menuOptions = computed<MenuOption[]>(() => {
 
 const leafMenuOptions = computed(() =>
   isAdmin.value
-    ? [...adminMenuItems.value, ...accountInspectionMenuItems.value, ...accountMenuItems.value]
+    ? [...adminMenuItems.value, ...accountMenuItems.value]
     : accountMenuItems.value,
 )
 
@@ -312,6 +308,7 @@ async function handleMenuUpdate(key: string) {
 async function handleLogout() {
   await logout()
   setCurrentUser(null)
+  resetAppUiSettings()
   hasLoadedUser.value = true
   message.success(t('已退出登录', 'Signed out'))
   await router.push('/login')
@@ -356,7 +353,7 @@ const logoutAriaLabel = computed(() => t('退出登录', 'Sign out'))
           <img :src="logoUrl" alt="">
         </div>
         <div class="brand-copy">
-          <strong>CPA-Helper</strong>
+          <strong>CPA-Pool</strong>
           <span>{{ accountText }} · {{ roleText }}</span>
         </div>
       </div>
@@ -369,7 +366,17 @@ const logoutAriaLabel = computed(() => t('退出登录', 'Sign out'))
         @update:value="handleMenuUpdate"
       />
       <div class="sider-footer">
-        <span class="sider-version-text">{{ appVersion }}</span>
+        <div v-if="isAdmin" class="sider-version-row">
+          <span class="sider-version-item" :title="`CPA-Pool ${appVersion}`">
+            <span class="version-prefix">Pool</span>
+            <strong>{{ appVersion }}</strong>
+          </span>
+          <span class="sider-version-divider" aria-hidden="true">|</span>
+          <span class="sider-version-item" :title="cpaVersion ? `CLIProxyAPI ${cpaVersion}` : t('未采集 CPA 版本', 'CPA version unavailable')">
+            <span class="version-prefix">CPA</span>
+            <strong>{{ cpaVersion || '--' }}</strong>
+          </span>
+        </div>
         <div class="sider-actions">
           <NTooltip trigger="hover">
             <template #trigger>
@@ -413,12 +420,13 @@ const logoutAriaLabel = computed(() => t('退出登录', 'Sign out'))
             <NIcon :component="Menu" />
           </template>
         </NButton>
-        <div class="mobile-brand" :aria-label="t('CPA-Helper 账号信息', 'CPA-Helper account info')">
+        <div class="mobile-brand" :aria-label="t('CPA-Pool 账号信息', 'CPA-Pool account info')">
           <img class="mobile-brand-logo" :src="logoUrl" alt="" aria-hidden="true">
           <div class="mobile-brand-copy">
             <div class="mobile-title-row">
-              <strong>CPA-Helper</strong>
-              <span class="mobile-version-badge">{{ appVersion }}</span>
+              <strong>CPA-Pool</strong>
+              <span v-if="isAdmin" class="mobile-version-badge">{{ appVersion }}</span>
+              <span v-if="isAdmin && cpaVersion" class="mobile-version-badge">CPA {{ cpaVersion }}</span>
             </div>
             <span>{{ accountText }} · {{ roleText }}</span>
           </div>
@@ -465,7 +473,10 @@ const logoutAriaLabel = computed(() => t('退出登录', 'Sign out'))
     </NLayout>
 
     <NDrawer v-model:show="drawerOpen" placement="left" :width="248">
-      <NDrawerContent :title="`CPA-Helper · ${appVersion}`" body-content-style="padding: 0;">
+      <NDrawerContent
+        :title="isAdmin ? `CPA-Pool ${appVersion}${cpaVersion ? ` · CPA ${cpaVersion}` : ''}` : 'CPA-Pool'"
+        body-content-style="padding: 0;"
+      >
         <NMenu :value="selectedKey" :options="menuOptions" @update:value="handleMenuUpdate" />
         <div class="drawer-actions">
           <NButton secondary @click="toggleLanguage">
@@ -590,9 +601,10 @@ const logoutAriaLabel = computed(() => t('退出登录', 'Sign out'))
 
 .brand-copy strong {
   color: var(--cpa-text-strong);
-  font-size: 17px;
+  font-size: 15px;
   font-weight: 760;
   line-height: 1.2;
+  white-space: nowrap;
 }
 
 .mobile-version-badge {
@@ -685,11 +697,39 @@ const logoutAriaLabel = computed(() => t('退出登录', 'Sign out'))
   background: inherit;
 }
 
-.sider-version-text {
+.sider-version-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
   color: var(--cpa-text-muted);
-  font-size: 13px;
-  font-weight: 650;
-  text-align: center;
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+.sider-version-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.version-prefix {
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+.sider-version-item strong {
+  color: var(--cpa-text);
+  font-size: 12px;
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
+}
+
+.sider-version-divider {
+  opacity: 0.35;
 }
 
 .sider-actions {

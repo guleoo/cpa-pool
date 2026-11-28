@@ -1,15 +1,13 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import {
   NConfigProvider,
   NDialogProvider,
   NGlobalStyle,
   NMessageProvider,
-  dateEnUS,
-  dateZhCN,
-  enUS,
-  zhCN,
   type GlobalThemeOverrides,
+  type NDateLocale,
+  type NLocale,
 } from 'naive-ui'
 
 import { useThemePreference } from '@/shared/composables/useThemePreference'
@@ -18,8 +16,34 @@ import { useLanguagePreference } from '@/shared/i18n'
 const { naiveTheme, naiveThemeIsDark } = useThemePreference()
 const { language } = useLanguagePreference()
 
-const naiveLocale = computed(() => (language.value === 'zh' ? zhCN : enUS))
-const naiveDateLocale = computed(() => (language.value === 'zh' ? dateZhCN : dateEnUS))
+const naiveLocale = shallowRef<NLocale | null>(null)
+const naiveDateLocale = shallowRef<NDateLocale | null>(null)
+
+watch(
+  language,
+  async (lang) => {
+    if (lang === 'zh') {
+      const [{ default: zhLocale }, { default: zhDate }] = await Promise.all([
+        import('naive-ui/es/locales/common/zhCN'),
+        import('naive-ui/es/locales/date/zhCN'),
+      ])
+      if (language.value === 'zh') {
+        naiveLocale.value = zhLocale
+        naiveDateLocale.value = zhDate
+      }
+    } else {
+      const [{ default: enLocale }, { default: enDate }] = await Promise.all([
+        import('naive-ui/es/locales/common/enUS'),
+        import('naive-ui/es/locales/date/enUS'),
+      ])
+      if (language.value === 'en') {
+        naiveLocale.value = enLocale
+        naiveDateLocale.value = enDate
+      }
+    }
+  },
+  { immediate: true },
+)
 
 const themeOverrides = computed<GlobalThemeOverrides>(() => ({
   common: {

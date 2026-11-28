@@ -39,11 +39,11 @@ try {
   finish(user)
   await assert.rejects(late, /Session changed/)
   assert.equal(session.useCurrentUser().currentUser.value, null, 'late responses cannot undo logout')
-  assert.equal(storage.has('cpa-helper-session-event'), true)
+  assert.equal(storage.has('cpa-helper-next-session-event'), true)
 
   session.setCurrentUser(user)
   const event = new Event('storage')
-  Object.defineProperty(event, 'key', { value: 'cpa-helper-session-event' })
+  Object.defineProperty(event, 'key', { value: 'cpa-helper-next-session-event' })
   window.dispatchEvent(event)
   assert.equal(session.useCurrentUser().currentUser.value, null, 'another tab changing sessions invalidates the cache')
 

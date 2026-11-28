@@ -69,19 +69,15 @@ const exactServerMessages: MessagePair[] = [
   ['当前密码不正确', 'Current password is incorrect'],
   ['请先创建第一个管理员账号', 'Create the first admin account first'],
   ['尚未运行', 'Not run yet'],
-  ['正在运行多个 Codex Keeper 任务', 'Multiple Codex Keeper tasks are running'],
-  ['正在刷新 Codex 账号', 'Refreshing Codex accounts'],
-  ['正在按条件刷新 Codex 账号', 'Refreshing Codex accounts by condition'],
-  ['正在巡检 Codex 账号', 'Inspecting Codex accounts'],
-  ['巡检完成', 'Inspection complete'],
-  ['缓存时间内没有需要自动刷新的 Codex auth file', 'No Codex auth files need automatic refresh inside the cache window'],
-  ['未发现指定 Codex auth file', 'No matching Codex auth file was found'],
-  ['未发现 Codex auth file', 'No Codex auth files were found'],
-  ['缺少 access token', 'Missing access token'],
-  ['读取 auth file 详情失败', 'Failed to read auth file details'],
-  ['管理密钥未设置，无法运行 Codex Keeper', 'Management key is not set, so Codex Keeper cannot run'],
-  ['Codex Keeper 已开始按计划自动巡检', 'Codex Keeper scheduled automatic inspection started'],
-  ['Codex Keeper 已停止自动巡检', 'Codex Keeper automatic inspection stopped'],
+  ['阈值必须在 0 到 100 之间', 'Threshold must be between 0 and 100'],
+  ['最大检测间隔须为 1–1440 分钟的整数', 'Max inspection interval must be an integer between 1 and 1440 minutes'],
+  ['最小检测间隔须为正整数秒且不超过最大间隔', 'Min inspection interval must be positive seconds and not exceed the max interval'],
+  ['单凭证配置过多', 'Too many per-credential overrides'],
+  ['单凭证配置身份无效', 'Invalid per-credential override identity'],
+  ['保护阈值必须在 0 到 99.9 之间', 'Protection threshold must be between 0 and 99.9'],
+  ['计算间隔须为 1–1440 分钟的整数', 'Recalculation interval must be an integer between 1 and 1440 minutes'],
+  ['允许误差范围无效', 'Tolerance range is invalid'],
+  ['用户分配比例必须在 0 到 100 之间', 'User share percent must be between 0 and 100'],
 ]
 
 const serverCodeFallbackMessages = new Map<string, MessagePair>([
@@ -100,13 +96,8 @@ const serverTermTranslations: MessagePair[] = [
   ['CLIProxyAPI 地址和管理密钥', 'CLIProxyAPI URL and management key'],
   ['CLIProxyAPI 地址', 'CLIProxyAPI URL'],
   ['管理密钥', 'management key'],
-  ['Codex Keeper 自动启动配置', 'Codex Keeper auto-start settings'],
-  ['Codex Keeper 自动巡检', 'Codex Keeper automatic inspection'],
-  ['Codex Keeper 定时表达式', 'Codex Keeper schedule expression'],
-  ['Codex Keeper 条件刷新配置', 'Codex Keeper conditional refresh settings'],
-  ['Codex Keeper 条件刷新候选', 'Codex Keeper conditional refresh candidates'],
-  ['Codex Keeper 配置', 'Codex Keeper settings'],
-  ['Codex Keeper', 'Codex Keeper'],
+  ['额度分配', 'quota allocation'],
+  ['保护阈值', 'protection threshold'],
   ['Codex auth file', 'Codex auth file'],
   ['Codex auth files', 'Codex auth files'],
   ['auth file 详情', 'auth file details'],
@@ -416,20 +407,6 @@ export function localizedApiErrorMessage(
     return localizedServerMessage('', fallback[0], fallback[1])
   }
   return localizedServerMessage('', '请求失败', 'Request failed')
-}
-
-export function localizedKeeperStatusDetail(message: string | null | undefined): string {
-  if (!message) {
-    return localize('未运行', 'Not running')
-  }
-  const normalized = message
-    .replace(/守护运行中/g, localize('自动巡检运行中', 'Automatic inspection running'))
-    .replace(/守护进程/g, localize('后台自动巡检', 'background automatic inspection'))
-    .replace(/守护任务/g, localize('自动巡检任务', 'automatic inspection task'))
-    .replace(/守护已启动/g, localize('已开始自动巡检', 'Automatic inspection started'))
-  return currentLanguage.value === 'zh'
-    ? normalized
-    : localizedServerMessage(normalized, '运行状态', 'Run status')
 }
 
 export function errorText(

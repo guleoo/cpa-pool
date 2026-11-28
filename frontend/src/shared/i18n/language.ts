@@ -2,7 +2,7 @@ import { computed, ref, watch } from 'vue'
 
 export type AppLanguage = 'zh' | 'en'
 
-const storageKey = 'cpa-helper-language'
+const storageKey = 'cpa-helper-next-language'
 const supportedLanguages = new Set<AppLanguage>(['zh', 'en'])
 
 function normalizeLanguage(value: string | null | undefined): AppLanguage | null {

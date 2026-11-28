@@ -42,17 +42,17 @@ import {
 import ApiKeyQuotaSummary from '@/features/api-keys/components/ApiKeyQuotaSummary.vue'
 import { createRequestScope } from '@/features/api-keys/model/requestScope'
 import { listAvailableModels } from '@/features/models/api/availableModelsApi'
-import { getCurrentUserQuota } from '@/features/users/api/usersApi'
+import { getCurrentUserPlans } from '@/features/users/api/usersApi'
 import { getUsageOverview } from '@/features/usage/api/usageApi'
 import type {
   AvailableModel,
   AvailableModelsResponse,
+  CurrentUserPlansResponse,
   ModelRequestEndpoint,
   ModelRequestGuide,
   ModelRequestTestResponse,
   UsageSummary,
   UserApiKeySummary,
-  UserQuotaStatus,
 } from '@/shared/types/api'
 import { useI18n } from '@/shared/i18n'
 import { copyToClipboard } from '@/shared/utils/clipboard'
@@ -65,7 +65,7 @@ const isLoading = ref(false)
 const isSaving = ref(false)
 const apiKeys = ref<UserApiKeySummary[]>([])
 const usageSummary = ref<UsageSummary | null>(null)
-const quotaStatus = ref<UserQuotaStatus | null>(null)
+const plansState = ref<CurrentUserPlansResponse | null>(null)
 const modelRequestGuide = ref<ModelRequestGuide | null>(null)
 const availableModels = ref<AvailableModelsResponse | null>(null)
 const editorVisible = ref(false)
@@ -140,13 +140,13 @@ const apiKeyMetrics = computed<ApiKeyMetricCard[]>(() => {
   const failedToday = summary?.failed_records ?? 0
   const todayCost = summary?.estimated_cost_usd ?? 0
   const todayTokens = summary?.total_tokens ?? 0
-  const quota = quotaStatus.value
+  const plans = plansState.value
   return [
     {
       key: 'keys',
       label: t('API 密钥', 'API keys'),
       value: formatInteger(apiKeys.value.length),
-      footnote: t('当前账号', 'Current account'),
+      footnote: t('通用密钥，畅享所有计划', 'Universal keys for all plans'),
       tone: 'teal',
       icon: KeyRound,
     },
@@ -176,16 +176,16 @@ const apiKeyMetrics = computed<ApiKeyMetricCard[]>(() => {
     },
     {
       key: 'quota',
-      label: t('可用余额', 'Available balance'),
-      value: quotaValueText(quota),
-      footnote: quotaFootnote(quota),
-      tone: quota?.paused ? 'purple' : 'green',
+      label: t('计划可用余额', 'Plan balance'),
+      value: planBalanceValueText(plans),
+      footnote: planBalanceFootnote(plans),
+      tone: plans && plans.eligible_plan_count === 0 ? 'purple' : 'green',
       icon: CircleDollarSign,
     },
   ]
 })
 
-const canCreateApiKey = computed(() => quotaStatus.value?.can_create_keys ?? true)
+const canCreateApiKey = computed(() => true)
 
 const requestBaseURL = computed(() => modelRequestGuide.value?.openai_base_url ?? requestLoadingText.value)
 const requestEndpointMeta = computed(
@@ -308,41 +308,27 @@ function quoteForCurl(value: string): string {
   return "'" + value.replace(/'/g, "'\"'\"'") + "'"
 }
 
-function quotaValueText(quota: UserQuotaStatus | null): string {
-  if (!quota) {
+function planBalanceValueText(state: CurrentUserPlansResponse | null): string {
+  if (!state) {
     return t('加载中', 'Loading')
   }
-  if (quota.unlimited) {
-    return t('每月余额 无限制', 'Monthly balance unlimited')
+  if (state.plans.length === 0) {
+    return t('未分配计划', 'No plans')
   }
-  return t(
-    `每月余额 ${formatUsd(quota.monthly_remaining_usd ?? 0)}`,
-    `Monthly balance ${formatUsd(quota.monthly_remaining_usd ?? 0)}`,
-  )
+  return formatUsd(state.total_remaining_usd)
 }
 
-function quotaFootnote(quota: UserQuotaStatus | null): string {
-  if (!quota) {
-    return t('额度加载中', 'Quota loading')
+function planBalanceFootnote(state: CurrentUserPlansResponse | null): string {
+  if (!state) {
+    return t('计划加载中', 'Loading plans')
   }
-  if (quota.unlimited) {
-    return t('不限时余额 无限制', 'Lifetime balance unlimited')
+  if (state.plans.length === 0) {
+    return t('联系管理员分配计划后可用', 'Ask an admin to assign a plan')
   }
-  const lifetimeText = t(
-    `不限时余额 ${formatUsd(quota.lifetime_remaining_usd ?? 0)}`,
-    `Lifetime balance ${formatUsd(quota.lifetime_remaining_usd ?? 0)}`,
+  return t(
+    `可用计划 ${state.eligible_plan_count}/${state.active_plan_count} · 总额 ${formatUsd(state.total_allocated_usd)}`,
+    `${state.eligible_plan_count}/${state.active_plan_count} eligible · Total ${formatUsd(state.total_allocated_usd)}`,
   )
-  const notes: string[] = []
-  if (quota.sync_error) {
-    notes.push(t('Key 同步异常', 'Key sync error'))
-  }
-  if (quota.unpriced_records > 0) {
-    notes.push(t(`未定价 ${formatInteger(quota.unpriced_records)} 条`, `${formatInteger(quota.unpriced_records)} unpriced records`))
-  }
-  if (quota.paused) {
-    notes.push(t('Key 已因余额暂停', 'Key paused due to balance'))
-  }
-  return notes.length > 0 ? `${lifetimeText} · ${notes.join(' · ')}` : lifetimeText
 }
 
 function modelOptionLabel(model: AvailableModel): string {
@@ -569,15 +555,15 @@ function editApiKey(row: UserApiKeySummary) {
 async function refresh() {
   isLoading.value = true
   try {
-    const [nextApiKeys, overview, quota, guide] = await Promise.all([
+    const [nextApiKeys, overview, userPlans, guide] = await Promise.all([
       listApiKeys(),
       getUsageOverview({ scope: 'account' }),
-      getCurrentUserQuota(),
+      getCurrentUserPlans(),
       getModelRequestGuide(),
     ])
     apiKeys.value = nextApiKeys
     usageSummary.value = overview.summary
-    quotaStatus.value = quota
+    plansState.value = userPlans
     modelRequestGuide.value = guide
     if (editingApiKeyHash.value) {
       const current = apiKeys.value.find((item) => item.api_key_hash === editingApiKeyHash.value)
@@ -790,15 +776,34 @@ onMounted(refresh)
     <section class="panel api-key-panel-shell">
       <div class="panel-inner api-key-panel">
         <NAlert type="warning" :bordered="false" :title="t('请求链路说明', 'Request path note')">
-          {{ t('Agent 发起的模型请求仍需 Agent 直接发送到 CPA，CPA-Helper 不代理或中转这些请求；仅调用 CPA 的 usage 队列、API KEY 创建与删除、凭证管理等接口，用于用量查看、密钥创建和凭证维护。API 密钥拥有当前账号的完整权限，请妥善保管。', 'Model requests from agents must still be sent directly to CPA by the agent. CPA-Helper does not proxy or relay these requests. It only calls CPA usage queue, API key create/delete, and credential management APIs for usage views, key creation, and credential maintenance. API keys have full permissions for the current account; store them carefully.') }}
+          {{ t('Agent 发起的模型请求直接发送到 CPA，CPA-Pool 不代理或中转请求；创建的每个 API 密钥都不单独绑定计划，而是自动共享当前账号已分配的所有活跃计划并由 CPA 路由插件隔离调度。未绑定用户的密钥默认拒绝放行，请妥善保管密钥。', 'Model requests from agents are sent directly to CPA; CPA-Pool does not proxy or relay requests. Every API key created here is not bound to a single plan—it shares all active plans assigned to your account and is routed by the CPA router plugin. Unbound keys are rejected by default.') }}
         </NAlert>
 
-        <NAlert v-if="quotaStatus?.paused" type="error" :bordered="false" :title="t('额度已用尽', 'Quota exhausted')">
-          {{ t('当前账号 API KEY 已从 CPA 暂停。补充额度或进入新月份恢复月额度后，系统会自动恢复可用 Key。', 'API keys for this account are paused in CPA. After quota is added or monthly quota resets, available keys are restored automatically.') }}
+        <NAlert v-if="plansState && plansState.active_plan_count === 0" type="warning" :bordered="false" :title="t('暂未分配活跃计划', 'No active plans assigned')">
+          {{ t('当前账号尚未分配任何活跃计划，创建的 API 密钥在管理员分配计划前无法路由模型请求。', 'This account has no active plans yet. API keys cannot route requests until an admin assigns a plan.') }}
         </NAlert>
-        <NAlert v-else-if="quotaStatus?.unpriced_records" type="warning" :bordered="false">
-          {{ t(`当前账号存在 ${formatInteger(quotaStatus.unpriced_records)} 条未定价用量，未计入额度扣减。`, `This account has ${formatInteger(quotaStatus.unpriced_records)} unpriced usage records that are not deducted from quota.`) }}
+        <NAlert v-else-if="plansState && plansState.eligible_plan_count === 0" type="error" :bordered="false" :title="t('计划额度已用尽', 'Plan quota exhausted')">
+          {{ t('当前账号所有计划额度已用尽，等待周期重置或管理员调整额度后自动恢复。', 'All assigned plans are exhausted. Access resumes automatically after cycle reset or quota update.') }}
         </NAlert>
+
+        <div v-if="plansState && plansState.plans.length > 0" class="user-plans-strip">
+          <div
+            v-for="plan in plansState.plans"
+            :key="plan.plan_id"
+            class="user-plan-chip"
+            :class="{ 'is-exhausted': plan.exhausted || !plan.active_now }"
+          >
+            <div class="user-plan-chip-head">
+              <strong>{{ plan.plan_name }}</strong>
+              <span>{{ plan.resource_label }}</span>
+            </div>
+            <div class="user-plan-chip-meta">
+              <span>{{ t('剩余', 'Remaining') }} {{ formatUsd(plan.remaining_usd) }} / {{ formatUsd(plan.allocated_usd) }}</span>
+              <span v-if="plan.allocation_mode === 'percent'">{{ plan.share_percent.toFixed(1) }}%</span>
+              <span v-else>{{ t('固定', 'Fixed') }}</span>
+            </div>
+          </div>
+        </div>
 
         <div v-if="generatedApiKey" class="generated-key-box">
           <div class="generated-key-main">
@@ -1304,6 +1309,52 @@ onMounted(refresh)
 :global(.api-key-copy-button:focus-visible) {
   outline: 2px solid color-mix(in srgb, var(--cpa-primary) 32%, transparent);
   outline-offset: 2px;
+}
+
+.user-plans-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.user-plan-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--cpa-border, rgba(128, 128, 128, 0.2));
+  background: var(--cpa-surface-muted, rgba(128, 128, 128, 0.06));
+}
+
+.user-plan-chip.is-exhausted {
+  opacity: 0.72;
+  border-color: rgba(208, 48, 80, 0.35);
+}
+
+.user-plan-chip-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.user-plan-chip-head span {
+  font-size: 12px;
+  color: var(--cpa-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.user-plan-chip-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--cpa-text-muted);
 }
 
 @media (max-width: 900px) {
