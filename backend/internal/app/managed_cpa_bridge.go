@@ -6,6 +6,8 @@ import (
 	"net"
 	"os"
 	"strings"
+
+	"cpa-pool/backend/internal/app/core"
 )
 
 type ManagedCPASyncRequest struct {
@@ -28,7 +30,7 @@ type ManagedCPASyncResult struct {
 
 // ResolveRuntimePaths exposes the resolved runtime directories for CLI subcommands.
 func ResolveRuntimePaths() (RuntimePaths, error) {
-	return resolveRuntimePaths()
+	return core.ResolveRuntimePaths()
 }
 
 // EnsureManagedCPASync migrates the database if necessary, ensures a CPA management key
@@ -38,7 +40,7 @@ func EnsureManagedCPASync(ctx context.Context, req ManagedCPASyncRequest) (Manag
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	paths, err := resolveRuntimePaths()
+	paths, err := core.ResolveRuntimePaths()
 	if err != nil {
 		return ManagedCPASyncResult{}, err
 	}
@@ -51,7 +53,7 @@ func EnsureManagedCPASync(ctx context.Context, req ManagedCPASyncRequest) (Manag
 	}
 	defer a.Close()
 
-	cfg, err := a.loadConfig(ctx)
+	cfg, err := a.rt.LoadConfig(ctx)
 	if err != nil {
 		return ManagedCPASyncResult{}, err
 	}
@@ -73,7 +75,7 @@ func EnsureManagedCPASync(ctx context.Context, req ManagedCPASyncRequest) (Manag
 
 	mgmtKeyNew := false
 	if strings.TrimSpace(cfg.Collector.ManagementKey) == "" && !req.PreserveMgmtKey {
-		secret, err := createSecret()
+		secret, err := core.CreateSecret()
 		if err != nil {
 			return ManagedCPASyncResult{}, fmt.Errorf("generate management key: %w", err)
 		}
@@ -86,7 +88,7 @@ func EnsureManagedCPASync(ctx context.Context, req ManagedCPASyncRequest) (Manag
 		cfgChanged = true
 	}
 	if cfgChanged {
-		if err := a.saveConfig(ctx, cfg); err != nil {
+		if err := a.rt.SaveConfig(ctx, cfg); err != nil {
 			return ManagedCPASyncResult{}, err
 		}
 	}
@@ -114,7 +116,7 @@ func ReadManagedCPASettings(ctx context.Context) (ManagedCPASyncResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	paths, err := resolveRuntimePaths()
+	paths, err := core.ResolveRuntimePaths()
 	if err != nil {
 		return ManagedCPASyncResult{}, err
 	}
@@ -139,7 +141,7 @@ func ReadManagedCPASettings(ctx context.Context) (ManagedCPASyncResult, error) {
 	}
 	defer a.Close()
 
-	cfg, err := a.loadConfig(ctx)
+	cfg, err := a.rt.LoadConfig(ctx)
 	if err != nil {
 		return ManagedCPASyncResult{}, err
 	}
@@ -167,7 +169,7 @@ func buildLocalCPAURL(host string, port int) string {
 }
 
 func defaultInternalRouterRulesURL() string {
-	addr := envWithFallbacks("CPA_POOL_ADDR", "CPA_HELPER_NEXT_ADDR", "CPA_HELPER_ADDR")
+	addr := core.EnvWithFallbacks("CPA_POOL_ADDR", "CPA_HELPER_NEXT_ADDR", "CPA_HELPER_ADDR")
 	if addr == "" {
 		addr = ":18317"
 	}
