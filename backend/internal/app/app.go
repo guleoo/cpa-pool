@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"cpa-pool/backend/internal/app/auth"
 	"cpa-pool/backend/internal/app/core"
 	"cpa-pool/backend/internal/app/pricing"
 	"cpa-pool/backend/internal/app/providers"
@@ -46,6 +47,7 @@ type (
 type App struct {
 	rt *core.Runtime
 
+	authSvc      *auth.Service
 	pricingSvc   *pricing.Service
 	providersSvc *providers.Service
 
@@ -151,6 +153,19 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 	}
 	rt.ParseAuthFiles = parseRawAuthFilesPayload
 
+	app.authSvc = auth.NewService(rt, auth.Deps{
+		GetAPIKey: func(c context.Context, apiKeyHash string) (auth.APIKeyTestInfo, error) {
+			k, err := app.getAPIKey(c, apiKeyHash)
+			if err != nil {
+				return auth.APIKeyTestInfo{}, err
+			}
+			return auth.APIKeyTestInfo{
+				UserID:         k.UserID,
+				APIKey:         k.APIKey,
+				QuotaExhausted: k.Quota.Exhausted,
+			}, nil
+		},
+	})
 	app.providersSvc = providers.NewService(rt, providers.Deps{
 		UpsertPoolResources: app.upsertPoolResources,
 	})
@@ -250,10 +265,10 @@ func (a *App) Routes() http.Handler {
 		})
 		return nil
 	}))
-	mux.HandleFunc("/api/auth/", a.wrap(a.handleAuth))
-	mux.HandleFunc("/api/settings", a.wrap(a.handleSettings))
-	mux.HandleFunc("GET /api/settings/ui", a.wrap(a.handleUISettings))
-	mux.HandleFunc("/api/collector/status", a.wrap(a.handleCollectorStatus))
+	mux.HandleFunc("/api/auth/", a.wrap(a.authSvc.HandleAuth))
+	mux.HandleFunc("/api/settings", a.wrap(a.authSvc.HandleSettings))
+	mux.HandleFunc("GET /api/settings/ui", a.wrap(a.authSvc.HandleUISettings))
+	mux.HandleFunc("/api/collector/status", a.wrap(a.authSvc.HandleCollectorStatus))
 	mux.HandleFunc("/api/usage/", a.wrap(a.handleUsage))
 	mux.HandleFunc("POST /api/usage/snapshots/refresh", a.wrap(a.handleRefreshUsageSnapshots))
 	mux.HandleFunc("/api/providers", a.wrap(a.providersSvc.HandleProviders))
@@ -268,8 +283,8 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("/api/api-keys", a.wrap(a.handleCurrentUserAPIKeys))
 	mux.HandleFunc("/api/api-keys/", a.wrap(a.handleCurrentUserAPIKeyByHash))
 	mux.HandleFunc("/api/account/models", a.wrap(a.handleAvailableModels))
-	mux.HandleFunc("/api/account/model-request/test", a.wrap(a.handleCurrentModelRequestTest))
-	mux.HandleFunc("/api/account/model-request", a.wrap(a.handleCurrentModelRequestGuide))
+	mux.HandleFunc("/api/account/model-request/test", a.wrap(a.authSvc.HandleCurrentModelRequestTest))
+	mux.HandleFunc("/api/account/model-request", a.wrap(a.authSvc.HandleCurrentModelRequestGuide))
 	mux.HandleFunc("/api/account-inspection/", a.wrap(a.handleAccountInspection))
 	mux.HandleFunc("/api/pool/", a.wrap(a.handlePool))
 	mux.HandleFunc("/api/plans", a.wrap(a.handlePlans))
@@ -524,3 +539,29 @@ func liteLLMHTTPClient(timeout time.Duration, proxyCfg LiteLLMProxyConfig) (*htt
 func normalizeLiteLLMProxyConfig(input LiteLLMProxyConfig) (LiteLLMProxyConfig, error) {
 	return pricing.NormalizeLiteLLMProxyConfig(input)
 }
+
+// Transitional delegates for auth/settings while remaining modules migrate.
+type (
+	collectorState           = auth.CollectorState
+	modelRequestTestPayload  = auth.ModelRequestTestPayload
+	modelRequestTestResponse = auth.ModelRequestTestResponse
+)
+
+const (
+	modelRequestEndpointChatCompletions = auth.ModelRequestEndpointChatCompletions
+	modelRequestEndpointResponses       = auth.ModelRequestEndpointResponses
+	modelRequestEndpointClaudeMessages  = auth.ModelRequestEndpointClaudeMessages
+)
+
+func (a *App) firstActiveUserID(ctx context.Context) (*int, error)   { return a.authSvc.FirstActiveUserID(ctx) }
+func (a *App) ensureUsersInitialized(ctx context.Context) error        { return a.authSvc.EnsureUsersInitialized(ctx) }
+func (a *App) collectorState(ctx context.Context) (collectorState, error) { return a.authSvc.CollectorState(ctx) }
+func (a *App) testCurrentUserModelRequest(ctx context.Context, user *AuthUser, payload modelRequestTestPayload) (modelRequestTestResponse, error) {
+	return a.authSvc.TestCurrentUserModelRequest(ctx, user, payload)
+}
+func modelRequestEndpointPath(endpoint string) string                  { return auth.ModelRequestEndpointPath(endpoint) }
+func parseModelRequestTestResponse(endpoint string, payload []byte) (string, map[string]any, error) {
+	return auth.ParseModelRequestTestResponse(endpoint, payload)
+}
+func validUsageRetentionDays(days int) bool                            { return auth.ValidUsageRetentionDays(days) }
+func validUsageSnapshotTime(value string) bool                         { return auth.ValidUsageSnapshotTime(value) }
