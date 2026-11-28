@@ -1,6 +1,9 @@
-package app
+package usage
 
 import (
+	"cpa-pool/backend/internal/app/core"
+	"cpa-pool/backend/internal/app/pricing"
+	"cpa-pool/backend/internal/app/credentials"
 	"context"
 	"database/sql"
 	"log"
@@ -32,8 +35,8 @@ type snapshotCharge struct {
 type snapshotKey struct{ Day, User, Key, Provider, Model, Endpoint string }
 
 func snapshotMidnight(now time.Time) time.Time {
-	now = now.In(appTimeLocation)
-	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, appTimeLocation)
+	now = now.In(core.TimeLocation)
+	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, core.TimeLocation)
 }
 
 func snapshotCutoff(now time.Time, days int) time.Time {
@@ -42,51 +45,51 @@ func snapshotCutoff(now time.Time, days int) time.Time {
 
 // Archiving and ingestion share the lock through billing completion. Querying
 // combined statistics uses RLock so the move cannot double-count or lose rows.
-func (a *App) archiveUsage(ctx context.Context, now time.Time) error {
-	if err := lockUsageForCollector(ctx, &a.runtime().SnapshotMu); err != nil {
+func (s *Service) archiveUsage(ctx context.Context, now time.Time) error {
+	if err := core.LockUsage(ctx, &s.rt.SnapshotMu); err != nil {
 		return err
 	}
-	defer a.runtime().SnapshotMu.Unlock()
-	cfg, err := a.loadConfig(ctx)
+	defer s.rt.SnapshotMu.Unlock()
+	cfg, err := s.rt.LoadConfig(ctx)
 	if err != nil {
 		return err
 	}
 	cutoff := snapshotCutoff(now, cfg.UsageRetentionDays)
-	prices, err := a.priceMap(ctx)
+	prices, err := s.deps.Pricing.PriceMap(ctx)
 	if err != nil {
 		return err
 	}
 	lastID := 0
 	for {
-		if err := lockUsageForCollector(ctx, &a.runtime().UsageMu); err != nil {
+		if err := core.LockUsage(ctx, &s.rt.UsageMu); err != nil {
 			return err
 		}
-		rows, err := a.db.QueryContext(ctx, usageRecordSelectSQL()+` WHERE timestamp<? AND id>? ORDER BY id LIMIT 1000`, dbTime(cutoff), lastID)
+		rows, err := s.rt.DB.QueryContext(ctx, usageRecordSelectSQL()+` WHERE timestamp<? AND id>? ORDER BY id LIMIT 1000`, core.DBTime(cutoff), lastID)
 		if err != nil {
-			a.runtime().UsageMu.Unlock()
+			s.rt.UsageMu.Unlock()
 			return err
 		}
 		records, err := scanUsageRecords(rows)
 		rows.Close()
 		if err != nil {
-			a.runtime().UsageMu.Unlock()
+			s.rt.UsageMu.Unlock()
 			return err
 		}
 		if len(records) == 0 {
-			a.runtime().UsageMu.Unlock()
+			s.rt.UsageMu.Unlock()
 			return nil
 		}
 		lastID = records[len(records)-1].ID
-		err = a.archiveUsageBatch(ctx, records, prices, now)
-		a.runtime().UsageMu.Unlock()
+		err = s.archiveUsageBatch(ctx, records, prices, now)
+		s.rt.UsageMu.Unlock()
 		if err != nil {
 			return err
 		}
 	}
 }
 
-func (a *App) archiveUsageBatch(ctx context.Context, records []UsageRecord, prices map[[2]string]ModelPrice, now time.Time) (err error) {
-	tx, err := a.db.BeginTx(ctx, nil)
+func (s *Service) archiveUsageBatch(ctx context.Context, records []core.UsageRecord, prices map[[2]string]pricing.ModelPrice, now time.Time) (err error) {
+	tx, err := s.rt.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -136,7 +139,7 @@ func (a *App) archiveUsageBatch(ctx context.Context, records []UsageRecord, pric
 	pendingRows.Close()
 
 	groups := map[snapshotKey][]snapshotBucket{}
-	archivedRecords := make([]UsageRecord, 0, len(records))
+	archivedRecords := make([]core.UsageRecord, 0, len(records))
 	archivedIDs := make([]any, 0, len(records))
 	archivedDays := map[string]bool{}
 
@@ -176,7 +179,7 @@ func (a *App) archiveUsageBatch(ctx context.Context, records []UsageRecord, pric
 	}
 
 	if len(archivedRecords) > 0 {
-		if err = archiveCredentialUsage(ctx, tx, archivedRecords, prices); err != nil {
+		if err = credentials.ArchiveUsage(ctx, tx, archivedRecords, prices); err != nil {
 			return err
 		}
 		marks := snapshotIDMarks(len(archivedIDs))
@@ -186,7 +189,7 @@ func (a *App) archiveUsageBatch(ctx context.Context, records []UsageRecord, pric
 		if _, err = tx.ExecContext(ctx, `DELETE FROM usage_records WHERE id IN (`+marks+`)`, archivedIDs...); err != nil {
 			return err
 		}
-		nowStr := dbTime(now)
+		nowStr := core.DBTime(now)
 		for day := range archivedDays {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO usage_snapshot_days(day,details_complete,updated_at) VALUES(?,0,?) ON CONFLICT(day) DO UPDATE SET details_complete=0,updated_at=excluded.updated_at`, day, nowStr); err != nil {
 				return err
@@ -201,20 +204,20 @@ func (a *App) archiveUsageBatch(ctx context.Context, records []UsageRecord, pric
 		return err
 	}
 	if len(archivedRecords) > 0 {
-		a.bumpUsageRev()
+		s.rt.BumpUsageRev()
 	}
 	return nil
 }
 
-func (a *App) snapshotEndBoundary(ctx context.Context) (time.Time, bool, error) {
+func (s *Service) snapshotEndBoundary(ctx context.Context) (time.Time, bool, error) {
 	var last sql.NullString
-	if err := a.readConn().QueryRowContext(ctx, `SELECT max(day) FROM usage_snapshots`).Scan(&last); err != nil {
+	if err := s.rt.ReadConn().QueryRowContext(ctx, `SELECT max(day) FROM usage_snapshots`).Scan(&last); err != nil {
 		return time.Time{}, false, err
 	}
 	if !last.Valid || strings.TrimSpace(last.String) == "" {
 		return time.Time{}, false, nil
 	}
-	lastDay, err := time.ParseInLocation("2006-01-02", last.String, appTimeLocation)
+	lastDay, err := time.ParseInLocation("2006-01-02", last.String, core.TimeLocation)
 	if err != nil {
 		return time.Time{}, false, err
 	}
@@ -241,11 +244,11 @@ func normalizeSnapshotFiltersWithBoundary(filters UsageFilters, endOfSnapshots t
 
 // A daily bucket cannot answer a partial historical day. Normalize only the
 // archived portion; the retained portion keeps its original time precision.
-func (a *App) normalizeSnapshotFilters(ctx context.Context, filters UsageFilters) (UsageFilters, error) {
+func (s *Service) normalizeSnapshotFilters(ctx context.Context, filters UsageFilters) (UsageFilters, error) {
 	if filters.SourceKey != nil || filters.RequestID != nil {
 		return filters, nil
 	}
-	endOfSnapshots, hasSnapshots, err := a.snapshotEndBoundary(ctx)
+	endOfSnapshots, hasSnapshots, err := s.snapshotEndBoundary(ctx)
 	if err != nil {
 		return filters, err
 	}
@@ -261,7 +264,7 @@ func snapshotWhere(f UsageFilters) (string, []any) {
 	}
 	if f.End != nil {
 		clauses = append(clauses, "day<?")
-		args = append(args, f.End.In(appTimeLocation).Format("2006-01-02"))
+		args = append(args, f.End.In(core.TimeLocation).Format("2006-01-02"))
 	}
 	if f.UsageUsername != nil {
 		clauses = append(clauses, "usage_username=?")
@@ -300,7 +303,7 @@ func snapshotWhere(f UsageFilters) (string, []any) {
 	return "WHERE " + strings.Join(clauses, " AND "), args
 }
 
-func (a *App) streamSnapshotUsageRecords(ctx context.Context, f UsageFilters, visit func(UsageRecord)) error {
+func (s *Service) streamSnapshotUsageRecords(ctx context.Context, f UsageFilters, visit func(core.UsageRecord)) error {
 	if f.SourceKey != nil || f.RequestID != nil {
 		return nil
 	}
@@ -309,7 +312,7 @@ func (a *App) streamSnapshotUsageRecords(ctx context.Context, f UsageFilters, vi
 		requests, input_tokens, output_tokens, cached_tokens, cache_read_tokens, cache_creation_tokens,
 		reasoning_tokens, total_tokens, cost_usd, unpriced_count, ttft_sum, ttft_count, first_at, last_at
 		FROM usage_snapshots ` + where + ` AND requests > 0`
-	rows, err := a.readConn().QueryContext(ctx, query, args...)
+	rows, err := s.rt.ReadConn().QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -325,20 +328,20 @@ func (a *App) streamSnapshotUsageRecords(ctx context.Context, f UsageFilters, vi
 			&cost, &unpriced, &ttftSum, &ttftCount, &firstAtStr, &lastAtStr); err != nil {
 			return err
 		}
-		day, err := time.ParseInLocation("2006-01-02", key.Day, appTimeLocation)
+		day, err := time.ParseInLocation("2006-01-02", key.Day, core.TimeLocation)
 		if err != nil {
 			return err
 		}
 		var firstPtr, lastPtr *time.Time
-		if t, ok := parseDBTime(firstAtStr); ok {
+		if t, ok := core.ParseDBTime(firstAtStr); ok {
 			firstPtr = &t
 		}
-		if t, ok := parseDBTime(lastAtStr); ok {
+		if t, ok := core.ParseDBTime(lastAtStr); ok {
 			lastPtr = &t
 		}
 		c := cost
 		ttft := ttftSum
-		r := UsageRecord{
+		r := core.UsageRecord{
 			Timestamp:           day,
 			UsageUsername:       stringPtrNonEmpty(key.User),
 			APIKeyDescription:   stringPtrNonEmpty(desc),
@@ -368,9 +371,9 @@ func (a *App) streamSnapshotUsageRecords(ctx context.Context, f UsageFilters, vi
 	return rows.Err()
 }
 
-func (a *App) snapshotUsageRecords(ctx context.Context, f UsageFilters) ([]UsageRecord, error) {
-	result := []UsageRecord{}
-	err := a.streamSnapshotUsageRecords(ctx, f, func(r UsageRecord) {
+func (s *Service) snapshotUsageRecords(ctx context.Context, f UsageFilters) ([]core.UsageRecord, error) {
+	result := []core.UsageRecord{}
+	err := s.streamSnapshotUsageRecords(ctx, f, func(r core.UsageRecord) {
 		result = append(result, r)
 	})
 	return result, err
@@ -384,7 +387,7 @@ func stringPtrNonEmpty(s string) *string {
 }
 
 type UsageSnapshotRunner struct {
-	app    *App
+	svc *Service
 	cancel context.CancelFunc
 	done   chan struct{}
 	mu     sync.Mutex
@@ -435,7 +438,7 @@ func snapshotDueDay(now time.Time, at string) (string, error) {
 	return day.Format("2006-01-02"), nil
 }
 func (r *UsageSnapshotRunner) tick(ctx context.Context, now time.Time) {
-	cfg, err := r.app.loadConfig(ctx)
+	cfg, err := r.svc.rt.LoadConfig(ctx)
 	if err != nil {
 		r.logError(err)
 		return
@@ -446,7 +449,7 @@ func (r *UsageSnapshotRunner) tick(ctx context.Context, now time.Time) {
 		return
 	}
 	var last string
-	if err = r.app.readConn().QueryRowContext(ctx, `SELECT last_run_day FROM usage_snapshot_state WHERE id=1`).Scan(&last); err != nil {
+	if err = r.svc.rt.ReadConn().QueryRowContext(ctx, `SELECT last_run_day FROM usage_snapshot_state WHERE id=1`).Scan(&last); err != nil {
 		r.logError(err)
 		return
 	}
@@ -454,15 +457,15 @@ func (r *UsageSnapshotRunner) tick(ctx context.Context, now time.Time) {
 		return
 	}
 	cutoff := snapshotMidnight(now)
-	if err = r.app.buildDailyUsageSnapshots(ctx, cutoff, now); err != nil {
+	if err = r.svc.buildDailyUsageSnapshots(ctx, cutoff, now); err != nil {
 		r.logError(err)
 		return
 	}
-	if err = r.app.archiveUsage(ctx, now); err != nil {
+	if err = r.svc.archiveUsage(ctx, now); err != nil {
 		r.logError(err)
 		return
 	}
-	_, err = r.app.db.ExecContext(ctx, `UPDATE usage_snapshot_state SET last_run_day=? WHERE id=1`, due)
+	_, err = r.svc.rt.DB.ExecContext(ctx, `UPDATE usage_snapshot_state SET last_run_day=? WHERE id=1`, due)
 	if err != nil {
 		r.logError(err)
 	}

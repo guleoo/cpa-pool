@@ -1,6 +1,8 @@
-package app
+package usage
 
 import (
+	"cpa-pool/backend/internal/app/core"
+	"cpa-pool/backend/internal/app/pricing"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,7 +14,7 @@ import (
 	"time"
 )
 
-func dashboardBaseline(t *testing.T, a *App, f UsageFilters, user *AuthUser) (UsageFilters, []UsageRecord, map[[2]string]ModelPrice, map[string]userInfo) {
+func dashboardBaseline(t *testing.T, a *Service, f UsageFilters, user *core.AuthUser) (UsageFilters, []core.UsageRecord, map[[2]string]pricing.ModelPrice, map[string]userInfo) {
 	t.Helper()
 	ctx := context.Background()
 	scope := accessScope(user, f.Scope)
@@ -34,7 +36,7 @@ func dashboardBaseline(t *testing.T, a *App, f UsageFilters, user *AuthUser) (Us
 	}
 	records = append(records, snapshots...)
 	sort.SliceStable(records, func(i, j int) bool { return records[i].Timestamp.Before(records[j].Timestamp) })
-	prices, err := a.priceMap(ctx)
+	prices, err := a.deps.Pricing.PriceMap(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,11 +75,11 @@ func TestDashboardMatchesIndependentFullTelemetryQueries(t *testing.T) {
 	ctx := context.Background()
 	today := snapshotMidnight(time.Now())
 	now := today.Add(12 * time.Hour)
-	_, err := a.db.Exec(`INSERT INTO users(username,created_at,updated_at) VALUES ('other',?,?)`, dbTime(now), dbTime(now))
+	_, err := a.rt.DB.Exec(`INSERT INTO users(username,created_at,updated_at) VALUES ('other',?,?)`, core.DBTime(now), core.DBTime(now))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = a.db.Exec(`INSERT INTO user_api_keys(api_key_hash,user_id,api_key,description,created_at,updated_at) VALUES (?,2,'sk-other','other key',?,?)`, hashAPIKey("sk-other"), dbTime(now), dbTime(now))
+	_, err = a.rt.DB.Exec(`INSERT INTO user_api_keys(api_key_hash,user_id,api_key,description,created_at,updated_at) VALUES (?,2,'sk-other','other key',?,?)`, core.HashAPIKey("sk-other"), core.DBTime(now), core.DBTime(now))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +89,7 @@ func TestDashboardMatchesIndependentFullTelemetryQueries(t *testing.T) {
 	if err := a.archiveUsage(ctx, now); err != nil {
 		t.Fatal(err)
 	}
-	_, err = a.db.Exec(`UPDATE model_prices SET fast_enabled=1,fast_input_usd_per_million=9,fast_output_usd_per_million=11,long_context_threshold_tokens=200,long_context_input_usd_per_million=13,long_context_output_usd_per_million=17 WHERE provider='openai'`)
+	_, err = a.rt.DB.Exec(`UPDATE model_prices SET fast_enabled=1,fast_input_usd_per_million=9,fast_output_usd_per_million=11,long_context_threshold_tokens=200,long_context_input_usd_per_million=13,long_context_output_usd_per_million=17 WHERE provider='openai'`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,8 +108,8 @@ func TestDashboardMatchesIndependentFullTelemetryQueries(t *testing.T) {
 		raw, _ := json.Marshal(map[string]any{"request_id": fmt.Sprint("live-", i), "api_key": key, "provider": "openai", "model": "snapshot-model", "timestamp": stamp.Format(time.RFC3339), "failed": i%2 == 0, "input_tokens": input, "output_tokens": 10, "cached_tokens": 15, "total_tokens": input + 10, "request_service_tier": "priority", "source": "account@example.com", "auth_type": "oauth", "ttft_ms": 30, "extra": strings.Repeat("payload", 100)})
 		saveSnapshotMessage(t, a, raw)
 	}
-	admin := &AuthUser{ID: 1, Username: "snapshot-member", IsAdmin: true}
-	member := &AuthUser{ID: 1, Username: "snapshot-member"}
+	admin := &core.AuthUser{ID: 1, Username: "snapshot-member", IsAdmin: true}
+	member := &core.AuthUser{ID: 1, Username: "snapshot-member"}
 	fFalse := false
 	model := "snapshot-model"
 	source := usageSourceKey(stringPtrNonEmpty("account@example.com"))
@@ -115,7 +117,7 @@ func TestDashboardMatchesIndependentFullTelemetryQueries(t *testing.T) {
 	cases := []struct {
 		name     string
 		f        UsageFilters
-		user     *AuthUser
+		user     *core.AuthUser
 		realtime bool
 	}{
 		{"default today", UsageFilters{Scope: "admin"}, admin, true},
@@ -176,7 +178,7 @@ func TestUsageStatisticsProjectionKeepsPricingButNotTelemetry(t *testing.T) {
 	ctx := context.Background()
 	today := snapshotMidnight(time.Now())
 	end := today.AddDate(0, 0, 1)
-	if _, err := a.db.Exec(`UPDATE model_prices SET fast_enabled=1,fast_input_usd_per_million=7,fast_output_usd_per_million=11`); err != nil {
+	if _, err := a.rt.DB.Exec(`UPDATE model_prices SET fast_enabled=1,fast_input_usd_per_million=7,fast_output_usd_per_million=11`); err != nil {
 		t.Fatal(err)
 	}
 	for i, provider := range []string{"openai", "codex"} {
@@ -192,7 +194,7 @@ func TestUsageStatisticsProjectionKeepsPricingButNotTelemetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prices, err := a.priceMap(ctx)
+	prices, err := a.deps.Pricing.PriceMap(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,8 +205,8 @@ func TestUsageStatisticsProjectionKeepsPricingButNotTelemetry(t *testing.T) {
 		if !reflect.DeepEqual(r.ServiceTier, full[i].ServiceTier) {
 			t.Fatal("tier precedence changed")
 		}
-		got, missing := recordCost(r, prices)
-		want, wMissing := recordCost(full[i], prices)
+		got, missing := pricing.RecordCost(r, prices)
+		want, wMissing := pricing.RecordCost(full[i], prices)
 		if got != want || missing != wMissing {
 			t.Fatal("pricing changed")
 		}
@@ -219,7 +221,7 @@ func TestUsageSourceOptionsCompactProjectionRetainsMaskPreference(t *testing.T) 
 		raw, _ := json.Marshal(map[string]any{"request_id": fmt.Sprint("source-", i), "api_key": "sk-snapshot-one", "provider": "openai", "timestamp": today.Add(time.Hour).Format(time.RFC3339), "source": "private-account-identifier", "auth_type": auth, "extra": strings.Repeat("irrelevant", 1000)})
 		saveSnapshotMessage(t, a, raw)
 	}
-	options, err := a.usageOptionsResponse(ctx, &AuthUser{ID: 1, Username: "snapshot-member", IsAdmin: true}, usageOptionFilters(UsageFilters{Scope: "admin"}))
+	options, err := a.usageOptionsResponse(ctx, &core.AuthUser{ID: 1, Username: "snapshot-member", IsAdmin: true}, usageOptionFilters(UsageFilters{Scope: "admin"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +232,7 @@ func TestUsageSourceOptionsCompactProjectionRetainsMaskPreference(t *testing.T) 
 	// Exercise the public handler as well; the dashboard response is JSON safe.
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest("GET", "/api/usage/dashboard?realtime=true", nil)
-	if err := a.usageDashboard(w, r, UsageFilters{Scope: "admin"}, &AuthUser{ID: 1, Username: "snapshot-member", IsAdmin: true}); err != nil {
+	if err := a.usageDashboard(w, r, UsageFilters{Scope: "admin"}, &core.AuthUser{ID: 1, Username: "snapshot-member", IsAdmin: true}); err != nil {
 		t.Fatal(err)
 	}
 	if w.Code != 200 || !json.Valid(w.Body.Bytes()) {
@@ -260,14 +262,14 @@ func normalizeDashboardRankings(v any) {
 
 func TestCostRankingSortsAllGroupsBeforeLimit(t *testing.T) {
 	provider := "openai"
-	records := make([]UsageRecord, 0, 26)
+	records := make([]core.UsageRecord, 0, 26)
 	for i := 0; i < 26; i++ {
 		name := fmt.Sprintf("item-%02d", i)
 		cost, tokens := 1.0, 1_000_000+i
 		if i == 25 {
 			cost, tokens = 100, 1
 		}
-		records = append(records, UsageRecord{Provider: &provider, Model: &name, UsageUsername: &name, TotalTokens: tokens, FrozenCostUSD: &cost})
+		records = append(records, core.UsageRecord{Provider: &provider, Model: &name, UsageUsername: &name, TotalTokens: tokens, FrozenCostUSD: &cost})
 	}
 	for _, group := range []string{"model", "user"} {
 		costRanking := costRankingFromRecords(records, nil, group, nil)
@@ -287,11 +289,11 @@ func TestCostRankingSortsAllGroupsBeforeLimit(t *testing.T) {
 func TestCostRankingCombinesLiveAndFrozenSnapshotCosts(t *testing.T) {
 	provider, model, username := "openai", "priced-model", "member"
 	frozen := 7.25
-	records := []UsageRecord{
+	records := []core.UsageRecord{
 		{Provider: &provider, Model: &model, UsageUsername: &username, InputTokens: 1_000_000, TotalTokens: 1_000_000},
 		{Provider: &provider, Model: &model, UsageUsername: &username, Snapshot: true, RecordCount: 50, FrozenCostUSD: &frozen},
 	}
-	prices := map[[2]string]ModelPrice{priceKey(provider, model): {Provider: provider, Model: model, InputUSDPerMillion: 3}}
+	prices := map[[2]string]pricing.ModelPrice{pricing.PriceKey(provider, model): {Provider: provider, Model: model, InputUSDPerMillion: 3}}
 	for _, group := range []string{"model", "user"} {
 		items := costRankingFromRecords(records, prices, group, nil)["items"].([]map[string]any)
 		if len(items) != 1 || items[0]["estimated_cost_usd"] != 10.25 || items[0]["records"] != 51 {

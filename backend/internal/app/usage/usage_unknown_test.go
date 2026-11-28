@@ -1,6 +1,7 @@
-package app
+package usage
 
 import (
+	"cpa-pool/backend/internal/app/core"
 	"context"
 	"encoding/json"
 	"net/http/httptest"
@@ -21,12 +22,12 @@ func TestUnknownUsageFiltersPaginationSummarySnapshotsAndScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Include the historic display label and whitespace variants as unknown.
-	if _, err := a.db.Exec(`UPDATE usage_records SET usage_username='未绑定',api_key_description='  ' WHERE api_key_hash=?`, hashAPIKey("sk-unknown-b")); err != nil {
+	if _, err := a.rt.DB.Exec(`UPDATE usage_records SET usage_username='未绑定',api_key_description='  ' WHERE api_key_hash=?`, core.HashAPIKey("sk-unknown-b")); err != nil {
 		t.Fatal(err)
 	}
-	admin := AuthUser{ID: 1, Username: "snapshot-member", IsAdmin: true}
-	member := AuthUser{ID: 1, Username: "snapshot-member"}
-	read := func(query string, user AuthUser, want int) {
+	admin := core.AuthUser{ID: 1, Username: "snapshot-member", IsAdmin: true}
+	member := core.AuthUser{ID: 1, Username: "snapshot-member"}
+	read := func(query string, user core.AuthUser, want int) {
 		t.Helper()
 		req := httptest.NewRequest("GET", "/api/usage/records?start=2026-11-01&end=2026-11-18&page_size=1&"+query, nil)
 		filters, err := parseUsageFilters(req)
@@ -58,12 +59,12 @@ func TestUnknownUsageFiltersPaginationSummarySnapshotsAndScope(t *testing.T) {
 	read("unknown_user=true", admin, 2)
 	read("unknown_key=true", admin, 2)
 	read("unknown_user=true&unknown_key=true&page=2", admin, 2)
-	read("api_key_hash="+hashAPIKey("sk-unknown-a"), admin, 1)
+	read("api_key_hash="+core.HashAPIKey("sk-unknown-a"), admin, 1)
 	read("unknown_user=true&user_id=1", admin, 0)
 	read("unknown_user=true", member, 0)
-	read("api_key_hash="+hashAPIKey("sk-unknown-a"), member, 0)
+	read("api_key_hash="+core.HashAPIKey("sk-unknown-a"), member, 0)
 	read("unknown_user=false&unknown_key=false", member, 1)
-	for _, query := range []string{"unknown_user=true", "unknown_key=true", "unknown_user=true&unknown_key=true", "api_key_hash=" + hashAPIKey("sk-unknown-a")} {
+	for _, query := range []string{"unknown_user=true", "unknown_key=true", "unknown_user=true&unknown_key=true", "api_key_hash=" + core.HashAPIKey("sk-unknown-a")} {
 		req := httptest.NewRequest("GET", "/api/usage/summary?"+query, nil)
 		filters, err := parseUsageFilters(req)
 		if err != nil {
@@ -93,7 +94,7 @@ func TestUnknownUsageFiltersValidateInput(t *testing.T) {
 			t.Fatalf("accepted invalid %s", query)
 		}
 	}
-	hash := strings.ToUpper(hashAPIKey("key"))
+	hash := strings.ToUpper(core.HashAPIKey("key"))
 	f, err := parseUsageFilters(httptest.NewRequest("GET", "/?api_key_hash="+hash, nil))
 	if err != nil || f.APIKeyHash == nil || *f.APIKeyHash != strings.ToLower(hash) {
 		t.Fatalf("normalized filter=%+v err=%v", f, err)

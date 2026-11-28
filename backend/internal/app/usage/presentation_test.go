@@ -1,6 +1,7 @@
-package app
+package usage
 
 import (
+	"cpa-pool/backend/internal/app/core"
 	"context"
 	"encoding/json"
 	"net/http/httptest"
@@ -12,14 +13,14 @@ import (
 func TestUsagePresentationSummaryUsesAllFilteredDetailsAndExcludesSnapshots(t *testing.T) {
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
-	now := dbTime(time.Now())
-	if _, err := a.db.Exec(`INSERT INTO users(username,created_at,updated_at) VALUES('other-member',?,?)`, now, now); err != nil {
+	now := core.DBTime(time.Now())
+	if _, err := a.rt.DB.Exec(`INSERT INTO users(username,created_at,updated_at) VALUES('other-member',?,?)`, now, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.db.Exec(`INSERT INTO user_api_keys(api_key_hash,user_id,api_key,description,created_at,updated_at) VALUES(?,2,'other-key','other',?,?)`, hashAPIKey("other-key"), now, now); err != nil {
+	if _, err := a.rt.DB.Exec(`INSERT INTO user_api_keys(api_key_hash,user_id,api_key,description,created_at,updated_at) VALUES(?,2,'other-key','other',?,?)`, core.HashAPIKey("other-key"), now, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.db.Exec(`UPDATE model_prices SET fast_enabled=1, fast_input_usd_per_million=10 WHERE provider='openai'`); err != nil {
+	if _, err := a.rt.DB.Exec(`UPDATE model_prices SET fast_enabled=1, fast_input_usd_per_million=10 WHERE provider='openai'`); err != nil {
 		t.Fatal(err)
 	}
 	add := func(id, key, source, at, tier string, failed bool) {
@@ -40,7 +41,7 @@ func TestUsagePresentationSummaryUsesAllFilteredDetailsAndExcludesSnapshots(t *t
 		Items   []map[string]any
 		Summary map[string]any
 	}
-	read := func(page string, f UsageFilters, user AuthUser) response {
+	read := func(page string, f UsageFilters, user core.AuthUser) response {
 		t.Helper()
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest("GET", "/api/usage/records?page="+page+"&page_size=1", nil)
@@ -53,7 +54,7 @@ func TestUsagePresentationSummaryUsesAllFilteredDetailsAndExcludesSnapshots(t *t
 		}
 		return out
 	}
-	admin := AuthUser{ID: 2, Username: "other-member", IsAdmin: true}
+	admin := core.AuthUser{ID: 2, Username: "other-member", IsAdmin: true}
 	first := read("1", filters, admin)
 	last := read("4", filters, admin)
 	if first.Total != 4 || len(first.Items) != 1 || last.Total != 4 || len(last.Items) != 1 {
@@ -65,7 +66,7 @@ func TestUsagePresentationSummaryUsesAllFilteredDetailsAndExcludesSnapshots(t *t
 	if first.Summary["estimated_cost_usd"] != last.Summary["estimated_cost_usd"] {
 		t.Fatalf("summary depends on page")
 	}
-	prices, err := a.priceMap(ctx)
+	prices, err := a.deps.Pricing.PriceMap(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +93,7 @@ func TestUsagePresentationSummaryUsesAllFilteredDetailsAndExcludesSnapshots(t *t
 	filters.Failed = nil
 	filters.UserID = pricingModePointer(2)
 	// A non-admin cannot use scope=admin or a different user filter to escape.
-	member := read("1", filters, AuthUser{ID: 1, Username: "snapshot-member"})
+	member := read("1", filters, core.AuthUser{ID: 1, Username: "snapshot-member"})
 	if member.Total != 3 || member.Summary["total_records"] != float64(3) {
 		t.Fatalf("member isolation=%+v", member)
 	}
@@ -100,7 +101,7 @@ func TestUsagePresentationSummaryUsesAllFilteredDetailsAndExcludesSnapshots(t *t
 
 func TestUsagePresentationFieldsAreExplicitAndRespectRedaction(t *testing.T) {
 	raw := `{"requested_model":"alias","resolvedModel":"real","response_model":"actual","fail_status_code":429,"fail_summary":"sk-secret123 Bearer auth-secret api_key=another-secret account@example.com","source":"account@example.com","api_key":"sk-secret123","authorization":"auth-secret","access_token":"never-export","arbitrary":{"password":"never-export"}}`
-	r := UsageRecord{RawJSON: raw}
+	r := core.UsageRecord{RawJSON: raw}
 	item := usagePresentationFields(r, usageRedactionOptions{})
 	encoded, _ := json.Marshal(item)
 	if item["requested_model"].(*string) == nil || *item["response_model"].(*string) != "actual" || *item["fail_status_code"].(*int) != 429 {
@@ -121,7 +122,7 @@ func TestUsagePresentationFieldsAreExplicitAndRespectRedaction(t *testing.T) {
 			t.Fatalf("member fail_summary leaked %q: %q", secret, *memberSummary)
 		}
 	}
-	invalid := usagePresentationFields(UsageRecord{RawJSON: `{"fail_status_code":-1,"requested_model":{"api_key":"secret"}}`}, usageRedactionOptions{})
+	invalid := usagePresentationFields(core.UsageRecord{RawJSON: `{"fail_status_code":-1,"requested_model":{"api_key":"secret"}}`}, usageRedactionOptions{})
 	if invalid["requested_model"].(*string) != nil || invalid["fail_status_code"].(*int) != nil {
 		t.Fatalf("invalid presentation=%v", invalid)
 	}
@@ -130,14 +131,14 @@ func TestUsagePresentationFieldsAreExplicitAndRespectRedaction(t *testing.T) {
 func TestUsagePresentationExtractsCPAv8NestedFailWithRedaction(t *testing.T) {
 	// Successful CPA v8.1.4 records carry fail: {status_code: 200, body: ""} — must NOT produce fail_status_code/fail_summary.
 	okRaw := `{"failed":false,"fail":{"status_code":200,"body":""}}`
-	okItem := usagePresentationFields(UsageRecord{RawJSON: okRaw}, usageRedactionOptions{})
+	okItem := usagePresentationFields(core.UsageRecord{RawJSON: okRaw}, usageRedactionOptions{})
 	if okItem["fail_status_code"].(*int) != nil || okItem["fail_summary"].(*string) != nil {
 		t.Fatalf("successful record must not expose fail fields: %+v", okItem)
 	}
 
 	// Failed CPA v8.1.4 record with nested fail.status_code + fail.body containing secrets & proxy credentials.
 	failRaw := `{"failed":true,"source":"user@example.com","api_key":"sk-live-999","fail":{"status_code":502,"body":"Post \"http://proxyuser:proxypass@10.0.0.1:8080/v1\": Bearer secret-tok sk-live-999 user@example.com","code":"stream_truncated"}}`
-	adminItem := usagePresentationFields(UsageRecord{RawJSON: failRaw}, usageRedactionOptions{})
+	adminItem := usagePresentationFields(core.UsageRecord{RawJSON: failRaw}, usageRedactionOptions{})
 	if adminItem["fail_status_code"].(*int) == nil || *adminItem["fail_status_code"].(*int) != 502 {
 		t.Fatalf("nested fail_status_code = %v, want 502", adminItem["fail_status_code"])
 	}
@@ -152,7 +153,7 @@ func TestUsagePresentationExtractsCPAv8NestedFailWithRedaction(t *testing.T) {
 	}
 
 	// Non-admin can also see fail_status_code and sanitized fail_summary without leaking secrets.
-	memberItem := usagePresentationFields(UsageRecord{RawJSON: failRaw}, usageRedactionOptions{MaskSource: true, MaskAuthIndex: true})
+	memberItem := usagePresentationFields(core.UsageRecord{RawJSON: failRaw}, usageRedactionOptions{MaskSource: true, MaskAuthIndex: true})
 	if memberItem["fail_status_code"].(*int) == nil || *memberItem["fail_status_code"].(*int) != 502 {
 		t.Fatalf("member fail_status_code = %v, want 502", memberItem["fail_status_code"])
 	}
@@ -168,8 +169,10 @@ func TestUsagePresentationExtractsCPAv8NestedFailWithRedaction(t *testing.T) {
 
 	// Fallback to fail.code when fail.body is empty.
 	codeOnlyRaw := `{"failed":true,"fail":{"status_code":499,"body":"","code":"stream_truncated"}}`
-	codeOnlyItem := usagePresentationFields(UsageRecord{RawJSON: codeOnlyRaw}, usageRedactionOptions{})
+	codeOnlyItem := usagePresentationFields(core.UsageRecord{RawJSON: codeOnlyRaw}, usageRedactionOptions{})
 	if codeOnlyItem["fail_summary"].(*string) == nil || *codeOnlyItem["fail_summary"].(*string) != "stream_truncated" {
 		t.Fatalf("code fallback fail_summary = %v, want stream_truncated", codeOnlyItem["fail_summary"])
 	}
 }
+
+func pricingModePointer[T any](v T) *T { return &v }

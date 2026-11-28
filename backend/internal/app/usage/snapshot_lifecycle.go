@@ -1,6 +1,8 @@
-package app
+package usage
 
 import (
+	"cpa-pool/backend/internal/app/core"
+	"cpa-pool/backend/internal/app/pricing"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -17,26 +19,26 @@ type usageSnapshotRefreshResult struct {
 
 // Manual refresh only reprices complete, retained historical days. Days that
 // lost source details keep durable aggregates and only append uncovered calls.
-func (a *App) refreshUsageSnapshots(ctx context.Context, now time.Time) (usageSnapshotRefreshResult, error) {
+func (s *Service) refreshUsageSnapshots(ctx context.Context, now time.Time) (usageSnapshotRefreshResult, error) {
 	var result usageSnapshotRefreshResult
-	if err := lockUsageForCollector(ctx, &a.runtime().SnapshotMu); err != nil {
+	if err := core.LockUsage(ctx, &s.rt.SnapshotMu); err != nil {
 		return result, err
 	}
-	defer a.runtime().SnapshotMu.Unlock()
-	days, err := a.snapshotSourceDays(ctx, snapshotMidnight(now), true)
+	defer s.rt.SnapshotMu.Unlock()
+	days, err := s.snapshotSourceDays(ctx, snapshotMidnight(now), true)
 	if err != nil {
 		return result, err
 	}
-	prices, err := a.priceMap(ctx)
+	prices, err := s.deps.Pricing.PriceMap(ctx)
 	if err != nil {
 		return result, err
 	}
 	for _, day := range days {
-		if err := lockUsageForCollector(ctx, &a.runtime().UsageMu); err != nil {
+		if err := core.LockUsage(ctx, &s.rt.UsageMu); err != nil {
 			return result, err
 		}
-		count, preserved, err := a.materializeSnapshotDay(ctx, day, true, 0, prices, now)
-		a.runtime().UsageMu.Unlock()
+		count, preserved, err := s.materializeSnapshotDay(ctx, day, true, 0, prices, now)
+		s.rt.UsageMu.Unlock()
 		if err != nil {
 			return result, err
 		}
@@ -50,26 +52,26 @@ func (a *App) refreshUsageSnapshots(ctx context.Context, now time.Time) (usageSn
 	return result, nil
 }
 
-func (a *App) buildDailyUsageSnapshots(ctx context.Context, cutoff, now time.Time) error {
-	if err := lockUsageForCollector(ctx, &a.runtime().SnapshotMu); err != nil {
+func (s *Service) buildDailyUsageSnapshots(ctx context.Context, cutoff, now time.Time) error {
+	if err := core.LockUsage(ctx, &s.rt.SnapshotMu); err != nil {
 		return err
 	}
-	defer a.runtime().SnapshotMu.Unlock()
-	days, err := a.snapshotSourceDays(ctx, cutoff, false)
+	defer s.rt.SnapshotMu.Unlock()
+	days, err := s.snapshotSourceDays(ctx, cutoff, false)
 	if err != nil {
 		return err
 	}
-	prices, err := a.priceMap(ctx)
+	prices, err := s.deps.Pricing.PriceMap(ctx)
 	if err != nil {
 		return err
 	}
 	for _, day := range days {
 		for {
-			if err := lockUsageForCollector(ctx, &a.runtime().UsageMu); err != nil {
+			if err := core.LockUsage(ctx, &s.rt.UsageMu); err != nil {
 				return err
 			}
-			count, _, err := a.materializeSnapshotDay(ctx, day, false, 1000, prices, now)
-			a.runtime().UsageMu.Unlock()
+			count, _, err := s.materializeSnapshotDay(ctx, day, false, 1000, prices, now)
+			s.rt.UsageMu.Unlock()
 			if err != nil {
 				return err
 			}
@@ -84,23 +86,23 @@ func (a *App) buildDailyUsageSnapshots(ctx context.Context, cutoff, now time.Tim
 // The caller owns usageMu and has finished/recovered billing for the record.
 // A late arrival extends a previously built day, including legacy opaque days.
 // New historical days wait for the scheduled build; current-day data stays live.
-func (a *App) snapshotLateUsage(ctx context.Context, record UsageRecord, now time.Time) error {
+func (s *Service) snapshotLateUsage(ctx context.Context, record core.UsageRecord, now time.Time) error {
 	if record.ID == 0 || !record.Timestamp.Before(snapshotMidnight(now)) {
 		return nil
 	}
 	day := snapshotMidnight(record.Timestamp).Format("2006-01-02")
 	var built bool
-	if err := a.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM usage_snapshot_days WHERE day=?)`, day).Scan(&built); err != nil {
+	if err := s.rt.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM usage_snapshot_days WHERE day=?)`, day).Scan(&built); err != nil {
 		return err
 	}
 	if !built {
 		return nil
 	}
-	prices, err := a.priceMap(ctx)
+	prices, err := s.deps.Pricing.PriceMap(ctx)
 	if err != nil {
 		return err
 	}
-	tx, err := a.db.BeginTx(ctx, nil)
+	tx, err := s.rt.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -132,23 +134,23 @@ func (a *App) snapshotLateUsage(ctx context.Context, record UsageRecord, now tim
 	if _, err := tx.ExecContext(ctx, `UPDATE usage_records SET snapshot_covered=1 WHERE id=?`, record.ID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE usage_snapshot_days SET updated_at=? WHERE day=?`, dbTime(now), day); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE usage_snapshot_days SET updated_at=? WHERE day=?`, core.DBTime(now), day); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	a.bumpUsageRev()
+	s.rt.BumpUsageRev()
 	return nil
 }
 
-func (a *App) snapshotSourceDays(ctx context.Context, cutoff time.Time, force bool) ([]string, error) {
+func (s *Service) snapshotSourceDays(ctx context.Context, cutoff time.Time, force bool) ([]string, error) {
 	query := `SELECT DISTINCT substr(timestamp,1,10) FROM usage_records WHERE timestamp<?`
 	if !force {
 		query += ` AND snapshot_covered=0`
 	}
 	query += ` ORDER BY 1`
-	rows, err := a.db.QueryContext(ctx, query, dbTime(cutoff))
+	rows, err := s.rt.DB.QueryContext(ctx, query, core.DBTime(cutoff))
 	if err != nil {
 		return nil, err
 	}
@@ -166,18 +168,18 @@ func (a *App) snapshotSourceDays(ctx context.Context, cutoff time.Time, force bo
 
 // A day's replacement and covered marks commit together. A failed generation
 // exposes the previous snapshot plus still-uncovered details, never half a day.
-func (a *App) materializeSnapshotDay(ctx context.Context, day string, force bool, limit int, prices map[[2]string]ModelPrice, now time.Time) (count int, preserved bool, err error) {
-	start, err := time.ParseInLocation("2006-01-02", day, appTimeLocation)
+func (s *Service) materializeSnapshotDay(ctx context.Context, day string, force bool, limit int, prices map[[2]string]pricing.ModelPrice, now time.Time) (count int, preserved bool, err error) {
+	start, err := time.ParseInLocation("2006-01-02", day, core.TimeLocation)
 	if err != nil {
 		return 0, false, err
 	}
 	end := start.AddDate(0, 0, 1)
-	tx, err := a.db.BeginTx(ctx, nil)
+	tx, err := s.rt.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, false, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO usage_snapshot_days(day,details_complete,updated_at) SELECT ?,NOT EXISTS(SELECT 1 FROM usage_snapshots WHERE day=?),? ON CONFLICT(day) DO NOTHING`, day, day, dbTime(now)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO usage_snapshot_days(day,details_complete,updated_at) SELECT ?,NOT EXISTS(SELECT 1 FROM usage_snapshots WHERE day=?),? ON CONFLICT(day) DO NOTHING`, day, day, core.DBTime(now)); err != nil {
 		return 0, false, err
 	}
 	var complete bool
@@ -194,7 +196,7 @@ func (a *App) materializeSnapshotDay(ctx context.Context, day string, force bool
 	if limit > 0 {
 		query += fmt.Sprintf(" LIMIT %d", limit)
 	}
-	rows, err := tx.QueryContext(ctx, query, dbTime(start), dbTime(end))
+	rows, err := tx.QueryContext(ctx, query, core.DBTime(start), core.DBTime(end))
 	if err != nil {
 		return 0, false, err
 	}
@@ -240,19 +242,19 @@ func (a *App) materializeSnapshotDay(ctx context.Context, day string, force bool
 			return 0, false, err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE usage_snapshot_days SET updated_at=? WHERE day=?`, dbTime(now), day); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE usage_snapshot_days SET updated_at=? WHERE day=?`, core.DBTime(now), day); err != nil {
 		return 0, false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, false, err
 	}
 	if len(records) > 0 || rebuild {
-		a.bumpUsageRev()
+		s.rt.BumpUsageRev()
 	}
 	return len(records), preserved, nil
 }
 
-func snapshotRecordKey(r UsageRecord) (snapshotKey, error) {
+func snapshotRecordKey(r core.UsageRecord) (snapshotKey, error) {
 	keyHash := r.KeyHash
 	if keyHash == "" {
 		normalized, err := normalizeUsage([]byte(r.RawJSON))
@@ -261,10 +263,10 @@ func snapshotRecordKey(r UsageRecord) (snapshotKey, error) {
 		}
 		keyHash = normalized.APIKeyHash
 	}
-	return snapshotKey{snapshotMidnight(r.Timestamp).Format("2006-01-02"), valueOr(r.UsageUsername, ""), keyHash, valueOr(r.Provider, ""), valueOr(r.Model, ""), valueOr(r.Endpoint, "")}, nil
+	return snapshotKey{snapshotMidnight(r.Timestamp).Format("2006-01-02"), core.ValueOr(r.UsageUsername, ""), keyHash, core.ValueOr(r.Provider, ""), core.ValueOr(r.Model, ""), core.ValueOr(r.Endpoint, "")}, nil
 }
 
-func snapshotRecordBucket(ctx context.Context, tx *sql.Tx, groups map[snapshotKey][]snapshotBucket, key snapshotKey, r UsageRecord, load, required bool) ([]snapshotBucket, int, error) {
+func snapshotRecordBucket(ctx context.Context, tx *sql.Tx, groups map[snapshotKey][]snapshotBucket, key snapshotKey, r core.UsageRecord, load, required bool) ([]snapshotBucket, int, error) {
 	buckets, loaded := groups[key]
 	if !loaded && load {
 		rows, err := tx.QueryContext(ctx, `
@@ -286,10 +288,10 @@ func snapshotRecordBucket(ctx context.Context, tx *sql.Tx, groups map[snapshotKe
 				rows.Close()
 				return nil, 0, err
 			}
-			if t, ok := parseDBTime(firstStr); ok {
+			if t, ok := core.ParseDBTime(firstStr); ok {
 				b.First = t
 			}
-			if t, ok := parseDBTime(lastStr); ok {
+			if t, ok := core.ParseDBTime(lastStr); ok {
 				b.Last = t
 			}
 			if strings.TrimSpace(chargesRaw) != "" {
@@ -306,7 +308,7 @@ func snapshotRecordBucket(ctx context.Context, tx *sql.Tx, groups map[snapshotKe
 		}
 		rows.Close()
 	}
-	description := valueOr(r.APIKeyDescription, "")
+	description := core.ValueOr(r.APIKeyDescription, "")
 	for i := range buckets {
 		if buckets[i].Failed == r.Failed && buckets[i].Description == description {
 			return buckets, i, nil
@@ -319,17 +321,17 @@ func snapshotRecordBucket(ctx context.Context, tx *sql.Tx, groups map[snapshotKe
 	return buckets, len(buckets) - 1, nil
 }
 
-func accumulateSnapshotRecord(b *snapshotBucket, r UsageRecord, prices map[[2]string]ModelPrice) {
-	amount, missing := recordCost(r, prices)
+func accumulateSnapshotRecord(b *snapshotBucket, r core.UsageRecord, prices map[[2]string]pricing.ModelPrice) {
+	amount, missing := pricing.RecordCost(r, prices)
 	b.Requests++
-	b.Input += usageAggregateInputTokens(r)
+	b.Input += pricing.UsageAggregateInputTokens(r)
 	b.Output += r.OutputTokens
 	b.Cached += r.CachedTokens
 	b.CacheRead += r.CacheReadTokens
 	b.CacheCreation += r.CacheCreationTokens
 	b.Reasoning += r.ReasoningTokens
-	b.Total += usageAggregateTotalTokens(r)
-	b.Cost = mathRound(b.Cost+amount, 8)
+	b.Total += pricing.UsageAggregateTotalTokens(r)
+	b.Cost = core.MathRound(b.Cost+amount, 8)
 	if missing {
 		b.Unpriced++
 	}
@@ -380,12 +382,12 @@ func writeSnapshotGroups(ctx context.Context, tx *sql.Tx, groups map[snapshotKey
 		return err
 	}
 	defer stmt.Close()
-	nowStr := dbTime(now)
+	nowStr := core.DBTime(now)
 	formatOptionalTime := func(t time.Time) string {
 		if t.IsZero() {
 			return ""
 		}
-		return dbTime(t)
+		return core.DBTime(t)
 	}
 	for key, buckets := range groups {
 		for _, b := range buckets {
@@ -402,7 +404,7 @@ func writeSnapshotGroups(ctx context.Context, tx *sql.Tx, groups map[snapshotKey
 				b.Failed, b.Description,
 				b.Requests, b.Input, b.Output, b.Cached,
 				b.CacheRead, b.CacheCreation, b.Reasoning, b.Total,
-				mathRound(b.Cost, 8), b.Unpriced, b.TTFTSum, b.TTFTCount,
+				core.MathRound(b.Cost, 8), b.Unpriced, b.TTFTSum, b.TTFTCount,
 				formatOptionalTime(b.First), formatOptionalTime(b.Last), chargesJSON, nowStr,
 			); err != nil {
 				return err
@@ -413,7 +415,7 @@ func writeSnapshotGroups(ctx context.Context, tx *sql.Tx, groups map[snapshotKey
 }
 
 func snapshotIDMarks(count int) string { return strings.TrimSuffix(strings.Repeat("?,", count), ",") }
-func snapshotCoverageByIDTx(ctx context.Context, tx *sql.Tx, records []UsageRecord) (map[int]bool, error) {
+func snapshotCoverageByIDTx(ctx context.Context, tx *sql.Tx, records []core.UsageRecord) (map[int]bool, error) {
 	result := map[int]bool{}
 	if len(records) == 0 {
 		return result, nil

@@ -1,4 +1,4 @@
-package app
+package usage
 
 import (
 	"context"
@@ -23,15 +23,12 @@ func TestSyncRemoteUsageEnabledClearsDisabledCollectorStaleErrorOnSuccess(t *tes
 	}))
 	defer cpa.Close()
 
-	app, err := New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-	defer app.Close()
-	app.collector.Stop()
+	app := newTestUsageService(t)
+	collector := NewCollectorRunner(app)
+	defer collector.Stop()
 
 	ctx := context.Background()
-	cfg, err := app.loadConfig(ctx)
+	cfg, err := app.rt.LoadConfig(ctx)
 	if err != nil {
 		t.Fatalf("loadConfig failed: %v", err)
 	}
@@ -40,16 +37,16 @@ func TestSyncRemoteUsageEnabledClearsDisabledCollectorStaleErrorOnSuccess(t *tes
 	cfg.Collector.Enabled = false
 
 	staleError := "remote usage toggle query failed: timeout"
-	if err := app.collector.updateState(ctx, collectorPatch{LastError: &staleError}); err != nil {
+	if err := collector.updateState(ctx, collectorPatch{LastError: &staleError}); err != nil {
 		t.Fatalf("updateState failed: %v", err)
 	}
-	app.collector.mu.Lock()
-	app.collector.lastRemoteSyncAt = time.Time{}
-	app.collector.mu.Unlock()
+	collector.mu.Lock()
+	collector.lastRemoteSyncAt = time.Time{}
+	collector.mu.Unlock()
 
-	app.collector.syncRemoteUsageEnabled(ctx, cfg)
+	collector.syncRemoteUsageEnabled(ctx, cfg)
 
-	state, err := app.collectorState(ctx)
+	state, err := app.deps.Auth.CollectorState(ctx)
 	if err != nil {
 		t.Fatalf("collectorState failed: %v", err)
 	}
@@ -69,15 +66,12 @@ func TestSyncRemoteUsageEnabledKeepsEnabledCollectorErrorOnSuccess(t *testing.T)
 	}))
 	defer cpa.Close()
 
-	app, err := New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-	defer app.Close()
-	app.collector.Stop()
+	app := newTestUsageService(t)
+	collector := NewCollectorRunner(app)
+	defer collector.Stop()
 
 	ctx := context.Background()
-	cfg, err := app.loadConfig(ctx)
+	cfg, err := app.rt.LoadConfig(ctx)
 	if err != nil {
 		t.Fatalf("loadConfig failed: %v", err)
 	}
@@ -86,16 +80,16 @@ func TestSyncRemoteUsageEnabledKeepsEnabledCollectorErrorOnSuccess(t *testing.T)
 	cfg.Collector.Enabled = true
 
 	collectorError := "usage queue HTTP 500"
-	if err := app.collector.updateState(ctx, collectorPatch{LastError: &collectorError}); err != nil {
+	if err := collector.updateState(ctx, collectorPatch{LastError: &collectorError}); err != nil {
 		t.Fatalf("updateState failed: %v", err)
 	}
-	app.collector.mu.Lock()
-	app.collector.lastRemoteSyncAt = time.Time{}
-	app.collector.mu.Unlock()
+	collector.mu.Lock()
+	collector.lastRemoteSyncAt = time.Time{}
+	collector.mu.Unlock()
 
-	app.collector.syncRemoteUsageEnabled(ctx, cfg)
+	collector.syncRemoteUsageEnabled(ctx, cfg)
 
-	state, err := app.collectorState(ctx)
+	state, err := app.deps.Auth.CollectorState(ctx)
 	if err != nil {
 		t.Fatalf("collectorState failed: %v", err)
 	}

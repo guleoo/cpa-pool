@@ -1,6 +1,7 @@
-package app
+package usage
 
 import (
+	"cpa-pool/backend/internal/app/core"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,7 +14,7 @@ import (
 )
 
 type CollectorRunner struct {
-	app              *App
+	svc *Service
 	mu               sync.Mutex
 	stateMu          sync.Mutex
 	issueMu          sync.Mutex
@@ -38,8 +39,8 @@ type collectorPatch struct {
 	RecordsDelta     int
 }
 
-func NewCollectorRunner(app *App) *CollectorRunner {
-	return &CollectorRunner{app: app, spool: newUsagePendingSpool(app.dataDir)}
+func NewCollectorRunner(svc *Service) *CollectorRunner {
+	return &CollectorRunner{svc: svc, spool: newUsagePendingSpool(svc.rt.DataDir)}
 }
 
 func (r *CollectorRunner) Start() {
@@ -108,7 +109,7 @@ func (r *CollectorRunner) loop(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		cfg, err := r.app.loadConfig(ctx)
+		cfg, err := r.svc.rt.LoadConfig(ctx)
 		if err != nil {
 			r.setIssue(ctx, "connection", err)
 			if r.sleepOrStop(time.Second) {
@@ -179,7 +180,7 @@ func (r *CollectorRunner) remoteUsageLoop(ctx context.Context) {
 	timer := time.NewTicker(15 * time.Second)
 	defer timer.Stop()
 	for {
-		cfg, err := r.app.loadConfig(ctx)
+		cfg, err := r.svc.rt.LoadConfig(ctx)
 		if err == nil && cfg.Collector.Enabled && strings.TrimSpace(cfg.Collector.ManagementKey) != "" {
 			r.syncRemoteUsageEnabled(ctx, cfg)
 		}
@@ -205,7 +206,7 @@ func (r *CollectorRunner) sleepOrStop(delay time.Duration) bool {
 	}
 }
 
-func (r *CollectorRunner) syncRemoteUsageEnabled(ctx context.Context, cfg AppConfig) {
+func (r *CollectorRunner) syncRemoteUsageEnabled(ctx context.Context, cfg core.AppConfig) {
 	identity := cfg.Collector.CLIProxyURL + "\x00" + cfg.Collector.ManagementKey
 	r.mu.Lock()
 	if r.remoteIdentity == identity && !r.lastRemoteSyncAt.IsZero() && time.Since(r.lastRemoteSyncAt) < time.Minute {
@@ -230,20 +231,20 @@ func (r *CollectorRunner) syncRemoteUsageEnabled(ctx context.Context, cfg AppCon
 	_ = r.updateState(ctx, patch)
 }
 
-func (r *CollectorRunner) remoteUsageEnabled(ctx context.Context, cfg AppConfig) (*bool, *string) {
-	headers := managementHeaders(cfg.Collector.ManagementKey)
-	target := makeURL(cfg.Collector.CLIProxyURL, "/v0/management/usage-statistics-enabled", nil)
-	response, payload, err := doJSON(ctx, httpClient(8*time.Second), http.MethodGet, target, headers, nil)
+func (r *CollectorRunner) remoteUsageEnabled(ctx context.Context, cfg core.AppConfig) (*bool, *string) {
+	headers := core.ManagementHeaders(cfg.Collector.ManagementKey)
+	target := core.MakeURL(cfg.Collector.CLIProxyURL, "/v0/management/usage-statistics-enabled", nil)
+	response, payload, err := core.DoJSON(ctx, core.HTTPClient(8*time.Second), http.MethodGet, target, headers, nil)
 	if err != nil {
 		message := "远程 usage 开关查询失败：" + err.Error()
 		return nil, &message
 	}
-	r.app.recordCPAVersion(cfg.Collector.CLIProxyURL, response)
+	r.svc.rt.RecordCPAVersion(cfg.Collector.CLIProxyURL, response)
 	current := parseRemoteUsageEnabled(response, payload)
 	if current != nil && *current {
 		return current, nil
 	}
-	response, _, err = doJSON(ctx, httpClient(8*time.Second), http.MethodPut, target, headers, map[string]bool{"value": true})
+	response, _, err = core.DoJSON(ctx, core.HTTPClient(8*time.Second), http.MethodPut, target, headers, map[string]bool{"value": true})
 	if err != nil {
 		message := "远程 usage 开关开启失败：" + err.Error()
 		return current, &message
@@ -273,7 +274,7 @@ func parseRemoteUsageEnabled(response *http.Response, payload []byte) *bool {
 func (r *CollectorRunner) updateState(ctx context.Context, patch collectorPatch) error {
 	r.stateMu.Lock()
 	defer r.stateMu.Unlock()
-	state, err := r.app.collectorState(ctx)
+	state, err := r.svc.deps.Auth.CollectorState(ctx)
 	if err != nil {
 		return err
 	}
@@ -296,10 +297,10 @@ func (r *CollectorRunner) updateState(ctx context.Context, patch collectorPatch)
 
 	var lastPoll, lastSuccess, lastError, remoteEnabled any
 	if state.LastPollAt != nil {
-		lastPoll = dbTime(*state.LastPollAt)
+		lastPoll = core.DBTime(*state.LastPollAt)
 	}
 	if state.LastSuccessAt != nil {
-		lastSuccess = dbTime(*state.LastSuccessAt)
+		lastSuccess = core.DBTime(*state.LastSuccessAt)
 	}
 	if state.LastError != nil && strings.TrimSpace(*state.LastError) != "" {
 		lastError = *state.LastError
@@ -307,12 +308,12 @@ func (r *CollectorRunner) updateState(ctx context.Context, patch collectorPatch)
 	if state.RemoteEnabled != nil {
 		remoteEnabled = *state.RemoteEnabled
 	}
-	_, err = r.app.db.ExecContext(ctx, `
+	_, err = r.svc.rt.DB.ExecContext(ctx, `
 		UPDATE collector_state
 		SET running = ?, last_poll_at = ?, last_success_at = ?, last_error = ?,
 		    remote_enabled = ?, records_collected = ?, updated_at = ?
 		WHERE id = 1
-	`, state.Running, lastPoll, lastSuccess, lastError, remoteEnabled, state.RecordsCollected, dbTime(time.Now()))
+	`, state.Running, lastPoll, lastSuccess, lastError, remoteEnabled, state.RecordsCollected, core.DBTime(time.Now()))
 	return err
 }
 

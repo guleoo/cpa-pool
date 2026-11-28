@@ -342,8 +342,8 @@ func TestCollectorSpoolAndConcurrentFrontendPerformance(t *testing.T) {
 	cfgDur := time.Since(cfgStart)
 
 	runner := NewCollectorRunner(app)
-	runner.enabled.Store(true)
-	if err := runner.spool.prepare(); err != nil {
+	runner.SetEnabled(true)
+	if err := runner.Spool().Prepare(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -373,7 +373,7 @@ func TestCollectorSpoolAndConcurrentFrontendPerformance(t *testing.T) {
 			"failed":        failed,
 			"fail":          failObj,
 		})
-		if err := runner.spool.put(payload); err != nil {
+		if err := runner.Spool().Put(payload); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -434,7 +434,7 @@ func TestCollectorSpoolAndConcurrentFrontendPerformance(t *testing.T) {
 	}
 
 	drainStart := time.Now()
-	runner.drainPending(ctx, CollectorConfig{Enabled: true, RetryIntervalSeconds: 5}, newPendingUsageAttempts())
+	runner.DrainPending(ctx, CollectorConfig{Enabled: true, RetryIntervalSeconds: 5}, newPendingUsageAttempts())
 	drainDur := time.Since(drainStart)
 
 	close(stopReaders)
@@ -443,7 +443,7 @@ func TestCollectorSpoolAndConcurrentFrontendPerformance(t *testing.T) {
 	if reqErrCount.Load() != 0 {
 		t.Fatalf("concurrent frontend requests had %d errors", reqErrCount.Load())
 	}
-	files, err := runner.spool.list()
+	files, err := runner.Spool().List()
 	if err != nil || len(files) != 0 {
 		t.Fatalf("spool not drained: len=%d err=%v", len(files), err)
 	}

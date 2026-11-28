@@ -1,6 +1,8 @@
-package app
+package usage
 
 import (
+	"cpa-pool/backend/internal/app/core"
+	"cpa-pool/backend/internal/app/pricing"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -138,7 +140,7 @@ func extractUsageRawMetadata(raw map[string]any, provider string) usageRawMetada
 
 // Only explicitly supported presentation fields leave raw telemetry. Never
 // expose an arbitrary nested payload in a list response.
-func usagePresentationFields(record UsageRecord, redaction usageRedactionOptions) map[string]any {
+func usagePresentationFields(record core.UsageRecord, redaction usageRedactionOptions) map[string]any {
 	reqModel := record.RequestedModel
 	resModel := record.ResolvedModel
 	respModel := record.ResponseModel
@@ -149,7 +151,7 @@ func usagePresentationFields(record UsageRecord, redaction usageRedactionOptions
 	if record.RawJSON != "" && reqModel == nil && resModel == nil && respModel == nil && code == nil && summary == nil {
 		var raw map[string]any
 		if json.Unmarshal([]byte(record.RawJSON), &raw) == nil && raw != nil {
-			meta := extractUsageRawMetadata(raw, valueOr(record.Provider, ""))
+			meta := extractUsageRawMetadata(raw, core.ValueOr(record.Provider, ""))
 			reqModel = meta.RequestedModel
 			resModel = meta.ResolvedModel
 			respModel = meta.ResponseModel
@@ -170,7 +172,7 @@ func usagePresentationFields(record UsageRecord, redaction usageRedactionOptions
 
 // Summaries push aggregation down into SQLite using materialized scalar columns
 // without touching raw_json or performing unnecessary sorting.
-func (a *App) filteredUsageSummary(ctx context.Context, filters UsageFilters, prices map[[2]string]ModelPrice) (map[string]any, error) {
+func (s *Service) filteredUsageSummary(ctx context.Context, filters UsageFilters, prices map[[2]string]pricing.ModelPrice) (map[string]any, error) {
 	where, args := usageWhere(filters)
 	hasLongContext := false
 	for _, p := range prices {
@@ -183,7 +185,7 @@ func (a *App) filteredUsageSummary(ctx context.Context, filters UsageFilters, pr
 	// Fast path: SQLite GROUP BY pushdown when no source_key post-filter and no
 	// model uses a per-request long-context threshold.
 	if filters.SourceKey == nil && !hasLongContext {
-		rows, err := a.readConn().QueryContext(ctx, `
+		rows, err := s.rt.ReadConn().QueryContext(ctx, `
 			SELECT provider, model, service_tier, failed,
 			       COUNT(*),
 			       SUM(MAX(input_tokens, 0)),
@@ -210,9 +212,9 @@ func (a *App) filteredUsageSummary(ctx context.Context, filters UsageFilters, pr
 			if err := rows.Scan(&provider, &model, &tier, &failed, &count, &input, &output, &cached, &cacheRead, &cacheCreation, &reasoning, &total, &ttftSum, &ttftCount); err != nil {
 				return nil, err
 			}
-			r := UsageRecord{
-				Provider:            nullableString(provider),
-				Model:               nullableString(model),
+			r := core.UsageRecord{
+				Provider:            core.NullableString(provider),
+				Model:               core.NullableString(model),
 				Failed:              failed,
 				InputTokens:         input,
 				OutputTokens:        output,
@@ -230,13 +232,13 @@ func (a *App) filteredUsageSummary(ctx context.Context, filters UsageFilters, pr
 			if failed {
 				summary.failed += count
 			}
-			summary.input += usageAggregateInputTokens(r)
+			summary.input += pricing.UsageAggregateInputTokens(r)
 			summary.output += output
 			summary.cached += cached
 			summary.reasoning += reasoning
-			summary.total += usageAggregateTotalTokens(r)
-			amount, unpriced := recordCost(r, prices)
-			summary.cost = mathRound(summary.cost+amount, 8)
+			summary.total += pricing.UsageAggregateTotalTokens(r)
+			amount, unpriced := pricing.RecordCost(r, prices)
+			summary.cost = core.MathRound(summary.cost+amount, 8)
 			if unpriced {
 				summary.unpriced += count
 			}
@@ -250,23 +252,23 @@ func (a *App) filteredUsageSummary(ctx context.Context, filters UsageFilters, pr
 	}
 
 	// Exact per-row streaming path (still zero raw_json, zero ORDER BY).
-	rows, err := a.readConn().QueryContext(ctx, `SELECT provider,model,source,service_tier,failed,input_tokens,output_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens,ttft_ms FROM usage_records `+where, args...)
+	rows, err := s.rt.ReadConn().QueryContext(ctx, `SELECT provider,model,source,service_tier,failed,input_tokens,output_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens,ttft_ms FROM usage_records `+where, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var summary usageSummaryAccumulator
 	for rows.Next() {
-		var r UsageRecord
+		var r core.UsageRecord
 		var provider, model, source, tier sql.NullString
 		var ttft sql.NullFloat64
 		if err := rows.Scan(&provider, &model, &source, &tier, &r.Failed, &r.InputTokens, &r.OutputTokens, &r.CachedTokens, &r.CacheReadTokens, &r.CacheCreationTokens, &r.ReasoningTokens, &r.TotalTokens, &ttft); err != nil {
 			return nil, err
 		}
-		r.Provider = nullableString(provider)
-		r.Model = nullableString(model)
-		r.Source = nullableString(source)
-		r.TTFTMS = nullableFloat(ttft)
+		r.Provider = core.NullableString(provider)
+		r.Model = core.NullableString(model)
+		r.Source = core.NullableString(source)
+		r.TTFTMS = core.NullableFloat(ttft)
 		if filters.SourceKey != nil {
 			key := usageSourceKey(r.Source)
 			if key == nil || *key != *filters.SourceKey {
@@ -290,7 +292,7 @@ type usageSummaryAccumulator struct {
 	cost, ttftTotal                                                                        float64
 }
 
-func (s *usageSummaryAccumulator) add(r UsageRecord, prices map[[2]string]ModelPrice) {
+func (s *usageSummaryAccumulator) add(r core.UsageRecord, prices map[[2]string]pricing.ModelPrice) {
 	count := usageRecordCount(r)
 	s.count += count
 	if r.Snapshot {
@@ -299,13 +301,13 @@ func (s *usageSummaryAccumulator) add(r UsageRecord, prices map[[2]string]ModelP
 	if r.Failed {
 		s.failed += count
 	}
-	s.input += usageAggregateInputTokens(r)
+	s.input += pricing.UsageAggregateInputTokens(r)
 	s.output += r.OutputTokens
 	s.cached += r.CachedTokens
 	s.reasoning += r.ReasoningTokens
-	s.total += usageAggregateTotalTokens(r)
-	amount, unpriced := recordCost(r, prices)
-	s.cost = mathRound(s.cost+amount, 8)
+	s.total += pricing.UsageAggregateTotalTokens(r)
+	amount, unpriced := pricing.RecordCost(r, prices)
+	s.cost = core.MathRound(s.cost+amount, 8)
 	s.unpriced += usageRecordUnpricedCount(r, unpriced)
 	if r.TTFTMS != nil && *r.TTFTMS > 0 {
 		s.ttftTotal += *r.TTFTMS

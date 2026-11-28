@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cpa-pool/backend/internal/app/usage"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -391,15 +392,15 @@ func TestSnapshotLifecycleRefreshLargeDayAndStartupBeforeSchedule(t *testing.T) 
 	lifecycleExec(t, a, `DELETE FROM usage_snapshots`)
 	lifecycleExec(t, a, `DELETE FROM usage_snapshot_days`)
 	lifecycleExec(t, a, `UPDATE usage_records SET snapshot_covered=0`)
-	r := &UsageSnapshotRunner{app: a}
-	r.tick(ctx, now)
+	r := usage.NewSnapshotRunner(a.usageSvc)
+	r.Tick(ctx, now)
 	if lifecycleCovered(t, a) != 33000 {
 		t.Fatal("startup catch-up stopped at previous scheduled midnight")
 	}
 	// Starting never waits for the background snapshot mutex and Stop cancels it.
 	lifecycleExec(t, a, `UPDATE usage_snapshot_state SET last_run_day='' WHERE id=1`)
 	a.runtime().SnapshotMu.Lock()
-	r2 := &UsageSnapshotRunner{app: a}
+	r2 := usage.NewSnapshotRunner(a.usageSvc)
 	started := make(chan struct{})
 	go func() { r2.Start(ctx); close(started) }()
 	select {

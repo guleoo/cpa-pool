@@ -1,6 +1,7 @@
-package app
+package usage
 
 import (
+	"cpa-pool/backend/internal/app/core"
 	"encoding/json"
 	"errors"
 	"math"
@@ -26,13 +27,13 @@ func usageTimestampValue(value any) (any, bool) {
 
 func parseUsageTimestamp(value any, milliseconds bool) (time.Time, error) {
 	if value == nil {
-		return time.Now().In(appTimeLocation), nil
+		return time.Now().In(core.TimeLocation), nil
 	}
 	var text string
 	switch typed := value.(type) {
 	case string:
 		text = strings.TrimSpace(typed)
-		if parsed, ok := parseInputTime(text); ok {
+		if parsed, ok := core.ParseInputTime(text); ok {
 			return parsed, nil
 		}
 	case float64:
@@ -82,5 +83,5 @@ func parseUsageTimestamp(value any, milliseconds bool) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, errors.New("invalid usage timestamp")
 	}
-	return time.Unix(seconds, nanos+subsecond).In(appTimeLocation), nil
+	return time.Unix(seconds, nanos+subsecond).In(core.TimeLocation), nil
 }

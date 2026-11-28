@@ -1,6 +1,8 @@
-package app
+package usage
 
 import (
+	"cpa-pool/backend/internal/app/core"
+	"cpa-pool/backend/internal/app/pricing"
 	"context"
 	"database/sql"
 	"net/http"
@@ -12,23 +14,23 @@ import (
 
 // Dashboard views stream uncovered details and columnar snapshots directly into
 // compact accumulators without duplicating large slices in memory.
-func (a *App) usageDashboard(w http.ResponseWriter, r *http.Request, filters UsageFilters, user *AuthUser) error {
+func (s *Service) usageDashboard(w http.ResponseWriter, r *http.Request, filters UsageFilters, user *core.AuthUser) error {
 	scope := accessScope(user, filters.Scope)
 	realtime := r.URL.Query().Get("realtime") == "true"
-	if a.checkUsageETag(r.Context(), w, r, "dashboard", user, scope, realtime) {
+	if s.checkUsageETag(r.Context(), w, r, "dashboard", user, scope, realtime) {
 		return nil
 	}
 	includeOptions := r.URL.Query().Get("include_options") != "false"
-	result, err := a.usageDashboardResponseWithOptions(r.Context(), filters, user, realtime, includeOptions, time.Now())
+	result, err := s.usageDashboardResponseWithOptions(r.Context(), filters, user, realtime, includeOptions, time.Now())
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, result)
+	core.WriteJSON(w, http.StatusOK, result)
 	return nil
 }
 
-func (a *App) usageDashboardResponse(ctx context.Context, filters UsageFilters, user *AuthUser, realtime bool, now time.Time) (map[string]any, error) {
-	return a.usageDashboardResponseWithOptions(ctx, filters, user, realtime, true, now)
+func (s *Service) usageDashboardResponse(ctx context.Context, filters UsageFilters, user *core.AuthUser, realtime bool, now time.Time) (map[string]any, error) {
+	return s.usageDashboardResponseWithOptions(ctx, filters, user, realtime, true, now)
 }
 
 type trendAgg struct {
@@ -51,9 +53,9 @@ type distAgg struct {
 	cost            float64
 }
 
-func (a *App) usageDashboardResponseWithOptions(ctx context.Context, filters UsageFilters, user *AuthUser, realtime, includeOptions bool, now time.Time) (map[string]any, error) {
+func (s *Service) usageDashboardResponseWithOptions(ctx context.Context, filters UsageFilters, user *core.AuthUser, realtime, includeOptions bool, now time.Time) (map[string]any, error) {
 	scope := accessScope(user, filters.Scope)
-	main, err := a.scopedFilters(ctx, normalizedUsageFilters(filters), scope)
+	main, err := s.scopedFilters(ctx, normalizedUsageFilters(filters), scope)
 	if err != nil {
 		return nil, err
 	}
@@ -72,25 +74,25 @@ func (a *App) usageDashboardResponseWithOptions(ctx context.Context, filters Usa
 		ranges = append(ranges, recent)
 	}
 
-	if err := rLockUsageForCollector(ctx, &a.runtime().UsageMu); err != nil {
+	if err := core.RLockUsage(ctx, &s.rt.UsageMu); err != nil {
 		return nil, err
 	}
-	endOfSnapshots, hasSnapshotsEnd, err := a.snapshotEndBoundary(ctx)
+	endOfSnapshots, hasSnapshotsEnd, err := s.snapshotEndBoundary(ctx)
 	if err != nil {
-		a.runtime().UsageMu.RUnlock()
+		s.rt.UsageMu.RUnlock()
 		return nil, err
 	}
 	for i := range ranges {
 		ranges[i] = normalizeSnapshotFiltersWithBoundary(ranges[i], endOfSnapshots, hasSnapshotsEnd)
 	}
-	prices, err := a.priceMap(ctx)
+	prices, err := s.deps.Pricing.PriceMap(ctx)
 	if err != nil {
-		a.runtime().UsageMu.RUnlock()
+		s.rt.UsageMu.RUnlock()
 		return nil, err
 	}
-	users, err := a.userLookup(ctx, scope)
+	users, err := s.userLookup(ctx, scope)
 	if err != nil {
-		a.runtime().UsageMu.RUnlock()
+		s.rt.UsageMu.RUnlock()
 		return nil, err
 	}
 
@@ -132,7 +134,7 @@ func (a *App) usageDashboardResponseWithOptions(ctx context.Context, filters Usa
 		agg.records += count
 		agg.failed += failedCount
 		agg.tokens += tokens
-		agg.cost = mathRound(agg.cost+cost, 8)
+		agg.cost = core.MathRound(agg.cost+cost, 8)
 	}
 	addDist := func(m map[string]*distAgg, key string, count, tokens int, cost float64) {
 		agg := m[key]
@@ -142,7 +144,7 @@ func (a *App) usageDashboardResponseWithOptions(ctx context.Context, filters Usa
 		}
 		agg.records += count
 		agg.tokens += tokens
-		agg.cost = mathRound(agg.cost+cost, 8)
+		agg.cost = core.MathRound(agg.cost+cost, 8)
 	}
 	addRank := func(m map[string]*rankAgg, key, label string, userID *int, desc *string, count, failedCount, tokens int, cost float64) {
 		agg := m[key]
@@ -153,10 +155,10 @@ func (a *App) usageDashboardResponseWithOptions(ctx context.Context, filters Usa
 		agg.records += count
 		agg.failed += failedCount
 		agg.tokens += tokens
-		agg.cost = mathRound(agg.cost+cost, 8)
+		agg.cost = core.MathRound(agg.cost+cost, 8)
 	}
 
-	inFilter := func(r UsageRecord, f UsageFilters) bool {
+	inFilter := func(r core.UsageRecord, f UsageFilters) bool {
 		if f.Start != nil && r.Timestamp.Before(*f.Start) {
 			return false
 		}
@@ -169,16 +171,16 @@ func (a *App) usageDashboardResponseWithOptions(ctx context.Context, filters Usa
 		return true
 	}
 
-	consume := func(r UsageRecord) {
-		amount, unpriced := recordCost(r, prices)
-		r.StatisticCost = &usageComputedCost{Amount: amount, Unpriced: unpriced}
+	consume := func(r core.UsageRecord) {
+		amount, unpriced := pricing.RecordCost(r, prices)
+		r.StatisticCost = &core.UsageComputedCost{Amount: amount, Unpriced: unpriced}
 		count := usageRecordCount(r)
 		failedCount := 0
 		if r.Failed {
 			failedCount = count
 		}
-		tokens := usageAggregateTotalTokens(r)
-		ts := r.Timestamp.In(appTimeLocation)
+		tokens := pricing.UsageAggregateTotalTokens(r)
+		ts := r.Timestamp.In(core.TimeLocation)
 		dayBucket := ts.Format("2006-01-02")
 		hourBucket := ""
 		if !r.Snapshot {
@@ -195,9 +197,9 @@ func (a *App) usageDashboardResponseWithOptions(ctx context.Context, filters Usa
 				addTrend(mainTrendsHourly, hourBucket, count, failedCount, tokens, amount)
 			}
 
-			prov := valueOr(r.Provider, "unknown")
-			mod := valueOr(r.Model, "unknown")
-			ep := valueOr(r.Endpoint, "unknown")
+			prov := core.ValueOr(r.Provider, "unknown")
+			mod := core.ValueOr(r.Model, "unknown")
+			ep := core.ValueOr(r.Endpoint, "unknown")
 			addDist(provDist, prov, count, tokens, amount)
 			addDist(modelDist, mod, count, tokens, amount)
 			addDist(epDist, ep, count, tokens, amount)
@@ -242,7 +244,7 @@ func (a *App) usageDashboardResponseWithOptions(ctx context.Context, filters Usa
 			if failedHourly && !r.Snapshot {
 				addTrend(failedTrendsHourly, hourBucket, count, failedCount, tokens, amount)
 			}
-			addDist(failedEpDist, valueOr(r.Endpoint, "unknown"), count, tokens, amount)
+			addDist(failedEpDist, core.ValueOr(r.Endpoint, "unknown"), count, tokens, amount)
 		}
 
 		if realtime && inFilter(r, realtimeFilter) {
@@ -258,40 +260,40 @@ func (a *App) usageDashboardResponseWithOptions(ctx context.Context, filters Usa
 	periods := make([]string, 0, len(ranges))
 	seenPeriods := map[string]bool{}
 	for _, f := range ranges {
-		key := dbTime(*f.Start) + "/" + dbTime(*f.End)
+		key := core.DBTime(*f.Start) + "/" + core.DBTime(*f.End)
 		if seenPeriods[key] {
 			continue
 		}
 		seenPeriods[key] = true
 		periods = append(periods, "(timestamp>=? AND timestamp<?)")
-		args = append(args, dbTime(*f.Start), dbTime(*f.End))
+		args = append(args, core.DBTime(*f.Start), core.DBTime(*f.End))
 	}
 	query := `SELECT CAST(timestamp AS TEXT), usage_username, api_key_description, provider, model, endpoint, source,
 		ttft_ms, failed, input_tokens, output_tokens, cached_tokens, cache_read_tokens, cache_creation_tokens,
 		reasoning_tokens, total_tokens, service_tier FROM usage_records ` + where + ` AND (` + strings.Join(periods, " OR ") + `)`
-	rows, err := a.readConn().QueryContext(ctx, query, args...)
+	rows, err := s.rt.ReadConn().QueryContext(ctx, query, args...)
 	if err != nil {
-		a.runtime().UsageMu.RUnlock()
+		s.rt.UsageMu.RUnlock()
 		return nil, err
 	}
 	for rows.Next() {
-		var r UsageRecord
+		var r core.UsageRecord
 		var tsText string
 		var username, desc, provider, model, endpoint, source, tier sql.NullString
 		var ttft sql.NullFloat64
 		if err := rows.Scan(&tsText, &username, &desc, &provider, &model, &endpoint, &source, &ttft, &r.Failed, &r.InputTokens, &r.OutputTokens, &r.CachedTokens, &r.CacheReadTokens, &r.CacheCreationTokens, &r.ReasoningTokens, &r.TotalTokens, &tier); err != nil {
 			rows.Close()
-			a.runtime().UsageMu.RUnlock()
+			s.rt.UsageMu.RUnlock()
 			return nil, err
 		}
-		r.Timestamp, _ = parseDBTime(tsText)
-		r.UsageUsername = nullableString(username)
-		r.APIKeyDescription = nullableString(desc)
-		r.Provider = nullableString(provider)
-		r.Model = nullableString(model)
-		r.Endpoint = nullableString(endpoint)
-		r.Source = nullableString(source)
-		r.TTFTMS = nullableFloat(ttft)
+		r.Timestamp, _ = core.ParseDBTime(tsText)
+		r.UsageUsername = core.NullableString(username)
+		r.APIKeyDescription = core.NullableString(desc)
+		r.Provider = core.NullableString(provider)
+		r.Model = core.NullableString(model)
+		r.Endpoint = core.NullableString(endpoint)
+		r.Source = core.NullableString(source)
+		r.TTFTMS = core.NullableFloat(ttft)
 		if tier.Valid && strings.TrimSpace(tier.String) != "" {
 			v := strings.ToLower(strings.TrimSpace(tier.String))
 			r.ServiceTier = &v
@@ -306,7 +308,7 @@ func (a *App) usageDashboardResponseWithOptions(ctx context.Context, filters Usa
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		a.runtime().UsageMu.RUnlock()
+		s.rt.UsageMu.RUnlock()
 		return nil, err
 	}
 	rows.Close()
@@ -324,12 +326,12 @@ func (a *App) usageDashboardResponseWithOptions(ctx context.Context, filters Usa
 			}
 		}
 		snapshotFilters.Start, snapshotFilters.End = &start, &end
-		if err := a.streamSnapshotUsageRecords(ctx, snapshotFilters, consume); err != nil {
-			a.runtime().UsageMu.RUnlock()
+		if err := s.streamSnapshotUsageRecords(ctx, snapshotFilters, consume); err != nil {
+			s.rt.UsageMu.RUnlock()
 			return nil, err
 		}
 	}
-	a.runtime().UsageMu.RUnlock()
+	s.rt.UsageMu.RUnlock()
 
 	buildTrends := func(hourlyMap, dailyMap map[string]*trendAgg, allowHourly, hasSnaps bool) []map[string]any {
 		m := dailyMap
@@ -421,7 +423,7 @@ func (a *App) usageDashboardResponseWithOptions(ctx context.Context, filters Usa
 		},
 	}
 	if includeOptions {
-		options, err := a.usageOptionsResponse(ctx, user, usageOptionFilters(filters))
+		options, err := s.usageOptionsResponse(ctx, user, usageOptionFilters(filters))
 		if err != nil {
 			return nil, err
 		}

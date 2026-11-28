@@ -1,6 +1,7 @@
-package app
+package usage
 
 import (
+	"cpa-pool/backend/internal/app/core"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,11 +11,11 @@ import (
 
 var errCollectorConfigChanged = errors.New("collector configuration changed")
 
-func sameSubscription(a, b CollectorConfig) bool {
+func sameSubscription(a, b core.CollectorConfig) bool {
 	return a.Enabled == b.Enabled && a.CLIProxyURL == b.CLIProxyURL && a.ManagementKey == b.ManagementKey && a.QueueName == b.QueueName
 }
 
-func (r *CollectorRunner) subscribeUsage(parent context.Context, cfg CollectorConfig) (result error) {
+func (r *CollectorRunner) subscribeUsage(parent context.Context, cfg core.CollectorConfig) (result error) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	changed := make(chan struct{})
@@ -40,7 +41,7 @@ func (r *CollectorRunner) subscribeUsage(parent context.Context, cfg CollectorCo
 				return
 			case <-ticker.C:
 			}
-			next, err := r.app.loadConfig(ctx)
+			next, err := r.svc.rt.LoadConfig(ctx)
 			if err == nil {
 				r.enabled.Store(next.Collector.Enabled)
 				if !sameSubscription(cfg, next.Collector) {
@@ -141,7 +142,7 @@ func collectorControlPayload(payload string) bool {
 
 // Retrying an unavailable endpoint must not delay a settings change until an
 // arbitrarily long retry interval has elapsed.
-func (r *CollectorRunner) waitSubscriptionRetry(ctx context.Context, cfg CollectorConfig, delay time.Duration) bool {
+func (r *CollectorRunner) waitSubscriptionRetry(ctx context.Context, cfg core.CollectorConfig, delay time.Duration) bool {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	changes := time.NewTicker(time.Second)
@@ -153,7 +154,7 @@ func (r *CollectorRunner) waitSubscriptionRetry(ctx context.Context, cfg Collect
 		case <-timer.C:
 			return false
 		case <-changes.C:
-			next, err := r.app.loadConfig(ctx)
+			next, err := r.svc.rt.LoadConfig(ctx)
 			if err == nil && !sameSubscription(cfg, next.Collector) {
 				r.enabled.Store(next.Collector.Enabled)
 				return false

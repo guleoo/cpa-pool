@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cpa-pool/backend/internal/app/usage"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -330,10 +331,10 @@ func TestUsageSnapshotsPreserveRenamedKeyLabelsWithoutExtraGroups(t *testing.T) 
 func TestUsageSnapshotRunnerCatchesUpOncePerDayAndStops(t *testing.T) {
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
-	r := &UsageSnapshotRunner{app: a}
+	r := usage.NewSnapshotRunner(a.usageSvc)
 	saveSnapshotMessage(t, a, snapshotMessage("scheduled", "sk-snapshot-one", "openai", "2026-11-09T12:00:00+08:00", false))
 	now := snapshotTestTime("2026-11-17T02:00:00+08:00")
-	r.tick(ctx, now)
+	r.Tick(ctx, now)
 	var day string
 	if err := a.db.QueryRow(`SELECT last_run_day FROM usage_snapshot_state WHERE id=1`).Scan(&day); err != nil {
 		t.Fatal(err)
@@ -342,11 +343,11 @@ func TestUsageSnapshotRunnerCatchesUpOncePerDayAndStops(t *testing.T) {
 		t.Fatal("scheduled archive not completed", day)
 	}
 	saveSnapshotMessage(t, a, snapshotMessage("next-day", "sk-snapshot-one", "openai", "2026-11-09T14:00:00+08:00", false))
-	r.tick(ctx, now.Add(time.Hour))
+	r.Tick(ctx, now.Add(time.Hour))
 	if snapshotCount(t, a, "usage_records") != 1 {
 		t.Fatal("ran more than once per day")
 	}
-	r.tick(ctx, now.AddDate(0, 0, 1))
+	r.Tick(ctx, now.AddDate(0, 0, 1))
 	if snapshotCount(t, a, "usage_records") != 0 || snapshotCount(t, a, "usage_snapshots") != 1 {
 		t.Fatal("next day catchup failed")
 	}

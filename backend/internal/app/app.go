@@ -17,6 +17,7 @@ import (
 	"cpa-pool/backend/internal/app/credentials"
 	"cpa-pool/backend/internal/app/pricing"
 	"cpa-pool/backend/internal/app/providers"
+	"cpa-pool/backend/internal/app/usage"
 	"cpa-pool/backend/internal/app/web"
 	"cpa-pool/backend/internal/pool"
 	"cpa-pool/backend/internal/pricecatalog"
@@ -47,6 +48,13 @@ type (
 	credentialStats           = credentials.Stats
 	CredentialTarget          = credentials.Target
 	credentialUsageCoverage   = credentials.UsageCoverage
+	UsageFilters              = usage.UsageFilters
+	UsageRecord               = core.UsageRecord
+	usageComputedCost         = core.UsageComputedCost
+	CollectorRunner           = usage.CollectorRunner
+	UsageSnapshotRunner       = usage.UsageSnapshotRunner
+	usageRedactionOptions     = usage.RedactionOptions
+	usageAccessScope          = usage.AccessScope
 )
 
 type App struct {
@@ -56,6 +64,7 @@ type App struct {
 	pricingSvc     *pricing.Service
 	providersSvc   *providers.Service
 	credentialsSvc *credentials.Service
+	usageSvc       *usage.Service
 
 	routerCacheMu    sync.RWMutex
 	routerCache       *cachedRouterSnapshot
@@ -144,7 +153,7 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 	}
 	rt.OnConfigSaved = func() {
 		if app.collector != nil {
-			app.collector.signalPending()
+			app.collector.SignalPending()
 		}
 	}
 	rt.OnRouterInvalidate = func() {
@@ -183,6 +192,17 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 		EnsurePoolResourceExists:        app.ensurePoolResourceExists,
 		ObserveCredentialWindowForecast: app.observeCredentialWindowForecast,
 	})
+	app.usageSvc = usage.NewService(rt, usage.Deps{
+		Auth:                             app.authSvc,
+		Pricing:                          app.pricingSvc,
+		Credentials:                      app.credentialsSvc,
+		AllUsers:                         app.allUsers,
+		GetUser:                          app.getUser,
+		DisplayUserName:                  displayUserName,
+		ApplyQuotaChargeWithPrices:       app.applyQuotaChargeWithPrices,
+		ApplyAPIKeyQuotaChargeWithPrices: app.applyAPIKeyQuotaChargeWithPrices,
+		SettleUsageAfterInsertWithPrices: app.settleUsageAfterInsertWithPrices,
+	})
 
 	if options.Migrate {
 		if err := rt.RunMigrations(ctx); err != nil {
@@ -212,9 +232,9 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 func (a *App) startBackground(ctx context.Context) {
 	a.keyQuotas = &APIKeyQuotaRunner{app: a}
 	a.keyQuotas.Start(ctx)
-	a.snapshots = &UsageSnapshotRunner{app: a}
+	a.snapshots = usage.NewSnapshotRunner(a.usageSvc)
 	a.snapshots.Start(ctx)
-	a.collector = NewCollectorRunner(a)
+	a.collector = usage.NewCollectorRunner(a.usageSvc)
 	a.collector.Start()
 	a.inspection = NewAccountInspectionRunner(a)
 	a.inspection.Start(ctx)
@@ -278,8 +298,8 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("/api/settings", a.wrap(a.authSvc.HandleSettings))
 	mux.HandleFunc("GET /api/settings/ui", a.wrap(a.authSvc.HandleUISettings))
 	mux.HandleFunc("/api/collector/status", a.wrap(a.authSvc.HandleCollectorStatus))
-	mux.HandleFunc("/api/usage/", a.wrap(a.handleUsage))
-	mux.HandleFunc("POST /api/usage/snapshots/refresh", a.wrap(a.handleRefreshUsageSnapshots))
+	mux.HandleFunc("/api/usage/", a.wrap(a.usageSvc.HandleUsage))
+	mux.HandleFunc("POST /api/usage/snapshots/refresh", a.wrap(a.usageSvc.HandleRefreshUsageSnapshots))
 	mux.HandleFunc("/api/providers", a.wrap(a.providersSvc.HandleProviders))
 	mux.HandleFunc("/api/providers/", a.wrap(a.providersSvc.HandleProviders))
 	mux.HandleFunc("/api/credentials", a.wrap(a.credentialsSvc.HandleCredentials))
@@ -646,3 +666,94 @@ func observedCredentialIdentity(record UsageRecord) archivedCredentialIdentity {
 func credentialWindowScope(item credentialItem, path string, window map[string]any) map[string]any {
 	return credentials.WindowScope(item, path, window)
 }
+
+// Transitional delegates for usage & collector while remaining modules migrate.
+func (a *App) saveUsageMessage(ctx context.Context, raw []byte) (UsageRecord, bool, error) {
+	return a.usageSvc.SaveUsageMessage(ctx, raw)
+}
+func (a *App) getUsageRecord(ctx context.Context, id int) (UsageRecord, error) {
+	return a.usageSvc.GetUsageRecord(ctx, id)
+}
+func (a *App) loadPriceMapOnce(ctx context.Context, cached *map[[2]string]ModelPrice) (map[[2]string]ModelPrice, error) {
+	return a.usageSvc.LoadPriceMapOnce(ctx, cached)
+}
+func (a *App) streamSnapshotUsageRecords(ctx context.Context, filters UsageFilters, visit func(UsageRecord)) error {
+	return a.usageSvc.StreamSnapshotUsageRecords(ctx, filters, visit)
+}
+func (a *App) archiveUsage(ctx context.Context, now time.Time) error {
+	return a.usageSvc.ArchiveUsage(ctx, now)
+}
+func (a *App) queryUsageRecords(ctx context.Context, filters UsageFilters, orderBy string) ([]UsageRecord, error) {
+	return a.usageSvc.QueryUsageRecords(ctx, filters, orderBy)
+}
+func (a *App) usageDashboardResponse(ctx context.Context, filters UsageFilters, user *AuthUser, realtime bool, now time.Time) (map[string]any, error) {
+	return a.usageSvc.DashboardResponse(ctx, filters, user, realtime, now)
+}
+func (a *App) snapshotUsageRecords(ctx context.Context, filters UsageFilters) ([]UsageRecord, error) {
+	return a.usageSvc.SnapshotUsageRecords(ctx, filters)
+}
+func (a *App) statisticsUsageRecords(ctx context.Context, filters UsageFilters, orderBy string) ([]UsageRecord, error) {
+	return a.usageSvc.StatisticsUsageRecords(ctx, filters, orderBy)
+}
+func (a *App) pagedUsageRecords(ctx context.Context, filters UsageFilters, page, pageSize int) ([]UsageRecord, error) {
+	return a.usageSvc.PagedUsageRecords(ctx, filters, page, pageSize)
+}
+func (a *App) filteredUsageSummary(ctx context.Context, filters UsageFilters, prices map[[2]string]ModelPrice) (map[string]any, error) {
+	return a.usageSvc.FilteredUsageSummary(ctx, filters, prices)
+}
+func (a *App) buildDailyUsageSnapshots(ctx context.Context, cutoff, now time.Time) error {
+	return a.usageSvc.BuildDailyUsageSnapshots(ctx, cutoff, now)
+}
+func (a *App) refreshUsageSnapshots(ctx context.Context, now time.Time) (usage.SnapshotRefreshResult, error) {
+	return a.usageSvc.RefreshUsageSnapshots(ctx, now)
+}
+func (a *App) snapshotLateUsage(ctx context.Context, record UsageRecord, now time.Time) error {
+	return a.usageSvc.SnapshotLateUsage(ctx, record, now)
+}
+func (a *App) usageOptionsResponse(ctx context.Context, user *AuthUser, filters UsageFilters) (map[string]any, error) {
+	return a.usageSvc.UsageOptionsResponse(ctx, user, filters)
+}
+func (a *App) normalizeSnapshotFilters(ctx context.Context, filters UsageFilters) (UsageFilters, error) {
+	return a.usageSvc.NormalizeSnapshotFilters(ctx, filters)
+}
+func snapshotCutoff(now time.Time, days int) time.Time           { return usage.SnapshotCutoff(now, days) }
+func snapshotDueDay(now time.Time, hhmm string) (string, error)  { return usage.SnapshotDueDay(now, hhmm) }
+
+type (
+	userInfo            = usage.UserInfo
+	snapshotBucket      = usage.SnapshotBucket
+	snapshotCharge      = usage.SnapshotCharge
+	collectorRESPClient = usage.CollectorRESPClient
+)
+
+func snapshotMidnight(now time.Time) time.Time                { return usage.SnapshotMidnight(now) }
+func newPendingUsageAttempts() *usage.PendingUsageAttempts    { return usage.NewPendingUsageAttempts() }
+func dialCollectorSubscription(ctx context.Context, rawURL string) (*collectorRESPClient, error) {
+	return usage.DialCollectorSubscription(ctx, rawURL)
+}
+func listItemFromRecord(record UsageRecord, users map[string]userInfo, prices map[[2]string]ModelPrice, redaction usageRedactionOptions) map[string]any {
+	return usage.ListItemFromRecord(record, users, prices, redaction)
+}
+func usageSummaryFromRecords(filters UsageFilters, records []UsageRecord, prices map[[2]string]ModelPrice) map[string]any {
+	return usage.UsageSummaryFromRecords(filters, records, prices)
+}
+func trendPointsFromRecords(filters UsageFilters, records []UsageRecord, prices map[[2]string]ModelPrice) []map[string]any {
+	return usage.TrendPointsFromRecords(filters, records, prices)
+}
+func rankingFromRecords(records []UsageRecord, prices map[[2]string]ModelPrice, groupBy string, users map[string]userInfo) map[string]any {
+	return usage.RankingFromRecords(records, prices, groupBy, users)
+}
+func distributionsFromRecords(records []UsageRecord, prices map[[2]string]ModelPrice) map[string]any {
+	return usage.DistributionsFromRecords(records, prices)
+}
+func defaultTodayRange() (time.Time, time.Time)          { return usage.DefaultTodayRange() }
+func usageRecordCount(r UsageRecord) int                 { return usage.RecordCount(r) }
+func usageRecordUnpricedCount(r UsageRecord, unpriced bool) int {
+	return usage.RecordUnpricedCount(r, unpriced)
+}
+func normalizeUsage(raw []byte) (usage.NormalizedUsage, error) { return usage.NormalizeUsage(raw) }
+func valueOr(value *string, fallback string) string      { return core.ValueOr(value, fallback) }
+func rawJSONStringField(rawJSON, fieldName string) *string { return core.RawJSONStringField(rawJSON, fieldName) }
+func lockUsageForCollector(ctx context.Context, mu core.TryLocker) error { return core.LockUsage(ctx, mu) }
+func rLockUsageForCollector(ctx context.Context, mu *sync.RWMutex) error { return core.RLockUsage(ctx, mu) }
+func NewCollectorRunner(a *App) *CollectorRunner         { return usage.NewCollectorRunner(a.usageSvc) }

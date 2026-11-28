@@ -1,4 +1,4 @@
-package app
+package usage
 
 import (
 	"context"
@@ -80,7 +80,7 @@ func TestUsageExecutionIdentitySurvivesRedactionAndReplay(t *testing.T) {
 		t.Fatalf("execution replay duplicated: %v %v", created, err)
 	}
 	var count int
-	if err := a.db.QueryRow(`SELECT count(*) FROM usage_records`).Scan(&count); err != nil || count != 1 {
+	if err := a.rt.DB.QueryRow(`SELECT count(*) FROM usage_records`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("records=%d err=%v", count, err)
 	}
 }

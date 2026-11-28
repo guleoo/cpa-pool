@@ -1,6 +1,8 @@
-package app
+package usage
 
 import (
+	"cpa-pool/backend/internal/app/core"
+	"cpa-pool/backend/internal/app/pricing"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -212,7 +213,7 @@ func (r *CollectorRunner) ingestPending(ctx context.Context) {
 			return
 		}
 		if r.enabled.Load() {
-			cfg, err := r.app.loadConfig(ctx)
+			cfg, err := r.svc.rt.LoadConfig(ctx)
 			if err == nil && cfg.Collector.Enabled {
 				r.drainPending(ctx, cfg.Collector, attempts)
 			}
@@ -229,7 +230,7 @@ func (r *CollectorRunner) ingestPending(ctx context.Context) {
 		}
 	}
 }
-func (r *CollectorRunner) drainPending(ctx context.Context, cfg CollectorConfig, attempts *pendingUsageAttempts) {
+func (r *CollectorRunner) drainPending(ctx context.Context, cfg core.CollectorConfig, attempts *pendingUsageAttempts) {
 	if !cfg.Enabled || !r.enabled.Load() || ctx.Err() != nil {
 		return
 	}
@@ -250,7 +251,7 @@ func (r *CollectorRunner) drainPending(ctx context.Context, cfg CollectorConfig,
 	seen := map[string]bool{}
 	var toAck []pendingSpoolAck
 	inserted := 0
-	var batchPrices map[[2]string]ModelPrice
+	var batchPrices map[[2]string]pricing.ModelPrice
 	for _, path := range files {
 		seen[path] = true
 		if !r.enabled.Load() || ctx.Err() != nil {
@@ -262,7 +263,7 @@ func (r *CollectorRunner) drainPending(ctx context.Context, cfg CollectorConfig,
 		payload, err := r.spool.read(path)
 		if err == nil {
 			recordCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-			_, created, saveErr := r.app.saveUsageMessageWithPrices(recordCtx, payload, &batchPrices)
+			_, created, saveErr := r.svc.saveUsageMessageWithPrices(recordCtx, payload, &batchPrices)
 			cancel()
 			err = saveErr
 			if err == nil {
@@ -318,63 +319,3 @@ type tryLocker interface {
 	TryLock() bool
 }
 
-// saveUsageMessage uses this so an interrupted collector never waits forever
-// behind a different operation's usage mutex while shutting down.
-// Uses bounded progressive backoff (5ms -> 15ms -> 40ms) instead of flat 5ms spinning.
-func lockUsageForCollector(ctx context.Context, mu tryLocker) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if mu.TryLock() {
-		return nil
-	}
-	delay := 5 * time.Millisecond
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-		}
-		if mu.TryLock() {
-			return nil
-		}
-		if delay < 40*time.Millisecond {
-			delay *= 2
-			if delay > 40*time.Millisecond {
-				delay = 40 * time.Millisecond
-			}
-		}
-		timer.Reset(delay)
-	}
-}
-
-func rLockUsageForCollector(ctx context.Context, mu *sync.RWMutex) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if mu.TryRLock() {
-		return nil
-	}
-	delay := 5 * time.Millisecond
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-		}
-		if mu.TryRLock() {
-			return nil
-		}
-		if delay < 40*time.Millisecond {
-			delay *= 2
-			if delay > 40*time.Millisecond {
-				delay = 40 * time.Millisecond
-			}
-		}
-		timer.Reset(delay)
-	}
-}

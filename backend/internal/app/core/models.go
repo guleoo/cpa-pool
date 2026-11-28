@@ -1,6 +1,9 @@
 package core
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 type UsageComputedCost struct {
 	Amount   float64
@@ -120,7 +123,7 @@ type UserRecord struct {
 }
 
 func ValueOr(value *string, fallback string) string {
-	if value == nil || *value == "" {
+	if value == nil || strings.TrimSpace(*value) == "" {
 		return fallback
 	}
 	return *value
