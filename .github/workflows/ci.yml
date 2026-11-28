@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend vet & test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Vet and test backend
+        working-directory: backend
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
+  router-plugin:
+    name: Router plugin vet, test & build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: cpa-pool-router/go.mod
+
+      - name: Vet, test and build c-shared plugin
+        working-directory: cpa-pool-router
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+          CGO_ENABLED=1 go build -buildmode=c-shared -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/cpa-pool-router.so" .
+
+  frontend:
+    name: Frontend typecheck & build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci --prefer-offline
+
+      - name: Typecheck and build
+        working-directory: frontend
+        run: npm run build

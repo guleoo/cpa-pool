@@ -1,0 +1,96 @@
+# 计划模式（Plan Mode）与路由隔离指南
+
+计划模式是 **CPA-Pool** 的核心资源分配机制。它替代了传统粗粒度的“用户总余额”模型，直接以 **单个上游凭证或 AI 供应商** 为中心构建预算池，并通过 CPA 原生插件 `cpa-pool-router` 实现密钥级隔离路由。
+
+---
+
+## 1. 核心规则总览
+
+| 维度 | 规则说明 |
+| --- | --- |
+| **资源绑定** | 每个计划严格绑定资源池中的 **1 个凭证** 或 **1 个 AI 供应商**（支持全平台，不限于 Codex） |
+| **凭证占比切分** | 同一凭证下所有启用计划的 `resource_share_percent` 之和 **`<= 100%`**；无额外保护阈值，如需留 2% 缓冲直接分配 `98%` 即可 |
+| **计划级预算模式** | 二选一：`window_forecast`（基于官方窗口额度百分比反推总额，无观测时按 `baseline_usd` 兜底）或 `fixed`（固定总额） |
+| **计划级成员分配** | 严格二选一：**占比模式（`percent`）**（成员占比之和 `<= 100%`）或 **固定余额模式（`fixed`）**（允许超售提示） |
+| **用户 API Key** | 用户创建的每把 API Key **不单独绑定计划**，自动享有该用户所属的**全部有效计划** |
+| **未绑定密钥策略** | 默认**拦截不放行**（`default_allow_unbound = false`），可在路由插件弹窗中按需调整 |
+| **请求转发边界** | 不做 `/v1` 透明代理，客户端直连 CPA，路由插件在 CPA 内部执行隔离选号 |
+
+---
+
+## 2. 预算模式与动态推算规则
+
+### 2.1 动态窗口推算（`window_forecast`）
+
+适用于具备 `Capabilities.WindowQuota = true` 的凭证资源（Codex、Claude、Antigravity、Kimi、xAI、Devin、Meta 等）：
+
+1. 当 CPA-Pool 通过凭证额度查询或账号巡检观测到某窗口的 `used_percent` 与当前周期累计费用 `current_cost_usd` 时，反推该窗口的满额美元容量：
+   ```text
+   forecast_total_usd = current_cost_usd × (100 / used_percent)
+   ```
+2. 若当前周期尚无足够消耗，优先回退至上一完整窗口费用 `previous_cost_usd`（`basis = "previous"`）；若仍无观测数据，则使用管理员配置的 **额度基线 `baseline_usd`**（`basis = "baseline"`）。
+3. 当计划绑定 `monthly` 窗口且上游原生仅有周/日窗口时：
+   - 优先按周窗口推算值 × `30 / 7` 外推（`basis = "weekly_extrapolated"`）；
+   - 其次按日窗口推算值 × `30` 外推（`basis = "daily_extrapolated"`）；
+   - 否则回退 `baseline_usd`。
+4. 计划最终可用预算池：
+   ```text
+   effective_pool_usd = effective_window_usd × (resource_share_percent / 100)
+   ```
+
+### 2.2 固定总额（`fixed`）
+
+适用于所有 AI 供应商（如 OpenAI-Compatible、API-Key 供应商）或希望采用固定额度的任意凭证：
+- `effective_pool_usd = baseline_usd × (resource_share_percent / 100)`（供应商资源占比固定为 `100%`）。
+
+---
+
+## 3. 周期模式（`cycle_mode`）
+
+| 模式 | 适用范围 | 行为说明 |
+| --- | --- | --- |
+| `follow_resource` | 支持 `FollowCycle` 且绑定具体官方窗口（如 `5h`、`daily`、`weekly`，不含 `monthly`）的凭证 | 自动对齐上游官方窗口重置时间 `reset_at_ms`；内置 **±30 秒抖动容忍**，防止上游时间戳微跳导致误清零；真正跨窗口后自动将成员 `used_usd` 归零并恢复路由权限 |
+| `fixed_cycle` | 所有资源 | 按固定时长循环（窗口计划自动匹配 `5h`/`24h`/`7d`/`月`；固定预算计划支持自定义小时数，至少 300 秒），可选设置整体生效起止时间 `starts_at` / `ends_at` |
+| `one_time` | 所有资源 | 在指定的 `[starts_at, ends_at)` 单次时间段内生效，过期后自动停止路由与扣费 |
+
+---
+
+## 4. 成员分配模式与防抖重算
+
+在创建或编辑计划时，必须选择一种成员分配模式：
+
+- **占比模式（`percent`）**：
+  - 每位成员配置 `share_percent`（全部成员之和 `<= 100%`）。
+  - 成员目标余额 = `effective_pool_usd × (share_percent / 100)`。
+  - 后台 `PlanRunner` 按 `recalc_interval_minutes` 定时重算；当 `|目标余额 - 当前分配余额| < tolerance_usd` 时保持原值不动，避免余额数字频繁微小跳动。管理员点击「重算」时强制忽略容差立即生效。
+- **固定余额模式（`fixed`）**：
+  - 每位成员配置确定的 `fixed_balance_usd`，不受上游动态窗口推算波动影响。
+  - 若成员固定余额总和超过 `effective_pool_usd`，界面给出超售提醒，仍允许保存（适配团队超售场景）。
+
+---
+
+## 5. 多计划共存时的路由与扣费优先级
+
+假设用户 Alice 同时加入了两个计划：
+- 计划 A：绑定 `cred:codex:idx-a`（剩余 `$10`）
+- 计划 B：绑定 `provider:openai-compatible-openrouter`（剩余 `$8`）
+
+1. **路由阶段（`cpa-pool-router`）**：
+   - Alice 的任意一把 API Key 都会下发 `[计划 A 目标, 计划 B 目标]`。
+   - 当 Alice 请求 Codex 模型时，插件仅放行 `codex-a`，绝不选到同集群中的 `codex-b`；
+   - 当 Alice 请求 OpenRouter 模型时，插件仅放行 `openai-compatible-openrouter`；
+   - 若某模型同时被两者支持，插件排除所有未授权候选，并委托 CPA 内置 `round-robin` / `fill-first` 在两者间调度。
+2. **计费归属阶段（`cpa-pool`）**：
+   - 收到 CPA 用量事件后，按对应资源的 `ProviderAdapter.MatchUsage` 精确匹配实际命中的凭证或供应商；
+   - 若同一用户在同一资源上叠加了多个有效计划，优先扣除**未耗尽且当前周期结束时间最早**的计划；
+   - 当某计划余额归零时，该成员 `exhausted = true`，系统立即异步推送最新规则到 `cpa-pool-router`，摘除该计划目标（Alice 其余仍有余额的计划不受影响）。
+
+---
+
+## 6. 推荐配置流程
+
+1. 进入 **系统设置**，填写 CPA 管理地址与 Management Key，启用用量订阅采集。
+2. 进入 **计划管理**，点击右上角 **同步资源池**（`POST /api/pool/sync`），将 CPA 中全部凭证与供应商同步进 `pool_resources`。
+3. 点击 **新建计划**：筛选并选择一个资源 → 选择预算/窗口/周期/分配模式 → 添加成员并保存。
+4. 点击 **路由插件**，复制 `config.yaml` 片段到 CPA 配置并重启/加载 `cpa-pool-router.so`，点击 **立即推送规则** 验证插件状态显示 `synced_once: true`。
+5. 为普通用户创建账号后，用户在 **API 密钥** 页创建的任意密钥即可立即按计划隔离使用。

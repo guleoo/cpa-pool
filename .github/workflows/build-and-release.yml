@@ -1,4 +1,4 @@
-name: Build and Release CPA-Helper
+name: Build and Release CPA-Pool
 
 on:
   push:
@@ -9,7 +9,7 @@ on:
 
 env:
   GHCR_REGISTRY: ghcr.io
-  IMAGE_BASENAME: cpa-helper
+  IMAGE_BASENAME: cpa-pool
 
 jobs:
   version:
@@ -60,10 +60,42 @@ jobs:
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
 
-  build:
-    name: Build and push multi-platform Go image
+  verify:
+    name: Run pre-release tests
     runs-on: ubuntu-latest
     needs: version
+    if: github.ref == 'refs/heads/main' && needs.version.outputs.changed == 'true'
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Vet and test backend
+        working-directory: backend
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+
+      - name: Vet and test router plugin
+        working-directory: cpa-pool-router
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+
+  build:
+    name: Build and push multi-platform Docker image
+    runs-on: ubuntu-latest
+    needs:
+      - version
+      - verify
     if: github.ref == 'refs/heads/main' && needs.version.outputs.changed == 'true'
     permissions:
       contents: read
@@ -97,6 +129,9 @@ jobs:
           file: ./Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
+          build-args: |
+            APP_VERSION=${{ needs.version.outputs.value }}
+            APP_REPO=${{ github.repository }}
           tags: |
             ${{ steps.image-names.outputs.ghcr }}:${{ needs.version.outputs.tag }}
             ${{ steps.image-names.outputs.ghcr }}:latest
@@ -112,7 +147,7 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - version
-      - build
+      - verify
     if: github.ref == 'refs/heads/main' && needs.version.outputs.changed == 'true'
     permissions:
       contents: read
@@ -145,7 +180,7 @@ jobs:
 
   release-assets:
     name: Build ${{ matrix.goos }} ${{ matrix.asset_arch }} release asset
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     needs:
       - version
       - release-frontend
@@ -160,38 +195,61 @@ jobs:
             goarch: arm64
             asset_arch: aarch64
             archive: tar.gz
+            runner: macos-14
+            plugin_ext: dylib
+            plugin_cc: clang
+            apt_pkg: ""
           - goos: darwin
             goarch: amd64
             asset_arch: amd64
             archive: tar.gz
-          - goos: freebsd
-            goarch: arm64
-            asset_arch: aarch64
-            archive: tar.gz
-          - goos: freebsd
-            goarch: amd64
-            asset_arch: amd64
-            archive: tar.gz
+            runner: macos-14
+            plugin_ext: dylib
+            plugin_cc: clang
+            apt_pkg: ""
           - goos: linux
             goarch: arm64
             asset_arch: aarch64
             archive: tar.gz
+            runner: ubuntu-latest
+            plugin_ext: so
+            plugin_cc: aarch64-linux-gnu-gcc
+            apt_pkg: gcc-aarch64-linux-gnu
           - goos: linux
             goarch: amd64
             asset_arch: amd64
             archive: tar.gz
+            runner: ubuntu-latest
+            plugin_ext: so
+            plugin_cc: gcc
+            apt_pkg: ""
           - goos: windows
             goarch: arm64
             asset_arch: aarch64
             archive: zip
+            runner: ubuntu-latest
+            plugin_ext: ""
+            plugin_cc: ""
+            apt_pkg: ""
           - goos: windows
             goarch: amd64
             asset_arch: amd64
             archive: zip
+            runner: ubuntu-latest
+            plugin_ext: dll
+            plugin_cc: x86_64-w64-mingw32-gcc
+            apt_pkg: gcc-mingw-w64-x86-64
 
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+
+      - name: Install cross-compilation toolchain
+        if: matrix.apt_pkg != ''
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "${{ matrix.apt_pkg }}"
 
       - name: Download frontend dist
         uses: actions/download-artifact@v6
@@ -220,31 +278,47 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           ASSET_ARCH: ${{ matrix.asset_arch }}
           ARCHIVE: ${{ matrix.archive }}
+          PLUGIN_EXT: ${{ matrix.plugin_ext }}
+          PLUGIN_CC: ${{ matrix.plugin_cc }}
           APP_TAG: ${{ needs.version.outputs.tag }}
         run: |
-          binary_name="cpa-helper"
+          binary_name="cpa-pool"
           if [ "$GOOS" = "windows" ]; then
-            binary_name="cpa-helper.exe"
+            binary_name="cpa-pool.exe"
           fi
 
-          package_dir="$RUNNER_TEMP/cpa-helper-package"
+          package_dir="$RUNNER_TEMP/cpa-pool-package"
           rm -rf "$package_dir" release
           mkdir -p "$package_dir" release
 
           (
             cd backend
             CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
-              go build -tags embedded_frontend -trimpath -ldflags="-s -w" \
-                -o "$package_dir/$binary_name" ./cmd/cpa-helper
+              go build -tags embedded_frontend -trimpath \
+                -ldflags="-s -w -X cpa-pool/backend/internal/cpamanager.CurrentPoolVersion=${APP_TAG#v} -X cpa-pool/backend/internal/cpamanager.DefaultPoolRepo=${GITHUB_REPOSITORY}" \
+                -o "$package_dir/$binary_name" ./cmd/cpa-pool
           )
 
-          asset_base="cpa-helper_${APP_TAG}_${GOOS}_${ASSET_ARCH}"
+          packaged_files=("$binary_name")
+          if [ -n "$PLUGIN_EXT" ] && [ -n "$PLUGIN_CC" ]; then
+            plugin_name="cpa-pool-router.${PLUGIN_EXT}"
+            (
+              cd cpa-pool-router
+              CGO_ENABLED=1 CC="$PLUGIN_CC" GOOS="$GOOS" GOARCH="$GOARCH" \
+                go build -buildmode=c-shared -trimpath -ldflags="-s -w" \
+                  -o "$package_dir/$plugin_name" .
+            )
+            rm -f "$package_dir/cpa-pool-router.h"
+            packaged_files+=("$plugin_name")
+          fi
+
+          asset_base="cpa-pool_${APP_TAG}_${GOOS}_${ASSET_ARCH}"
           if [ "$ARCHIVE" = "zip" ]; then
             asset_name="${asset_base}.zip"
-            (cd "$package_dir" && zip -9 -q "$GITHUB_WORKSPACE/release/$asset_name" "$binary_name")
+            (cd "$package_dir" && zip -9 -q "$GITHUB_WORKSPACE/release/$asset_name" "${packaged_files[@]}")
           else
             asset_name="${asset_base}.tar.gz"
-            tar -C "$package_dir" -czf "release/$asset_name" "$binary_name"
+            tar -C "$package_dir" -czf "release/$asset_name" "${packaged_files[@]}"
           fi
 
           echo "asset_name=$asset_name" >> "$GITHUB_OUTPUT"
@@ -261,6 +335,7 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - version
+      - build
       - release-assets
     if: github.ref == 'refs/heads/main' && needs.version.outputs.changed == 'true'
     permissions:
@@ -288,5 +363,5 @@ jobs:
 
           gh release create "$APP_TAG" release/* \
             --target "$GITHUB_SHA" \
-            --title "CPA-Helper $APP_TAG" \
+            --title "CPA-Pool $APP_TAG" \
             --generate-notes

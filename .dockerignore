@@ -15,8 +15,8 @@ pictures
 **/node_modules
 backend/.venv
 backend/bin
-backend/cpa-helper
-backend/cpa-helper.exe
+backend/cpa-helper-next
+backend/cpa-helper-next.exe
 frontend/node_modules
 frontend/dist
 frontend/.playwright-cli

@@ -561,33 +561,57 @@ pprof:
 
 建议只绑定 localhost。
 
-## 11. CPA-Helper 对接建议
+## 11. CLIProxyAPI v8 新增接口与 CPA-Pool 对接规范
 
-如果目的是采集本地用量，优先使用：
+CPA-Pool 面向 **CLIProxyAPI v8.1.4+** 设计，所有管理接口调用统一收敛在 `backend/internal/pool.CPAGateway` 中。除上述基础接口外，重点使用以下 v8 能力：
 
-```text
-GET /v0/management/usage-queue?count=<n>
-```
+### 11.1 凭证刷新、冷却清除与插件额度接口
 
-原因：
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| `POST` | `/v0/management/auth-files/refresh` | CPA 原生单凭证/全量 Token 刷新（替代旧版改写 `expired` 字段方式） |
+| `POST` | `/v0/management/reset-quota` | 按 `auth_index` 清除 CPA 本地路由冷却/限流状态 |
+| `POST` | `/v0/management/quota/fetch` | 透传调用 CPA QuotaProvider 插件读取标准化窗口额度（无插件返回 `501` 时降级至 `ProviderAdapter`） |
+| `POST` | `/v0/management/quota/reset` | 透传调用 CPA QuotaProvider 插件执行额度重置（无插件返回 `501` 时降级至 `QuotaResetter`） |
 
-- 这是源码直接暴露的 HTTP 接口，少一层 RESP 解析。
-- 一次可以批量弹出多条记录。
-- 记录里已包含 `provider`、`model`、`alias`、`endpoint`、`api_key`、`request_id` 和 token 明细。
+### 11.2 CPA v8 C-Shared 插件接入（`cpa-pool-router`）
 
-需要在 CLIProxyAPI 侧确保：
+`cpa-pool-router.so` 通过 CPA v8 插件宿主 ABI 注册以下能力与管理路由：
+
+- **能力声明**：`scheduler`、`scheduler_across_priorities`、`request_interceptor`（omit body）、`management_api`（`GitHubRepository` 字段为 CPA v8 注册必填项）。
+- **管理路由**：
+  - `GET /v0/management/plugins/cpa-pool-router/status`：查询插件加载状态、规则版本号与同步健康度。
+  - `POST /v0/management/plugins/cpa-pool-router/sync`：接收 `cpa-pool` 主动推送的规则快照（需同时携带 CPA Management 鉴权头与 `X-Router-Token`）。
+
+### 11.3 非破坏性实时用量订阅与推荐配置
+
+CPA-Pool 通过 CPA 同端口建立带鉴权的 RESP 连接并执行 `SUBSCRIBE <channel>`（默认 `usage`）持续接收用量广播，事件先落本地 Spool 目录再单事务写入 SQLite 与计划计费表（不弹出共享 `LPOP` 队列）。
+
+推荐的 CLIProxyAPI v8 侧配置：
 
 ```yaml
-usage-statistics-enabled: true
-remote-management:
-  allow-remote: false   # 本机采集保持 false 即可
-  secret-key: "..."     # 或使用 MANAGEMENT_PASSWORD
-redis-usage-queue-retention-seconds: 60
+config-version: 8
+management:
+  allow-remote: false
+  secret-key: "<MANAGEMENT_KEY>"
+observability:
+  usage:
+    usage-statistics-enabled: true
+    redis-usage-queue-retention-seconds: 60
+plugins:
+  enabled: true
+  dir: ./plugins
+  configs:
+    cpa-pool-router:
+      enabled: true
+      rules_url: http://127.0.0.1:18317/api/internal/router-rules
+      sync_token: "<SYNC_TOKEN>"
+      poll_interval_seconds: 15
+      default_allow_unbound: false
+      delegate_builtin: "round-robin"
 ```
 
-CPA-Helper 这类本机采集器一般只需要本机访问，不建议开启远程 management。若必须跨机器采集，应同时开启 `allow-remote`、使用强 management key，并限制网络访问范围。
-
-CLIProxyAPI README 说明：从 v6.10.0 起，CLIProxyAPI/CPAMC 不再内置 usage statistics 仪表盘和持久化统计。也就是说，usage queue 仍然可以作为外部采集源，但长期存储、聚合和可视化需要由 CPA-Helper 或其他 dashboard 完成。
+更多对接与排错细节请参阅 [deployment.md](deployment.md) 与 [../cpa-pool-router/README.md](../cpa-pool-router/README.md)。
 
 ## 12. 来源
 
