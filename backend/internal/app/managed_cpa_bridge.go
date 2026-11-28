@@ -91,7 +91,7 @@ func EnsureManagedCPASync(ctx context.Context, req ManagedCPASyncRequest) (Manag
 		}
 	}
 
-	routerSettings, err := a.ensureRouterSyncSettings(ctx)
+	routerSettings, err := a.plansSvc.EnsureRouterSyncSettings(ctx)
 	if err != nil {
 		return ManagedCPASyncResult{}, err
 	}
@@ -143,7 +143,7 @@ func ReadManagedCPASettings(ctx context.Context) (ManagedCPASyncResult, error) {
 	if err != nil {
 		return ManagedCPASyncResult{}, err
 	}
-	routerSettings, _ := a.ensureRouterSyncSettings(ctx)
+	routerSettings, _ := a.plansSvc.EnsureRouterSyncSettings(ctx)
 	return ManagedCPASyncResult{
 		CLIProxyURL:         cfg.Collector.CLIProxyURL,
 		ManagementKey:       cfg.Collector.ManagementKey,

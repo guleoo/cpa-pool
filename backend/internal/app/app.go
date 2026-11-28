@@ -15,6 +15,7 @@ import (
 	"cpa-pool/backend/internal/app/auth"
 	"cpa-pool/backend/internal/app/core"
 	"cpa-pool/backend/internal/app/credentials"
+	"cpa-pool/backend/internal/app/plans"
 	"cpa-pool/backend/internal/app/pricing"
 	"cpa-pool/backend/internal/app/providers"
 	"cpa-pool/backend/internal/app/usage"
@@ -73,6 +74,40 @@ type (
 	userUsageSummary          = users.UserUsageSummary
 	unboundAPIKeySummary      = users.UnboundAPIKeySummary
 	unboundAPIKeyBindPayload  = users.UnboundAPIKeyBindPayload
+	PlanRow                   = plans.PlanRow
+	PlanMemberRow             = plans.PlanMemberRow
+	PlanLogItem               = plans.PlanLogItem
+	PlanUserOption            = plans.PlanUserOption
+	PlanResourcesResponse     = plans.PlanResourcesResponse
+	PlansStateResponse        = plans.PlansStateResponse
+	CurrentUserPlansResponse  = plans.CurrentUserPlansResponse
+	PlanRunner                = plans.PlanRunner
+	PoolResourceWindow        = plans.PoolResourceWindow
+	PoolResourceView          = plans.PoolResourceView
+	RouterRuleTarget          = plans.RouterRuleTarget
+	RouterKeyRule             = plans.RouterKeyRule
+	RouterRulesSnapshot       = plans.RouterRulesSnapshot
+	RouterSyncStatusView      = plans.RouterSyncStatusView
+	planMemberInput           = plans.PlanMemberInput
+	planSavePayload           = plans.PlanSavePayload
+	routerSyncUpdatePayload   = plans.RouterSyncUpdatePayload
+)
+
+const (
+	PlanBudgetWindowForecast = plans.PlanBudgetWindowForecast
+	PlanBudgetFixed          = plans.PlanBudgetFixed
+	PlanWindowNone           = plans.PlanWindowNone
+	PlanWindow5h             = plans.PlanWindow5h
+	PlanWindowDaily          = plans.PlanWindowDaily
+	PlanWindowWeekly         = plans.PlanWindowWeekly
+	PlanWindowMonthly        = plans.PlanWindowMonthly
+	PlanCycleOneTime         = plans.PlanCycleOneTime
+	PlanCycleFixedCycle      = plans.PlanCycleFixedCycle
+	PlanCycleFollowResource  = plans.PlanCycleFollowResource
+	PlanAllocationPercent    = plans.PlanAllocationPercent
+	PlanAllocationFixed      = plans.PlanAllocationFixed
+	planMaxLogs              = plans.PlanMaxLogs
+	planFiveHourPeriodSeconds = plans.PlanFiveHourPeriodSeconds
 )
 
 type App struct {
@@ -84,14 +119,7 @@ type App struct {
 	credentialsSvc *credentials.Service
 	usageSvc       *usage.Service
 	usersSvc       *users.Service
-
-	routerCacheMu    sync.RWMutex
-	routerCache       *cachedRouterSnapshot
-	routerCacheGen    uint64
-	routerPushMu      sync.Mutex
-	routerPushCh      chan struct{}
-	routerPushCancel  context.CancelFunc
-	routerPushWG      sync.WaitGroup
+	plansSvc       *plans.Service
 
 	db       *sql.DB
 	dbPath   string
@@ -176,10 +204,14 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 		}
 	}
 	rt.OnRouterInvalidate = func() {
-		app.invalidateRouterSnapshotCache()
+		if app.plansSvc != nil {
+			app.plansSvc.InvalidateRouterSnapshotCache()
+		}
 	}
 	rt.OnRouterDirty = func(c context.Context) {
-		app.bumpRouterRulesAndPushAsync(c)
+		if app.plansSvc != nil {
+			app.plansSvc.BumpRouterRulesAndPushAsync(c)
+		}
 	}
 	rt.ParseAuthFiles = credentials.ParseRawAuthFilesPayload
 
@@ -197,7 +229,9 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 		},
 	})
 	app.providersSvc = providers.NewService(rt, providers.Deps{
-		UpsertPoolResources: app.upsertPoolResources,
+		UpsertPoolResources: func(c context.Context, resources []pool.PoolResource, markMissingKinds map[string]bool) error {
+			return app.plansSvc.UpsertPoolResources(c, resources, markMissingKinds)
+		},
 	})
 	app.pricingSvc = pricing.NewService(rt, pricing.Deps{
 		StrictUnboundRemoteAPIKeys: func(c context.Context, cfg core.AppConfig) ([]string, error) {
@@ -211,9 +245,13 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 		MergeAvailableModel:      users.MergeAvailableModel,
 	})
 	app.credentialsSvc = credentials.NewService(rt, credentials.Deps{
-		Pricing:                         app.pricingSvc,
-		EnsurePoolResourceExists:        app.ensurePoolResourceExists,
-		ObserveCredentialWindowForecast: app.observeCredentialWindowForecast,
+		Pricing: app.pricingSvc,
+		EnsurePoolResourceExists: func(c context.Context, res pool.PoolResource) error {
+			return app.plansSvc.EnsurePoolResourceExists(c, res)
+		},
+		ObserveCredentialWindowForecast: func(c context.Context, item credentials.Item, windows []map[string]any, observed time.Time) {
+			app.plansSvc.ObserveCredentialWindowForecast(c, item, windows, observed)
+		},
 	})
 	app.usageSvc = usage.NewService(rt, usage.Deps{
 		Auth:        app.authSvc,
@@ -232,14 +270,30 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 		ApplyAPIKeyQuotaChargeWithPrices: func(c context.Context, record core.UsageRecord, cachedPrices *map[[2]string]pricing.ModelPrice) error {
 			return app.usersSvc.ApplyAPIKeyQuotaChargeWithPrices(c, record, cachedPrices)
 		},
-		SettleUsageAfterInsertWithPrices: app.settleUsageAfterInsertWithPrices,
+		SettleUsageAfterInsertWithPrices: func(c context.Context, record core.UsageRecord, cachedPrices *map[[2]string]pricing.ModelPrice) error {
+			return app.plansSvc.SettleUsageAfterInsertWithPrices(c, record, cachedPrices)
+		},
 	})
 	app.usersSvc = users.NewService(rt, users.Deps{
-		Auth:                      app.authSvc,
-		Pricing:                   app.pricingSvc,
-		Usage:                     app.usageSvc,
-		ApplyPlanChargeWithPrices: app.applyPlanChargeWithPrices,
-		LoadUserPlansBriefMap:     app.loadUserPlansBriefMap,
+		Auth:    app.authSvc,
+		Pricing: app.pricingSvc,
+		Usage:   app.usageSvc,
+		ApplyPlanChargeWithPrices: func(c context.Context, record core.UsageRecord, cachedPrices *map[[2]string]pricing.ModelPrice) error {
+			return app.plansSvc.ApplyPlanChargeWithPrices(c, record, cachedPrices)
+		},
+		LoadUserPlansBriefMap: func(c context.Context) (map[int][]core.UserPlanBrief, error) {
+			return app.plansSvc.LoadUserPlansBriefMap(c)
+		},
+	})
+	app.plansSvc = plans.NewService(rt, plans.Deps{
+		Credentials: app.credentialsSvc,
+		Usage:       app.usageSvc,
+		Users:       app.usersSvc,
+		RecordInspectionActivity: func(authIndex, requestID string) {
+			if app.inspection != nil {
+				app.inspection.RecordActivity(authIndex, requestID)
+			}
+		},
 	})
 
 	if options.Migrate {
@@ -276,7 +330,7 @@ func (a *App) startBackground(ctx context.Context) {
 	a.collector.Start()
 	a.inspection = NewAccountInspectionRunner(a)
 	a.inspection.Start(ctx)
-	a.plans = NewPlanRunner(a)
+	a.plans = plans.NewPlanRunner(a.plansSvc)
 	a.plans.Start(ctx)
 }
 
@@ -284,7 +338,9 @@ func (a *App) Close() {
 	if a.plans != nil {
 		a.plans.Stop()
 	}
-	a.stopRouterPushWorker()
+	if a.plansSvc != nil {
+		a.plansSvc.StopRouterPushWorker()
+	}
 	if a.inspection != nil {
 		a.inspection.Stop()
 	}
@@ -346,17 +402,17 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("/api/model-prices/", a.wrap(a.pricingSvc.HandleModelPriceByPath))
 	mux.HandleFunc("/api/users", a.wrap(a.usersSvc.HandleUsers))
 	mux.HandleFunc("/api/users/", a.wrap(a.usersSvc.HandleUserByPath))
-	mux.HandleFunc("/api/account/plans", a.wrap(a.handleCurrentUserPlans))
+	mux.HandleFunc("/api/account/plans", a.wrap(a.plansSvc.HandleCurrentUserPlans))
 	mux.HandleFunc("/api/api-keys", a.wrap(a.usersSvc.HandleCurrentUserAPIKeys))
 	mux.HandleFunc("/api/api-keys/", a.wrap(a.usersSvc.HandleCurrentUserAPIKeyByHash))
 	mux.HandleFunc("/api/account/models", a.wrap(a.usersSvc.HandleAvailableModels))
 	mux.HandleFunc("/api/account/model-request/test", a.wrap(a.authSvc.HandleCurrentModelRequestTest))
 	mux.HandleFunc("/api/account/model-request", a.wrap(a.authSvc.HandleCurrentModelRequestGuide))
 	mux.HandleFunc("/api/account-inspection/", a.wrap(a.handleAccountInspection))
-	mux.HandleFunc("/api/pool/", a.wrap(a.handlePool))
-	mux.HandleFunc("/api/plans", a.wrap(a.handlePlans))
-	mux.HandleFunc("/api/plans/", a.wrap(a.handlePlans))
-	mux.HandleFunc("/api/internal/router-rules", a.wrap(a.handleInternalRouterRules))
+	mux.HandleFunc("/api/pool/", a.wrap(a.plansSvc.HandlePool))
+	mux.HandleFunc("/api/plans", a.wrap(a.plansSvc.HandlePlans))
+	mux.HandleFunc("/api/plans/", a.wrap(a.plansSvc.HandlePlans))
+	mux.HandleFunc("/api/internal/router-rules", a.wrap(a.plansSvc.HandleInternalRouterRules))
 	mux.HandleFunc("/", a.wrap(a.handleSPA))
 	return core.WithCompression(core.WithCORS(mux))
 }
@@ -867,3 +923,62 @@ func parseAvailableModel(raw any, source AvailableModelSource) *AvailableModelIt
 func mergeAvailableModel(dst *AvailableModelItem, src AvailableModelItem) {
 	users.MergeAvailableModel(dst, src)
 }
+
+// Transitional delegates for plans, pool sync, and router sync while inspection migrates.
+func (a *App) ensurePoolResourceExists(ctx context.Context, res pool.PoolResource) error {
+	return a.plansSvc.EnsurePoolResourceExists(ctx, res)
+}
+func (a *App) syncPoolResources(ctx context.Context) ([]pool.PoolResource, error) {
+	return a.plansSvc.SyncPoolResources(ctx)
+}
+func (a *App) loadPoolResourceByKey(ctx context.Context, key string) (pool.PoolResource, bool, error) {
+	return a.plansSvc.LoadPoolResourceByKey(ctx, key)
+}
+func (a *App) loadPoolResourceWindowsMap(ctx context.Context) (map[string]map[string]PoolResourceWindow, []PoolResourceWindow, error) {
+	return a.plansSvc.LoadPoolResourceWindowsMap(ctx)
+}
+func (a *App) observePoolResourceWindows(ctx context.Context, res pool.PoolResource, windows []pool.ObservedWindow, curCosts, prevCosts map[string]float64, observed time.Time) error {
+	return a.plansSvc.ObservePoolResourceWindows(ctx, res, windows, curCosts, prevCosts, observed)
+}
+func (a *App) observeCredentialWindowForecast(ctx context.Context, item credentialItem, windows []map[string]any, observed time.Time) {
+	a.plansSvc.ObserveCredentialWindowForecast(ctx, item, windows, observed)
+}
+func (a *App) createPlan(ctx context.Context, payload planSavePayload) (PlanRow, error) {
+	return a.plansSvc.CreatePlan(ctx, payload)
+}
+func (a *App) getPlanRow(ctx context.Context, planID int) (PlanRow, error) {
+	return a.plansSvc.GetPlanRow(ctx, planID)
+}
+func (a *App) reconcileAllPlans(ctx context.Context, forceNoTolerance bool, reason string) (int, error) {
+	return a.plansSvc.ReconcileAllPlans(ctx, forceNoTolerance, reason)
+}
+func (a *App) currentUserPlansSummary(ctx context.Context, userID int) (CurrentUserPlansResponse, error) {
+	return a.plansSvc.CurrentUserPlansSummary(ctx, userID)
+}
+func (a *App) ensureRouterSyncSettings(ctx context.Context) (plans.RouterSyncSettingsRecord, error) {
+	return a.plansSvc.EnsureRouterSyncSettings(ctx)
+}
+func (a *App) updateRouterSyncSettings(ctx context.Context, payload routerSyncUpdatePayload) (RouterSyncStatusView, error) {
+	return a.plansSvc.UpdateRouterSyncSettings(ctx, payload)
+}
+func (a *App) pushRouterRulesNow(ctx context.Context) (RouterSyncStatusView, error) {
+	return a.plansSvc.PushRouterRulesNow(ctx)
+}
+func (a *App) buildRouterRulesSnapshot(ctx context.Context) (RouterRulesSnapshot, error) {
+	return a.plansSvc.BuildRouterRulesSnapshot(ctx)
+}
+func (a *App) insertPlanLogTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	planID int,
+	planName string,
+	userID int,
+	username string,
+	action string,
+	prevBal, targetBal, newBal *float64,
+	delta, sharePercent, consumedUSD, planPoolUSD float64,
+	cycleKey, reason, nowStr string,
+) {
+	a.plansSvc.InsertPlanLogTx(ctx, tx, planID, planName, userID, username, action, prevBal, targetBal, newBal, delta, sharePercent, consumedUSD, planPoolUSD, cycleKey, reason, nowStr)
+}
+func cpaCallerScope(apiKey string) string { return plans.CPACallerScope(apiKey) }

@@ -1,4 +1,4 @@
-package app
+package plans
 
 import (
 	"bytes"
@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"cpa-pool/backend/internal/app/core"
 	"cpa-pool/backend/internal/pool"
 )
 
@@ -83,28 +84,28 @@ type routerSyncSettingsRecord struct {
 	LastPushError       *string
 }
 
-func (a *App) invalidateRouterSnapshotCache() {
-	a.routerCacheMu.Lock()
-	a.routerCacheGen++
-	a.routerCache = nil
-	a.routerCacheMu.Unlock()
+func (svc *Service) invalidateRouterSnapshotCache() {
+	svc.routerCacheMu.Lock()
+	svc.routerCacheGen++
+	svc.routerCache = nil
+	svc.routerCacheMu.Unlock()
 }
 
-func (a *App) ensureRouterSyncSettings(ctx context.Context) (routerSyncSettingsRecord, error) {
+func (svc *Service) ensureRouterSyncSettings(ctx context.Context) (routerSyncSettingsRecord, error) {
 	var rec routerSyncSettingsRecord
 	var lastPush, lastErr sql.NullString
-	err := a.readConn().QueryRowContext(ctx, `
+	err := svc.rt.ReadConn().QueryRowContext(ctx, `
 		SELECT sync_token, plugin_push_url, default_allow_unbound, rules_version,
 		       CAST(last_push_at AS TEXT), last_push_error
 		FROM router_sync_settings WHERE id = 1
 	`).Scan(&rec.SyncToken, &rec.PluginPushURL, &rec.DefaultAllowUnbound, &rec.RulesVersion, &lastPush, &lastErr)
 	if errors.Is(err, sql.ErrNoRows) {
-		token, genErr := createSecret()
+		token, genErr := core.CreateSecret()
 		if genErr != nil {
 			return routerSyncSettingsRecord{}, genErr
 		}
-		nowStr := dbTime(time.Now())
-		_, err = a.db.ExecContext(ctx, `
+		nowStr := core.DBTime(time.Now())
+		_, err = svc.rt.DB.ExecContext(ctx, `
 			INSERT OR IGNORE INTO router_sync_settings (id, sync_token, plugin_push_url, default_allow_unbound, rules_version, updated_at)
 			VALUES (1, ?, '', 0, 1, ?)
 		`, token, nowStr)
@@ -116,15 +117,15 @@ func (a *App) ensureRouterSyncSettings(ctx context.Context) (routerSyncSettingsR
 	if err != nil {
 		return routerSyncSettingsRecord{}, err
 	}
-	rec.LastPushAt = timePtr(lastPush)
-	rec.LastPushError = nullableString(lastErr)
+	rec.LastPushAt = core.TimePtr(lastPush)
+	rec.LastPushError = core.NullableString(lastErr)
 	if strings.TrimSpace(rec.SyncToken) == "" {
-		token, genErr := createSecret()
+		token, genErr := core.CreateSecret()
 		if genErr != nil {
 			return routerSyncSettingsRecord{}, genErr
 		}
 		rec.SyncToken = token
-		_, _ = a.db.ExecContext(ctx, `UPDATE router_sync_settings SET sync_token = ?, updated_at = ? WHERE id = 1`, token, dbTime(time.Now()))
+		_, _ = svc.rt.DB.ExecContext(ctx, `UPDATE router_sync_settings SET sync_token = ?, updated_at = ? WHERE id = 1`, token, core.DBTime(time.Now()))
 	}
 	if rec.RulesVersion <= 0 {
 		rec.RulesVersion = 1
@@ -158,7 +159,7 @@ func earliestPlanTransitionBoundary(plans []planRecord, windowsByRes map[string]
 	return earliest
 }
 
-func (a *App) buildRouterRulesSnapshotFromData(
+func (svc *Service) buildRouterRulesSnapshotFromData(
 	ctx context.Context,
 	settings routerSyncSettingsRecord,
 	plans []planRecord,
@@ -167,7 +168,7 @@ func (a *App) buildRouterRulesSnapshotFromData(
 	windowsByRes map[string]map[string]PoolResourceWindow,
 	now time.Time,
 ) (RouterRulesSnapshot, int, time.Time, error) {
-	reg := a.adapters()
+	reg := svc.rt.Adapters()
 	targetsByUser := map[int][]RouterRuleTarget{}
 	for _, p := range plans {
 		if !p.Enabled {
@@ -198,7 +199,7 @@ func (a *App) buildRouterRulesSnapshotFromData(
 		})
 	}
 
-	keyRows, err := a.readConn().QueryContext(ctx, `
+	keyRows, err := svc.rt.ReadConn().QueryContext(ctx, `
 		SELECT k.user_id, u.username, k.api_key, k.api_key_hash,
 		       COALESCE(q.limit_usd IS NOT NULL AND q.used_usd >= q.limit_usd, 0) AS key_exhausted
 		FROM user_api_keys k
@@ -248,50 +249,50 @@ func (a *App) buildRouterRulesSnapshotFromData(
 	boundary := earliestPlanTransitionBoundary(plans, windowsByRes, now)
 	return RouterRulesSnapshot{
 		Version:             settings.RulesVersion,
-		GeneratedAt:         apiDateTime(now),
+		GeneratedAt:         core.APIDateTime(now),
 		DefaultAllowUnbound: settings.DefaultAllowUnbound,
 		Keys:                keys,
 	}, eligibleCount, boundary, nil
 }
 
-func (a *App) buildRouterRulesSnapshot(ctx context.Context) (RouterRulesSnapshot, error) {
-	cached, err := a.getCachedRouterSnapshot(ctx)
+func (svc *Service) buildRouterRulesSnapshot(ctx context.Context) (RouterRulesSnapshot, error) {
+	cached, err := svc.getCachedRouterSnapshot(ctx)
 	if err != nil {
 		return RouterRulesSnapshot{}, err
 	}
 	return cached.snap, nil
 }
 
-func (a *App) getCachedRouterSnapshot(ctx context.Context) (*cachedRouterSnapshot, error) {
+func (svc *Service) getCachedRouterSnapshot(ctx context.Context) (*cachedRouterSnapshot, error) {
 	now := time.Now()
-	a.routerCacheMu.RLock()
-	cached := a.routerCache
-	gen := a.routerCacheGen
-	a.routerCacheMu.RUnlock()
+	svc.routerCacheMu.RLock()
+	cached := svc.routerCache
+	gen := svc.routerCacheGen
+	svc.routerCacheMu.RUnlock()
 	if cached != nil && (cached.nextBoundary.IsZero() || now.Before(cached.nextBoundary)) {
 		return cached, nil
 	}
 
-	settings, err := a.ensureRouterSyncSettings(ctx)
+	settings, err := svc.ensureRouterSyncSettings(ctx)
 	if err != nil {
 		return nil, err
 	}
-	plans, membersByPlan, err := a.loadAllPlanRecords(ctx)
+	plans, membersByPlan, err := svc.loadAllPlanRecords(ctx)
 	if err != nil {
 		return nil, err
 	}
-	resByKey, _, err := a.loadPoolResourcesMap(ctx)
+	resByKey, _, err := svc.loadPoolResourcesMap(ctx)
 	if err != nil {
 		return nil, err
 	}
-	windowsByRes, _, err := a.loadPoolResourceWindowsMap(ctx)
+	windowsByRes, _, err := svc.loadPoolResourceWindowsMap(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return a.storeCachedRouterSnapshotFromData(ctx, settings, plans, membersByPlan, resByKey, windowsByRes, now, gen)
+	return svc.storeCachedRouterSnapshotFromData(ctx, settings, plans, membersByPlan, resByKey, windowsByRes, now, gen)
 }
 
-func (a *App) storeCachedRouterSnapshotFromData(
+func (svc *Service) storeCachedRouterSnapshotFromData(
 	ctx context.Context,
 	settings routerSyncSettingsRecord,
 	plans []planRecord,
@@ -301,7 +302,7 @@ func (a *App) storeCachedRouterSnapshotFromData(
 	now time.Time,
 	gen uint64,
 ) (*cachedRouterSnapshot, error) {
-	snap, eligibleCount, boundary, err := a.buildRouterRulesSnapshotFromData(ctx, settings, plans, membersByPlan, resByKey, windowsByRes, now)
+	snap, eligibleCount, boundary, err := svc.buildRouterRulesSnapshotFromData(ctx, settings, plans, membersByPlan, resByKey, windowsByRes, now)
 	if err != nil {
 		return nil, err
 	}
@@ -319,11 +320,11 @@ func (a *App) storeCachedRouterSnapshotFromData(
 		eligibleCnt:  eligibleCount,
 		nextBoundary: boundary,
 	}
-	a.routerCacheMu.Lock()
-	if a.routerCacheGen == gen {
-		a.routerCache = entry
+	svc.routerCacheMu.Lock()
+	if svc.routerCacheGen == gen {
+		svc.routerCache = entry
 	}
-	a.routerCacheMu.Unlock()
+	svc.routerCacheMu.Unlock()
 	return entry, nil
 }
 
@@ -359,25 +360,25 @@ func buildRouterSyncStatusView(settings routerSyncSettingsRecord, activeKeyCount
 		RulesVersion:        settings.RulesVersion,
 		ActiveKeyCount:      activeKeyCount,
 		EligibleKeyCount:    eligibleCount,
-		LastPushAt:          apiDateTimePtr(settings.LastPushAt),
+		LastPushAt:          core.APIDateTimePtr(settings.LastPushAt),
 		LastPushError:       settings.LastPushError,
 		ConfigYAMLSnippet:   snippet,
 	}
 }
 
-func (a *App) loadRouterSyncStatusView(ctx context.Context) (RouterSyncStatusView, error) {
-	settings, err := a.ensureRouterSyncSettings(ctx)
+func (svc *Service) loadRouterSyncStatusView(ctx context.Context) (RouterSyncStatusView, error) {
+	settings, err := svc.ensureRouterSyncSettings(ctx)
 	if err != nil {
 		return RouterSyncStatusView{}, err
 	}
-	cached, err := a.getCachedRouterSnapshot(ctx)
+	cached, err := svc.getCachedRouterSnapshot(ctx)
 	if err != nil {
 		return RouterSyncStatusView{}, err
 	}
 	return buildRouterSyncStatusView(settings, cached.activeKeyCnt, cached.eligibleCnt), nil
 }
 
-func (a *App) loadRouterSyncStatusViewFromData(
+func (svc *Service) loadRouterSyncStatusViewFromData(
 	ctx context.Context,
 	plans []planRecord,
 	membersByPlan map[int][]planMemberRecord,
@@ -385,26 +386,26 @@ func (a *App) loadRouterSyncStatusViewFromData(
 	windowsByRes map[string]map[string]PoolResourceWindow,
 	now time.Time,
 ) (RouterSyncStatusView, error) {
-	settings, err := a.ensureRouterSyncSettings(ctx)
+	settings, err := svc.ensureRouterSyncSettings(ctx)
 	if err != nil {
 		return RouterSyncStatusView{}, err
 	}
-	a.routerCacheMu.RLock()
-	cached := a.routerCache
-	gen := a.routerCacheGen
-	a.routerCacheMu.RUnlock()
+	svc.routerCacheMu.RLock()
+	cached := svc.routerCache
+	gen := svc.routerCacheGen
+	svc.routerCacheMu.RUnlock()
 	if cached != nil && cached.rulesVersion == settings.RulesVersion && cached.syncToken == settings.SyncToken && (cached.nextBoundary.IsZero() || now.Before(cached.nextBoundary)) {
 		return buildRouterSyncStatusView(settings, cached.activeKeyCnt, cached.eligibleCnt), nil
 	}
-	entry, err := a.storeCachedRouterSnapshotFromData(ctx, settings, plans, membersByPlan, resByKey, windowsByRes, now, gen)
+	entry, err := svc.storeCachedRouterSnapshotFromData(ctx, settings, plans, membersByPlan, resByKey, windowsByRes, now, gen)
 	if err != nil {
 		return RouterSyncStatusView{}, err
 	}
 	return buildRouterSyncStatusView(settings, entry.activeKeyCnt, entry.eligibleCnt), nil
 }
 
-func (a *App) updateRouterSyncSettings(ctx context.Context, payload routerSyncUpdatePayload) (RouterSyncStatusView, error) {
-	settings, err := a.ensureRouterSyncSettings(ctx)
+func (svc *Service) updateRouterSyncSettings(ctx context.Context, payload routerSyncUpdatePayload) (RouterSyncStatusView, error) {
+	settings, err := svc.ensureRouterSyncSettings(ctx)
 	if err != nil {
 		return RouterSyncStatusView{}, err
 	}
@@ -415,56 +416,56 @@ func (a *App) updateRouterSyncSettings(ctx context.Context, payload routerSyncUp
 		settings.DefaultAllowUnbound = *payload.DefaultAllowUnbound
 	}
 	if payload.RotateToken {
-		token, err := createSecret()
+		token, err := core.CreateSecret()
 		if err != nil {
 			return RouterSyncStatusView{}, err
 		}
 		settings.SyncToken = token
 	}
 	settings.RulesVersion++
-	_, err = a.db.ExecContext(ctx, `
+	_, err = svc.rt.DB.ExecContext(ctx, `
 		UPDATE router_sync_settings
 		SET sync_token = ?, plugin_push_url = ?, default_allow_unbound = ?, rules_version = ?, updated_at = ?
 		WHERE id = 1
-	`, settings.SyncToken, settings.PluginPushURL, settings.DefaultAllowUnbound, settings.RulesVersion, dbTime(time.Now()))
+	`, settings.SyncToken, settings.PluginPushURL, settings.DefaultAllowUnbound, settings.RulesVersion, core.DBTime(time.Now()))
 	if err != nil {
 		return RouterSyncStatusView{}, err
 	}
-	a.invalidateRouterSnapshotCache()
-	a.pushRouterRulesAsync()
-	return a.loadRouterSyncStatusView(ctx)
+	svc.invalidateRouterSnapshotCache()
+	svc.pushRouterRulesAsync()
+	return svc.loadRouterSyncStatusView(ctx)
 }
 
-func (a *App) bumpRouterRulesAndPushAsync(ctx context.Context) {
-	_, _ = a.db.ExecContext(ctx, `
+func (svc *Service) bumpRouterRulesAndPushAsync(ctx context.Context) {
+	_, _ = svc.rt.DB.ExecContext(ctx, `
 		UPDATE router_sync_settings
 		SET rules_version = rules_version + 1, updated_at = ?
 		WHERE id = 1
-	`, dbTime(time.Now()))
-	a.invalidateRouterSnapshotCache()
-	a.pushRouterRulesAsync()
+	`, core.DBTime(time.Now()))
+	svc.invalidateRouterSnapshotCache()
+	svc.pushRouterRulesAsync()
 }
 
-func (a *App) ensureRouterPushWorker() chan struct{} {
-	a.routerPushMu.Lock()
-	defer a.routerPushMu.Unlock()
-	if a.routerPushCh != nil {
-		return a.routerPushCh
+func (svc *Service) ensureRouterPushWorker() chan struct{} {
+	svc.routerPushMu.Lock()
+	defer svc.routerPushMu.Unlock()
+	if svc.routerPushCh != nil {
+		return svc.routerPushCh
 	}
 	ch := make(chan struct{}, 1)
 	ctx, cancel := context.WithCancel(context.Background())
-	a.routerPushCh = ch
-	a.routerPushCancel = cancel
-	a.routerPushWG.Add(1)
+	svc.routerPushCh = ch
+	svc.routerPushCancel = cancel
+	svc.routerPushWG.Add(1)
 	go func() {
-		defer a.routerPushWG.Done()
+		defer svc.routerPushWG.Done()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ch:
 				runCtx, runCancel := context.WithTimeout(ctx, 5*time.Second)
-				_, _ = a.pushRouterRulesNow(runCtx)
+				_, _ = svc.pushRouterRulesNow(runCtx)
 				runCancel()
 			}
 		}
@@ -472,20 +473,20 @@ func (a *App) ensureRouterPushWorker() chan struct{} {
 	return ch
 }
 
-func (a *App) stopRouterPushWorker() {
-	a.routerPushMu.Lock()
-	cancel := a.routerPushCancel
-	a.routerPushCancel = nil
-	a.routerPushCh = nil
-	a.routerPushMu.Unlock()
+func (svc *Service) stopRouterPushWorker() {
+	svc.routerPushMu.Lock()
+	cancel := svc.routerPushCancel
+	svc.routerPushCancel = nil
+	svc.routerPushCh = nil
+	svc.routerPushMu.Unlock()
 	if cancel != nil {
 		cancel()
-		a.routerPushWG.Wait()
+		svc.routerPushWG.Wait()
 	}
 }
 
-func (a *App) pushRouterRulesAsync() {
-	ch := a.ensureRouterPushWorker()
+func (svc *Service) pushRouterRulesAsync() {
+	ch := svc.ensureRouterPushWorker()
 	select {
 	case ch <- struct{}{}:
 	default:
@@ -508,26 +509,26 @@ func shouldAttachCPAManagementHeaders(pushURL, cliProxyURL string) bool {
 	return false
 }
 
-func (a *App) pushRouterRulesNow(ctx context.Context) (RouterSyncStatusView, error) {
-	settings, err := a.ensureRouterSyncSettings(ctx)
+func (svc *Service) pushRouterRulesNow(ctx context.Context) (RouterSyncStatusView, error) {
+	settings, err := svc.ensureRouterSyncSettings(ctx)
 	if err != nil {
 		return RouterSyncStatusView{}, err
 	}
 	pushURL := strings.TrimSpace(settings.PluginPushURL)
 	var headers http.Header
-	cfg, cfgErr := a.loadConfig(ctx)
+	cfg, cfgErr := svc.rt.LoadConfig(ctx)
 	if pushURL == "" {
 		if cfgErr == nil && strings.TrimSpace(cfg.Collector.CLIProxyURL) != "" && strings.TrimSpace(cfg.Collector.ManagementKey) != "" {
-			pushURL = makeURL(cfg.Collector.CLIProxyURL, "/v0/management/plugins/cpa-pool-router/sync", nil)
-			headers = managementHeaders(cfg.Collector.ManagementKey)
+			pushURL = core.MakeURL(cfg.Collector.CLIProxyURL, "/v0/management/plugins/cpa-pool-router/sync", nil)
+			headers = core.ManagementHeaders(cfg.Collector.ManagementKey)
 		}
 	} else if cfgErr == nil && strings.TrimSpace(cfg.Collector.ManagementKey) != "" && shouldAttachCPAManagementHeaders(pushURL, cfg.Collector.CLIProxyURL) {
-		headers = managementHeaders(cfg.Collector.ManagementKey)
+		headers = core.ManagementHeaders(cfg.Collector.ManagementKey)
 	}
 	if pushURL == "" {
-		return a.loadRouterSyncStatusView(ctx)
+		return svc.loadRouterSyncStatusView(ctx)
 	}
-	cached, err := a.getCachedRouterSnapshot(ctx)
+	cached, err := svc.getCachedRouterSnapshot(ctx)
 	if err != nil {
 		return RouterSyncStatusView{}, err
 	}
@@ -542,28 +543,28 @@ func (a *App) pushRouterRulesNow(ctx context.Context) (RouterSyncStatusView, err
 			req.Header.Add(k, v)
 		}
 	}
-	nowStr := dbTime(time.Now())
-	resp, doErr := httpClient(4 * time.Second).Do(req)
+	nowStr := core.DBTime(time.Now())
+	resp, doErr := core.HTTPClient(4 * time.Second).Do(req)
 	if doErr != nil {
 		msg := doErr.Error()
 		if len(msg) > 500 {
 			msg = msg[:500]
 		}
-		_, _ = a.db.ExecContext(ctx, `UPDATE router_sync_settings SET last_push_at = ?, last_push_error = ?, updated_at = ? WHERE id = 1`, nowStr, msg, nowStr)
-		return a.loadRouterSyncStatusView(ctx)
+		_, _ = svc.rt.DB.ExecContext(ctx, `UPDATE router_sync_settings SET last_push_at = ?, last_push_error = ?, updated_at = ? WHERE id = 1`, nowStr, msg, nowStr)
+		return svc.loadRouterSyncStatusView(ctx)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		_, _ = a.db.ExecContext(ctx, `UPDATE router_sync_settings SET last_push_at = ?, last_push_error = NULL, updated_at = ? WHERE id = 1`, nowStr, nowStr)
+		_, _ = svc.rt.DB.ExecContext(ctx, `UPDATE router_sync_settings SET last_push_at = ?, last_push_error = NULL, updated_at = ? WHERE id = 1`, nowStr, nowStr)
 	} else {
 		msg := fmt.Sprintf("HTTP %d", resp.StatusCode)
-		_, _ = a.db.ExecContext(ctx, `UPDATE router_sync_settings SET last_push_at = ?, last_push_error = ?, updated_at = ? WHERE id = 1`, nowStr, msg, nowStr)
+		_, _ = svc.rt.DB.ExecContext(ctx, `UPDATE router_sync_settings SET last_push_at = ?, last_push_error = ?, updated_at = ? WHERE id = 1`, nowStr, msg, nowStr)
 	}
-	return a.loadRouterSyncStatusView(ctx)
+	return svc.loadRouterSyncStatusView(ctx)
 }
 
-func (a *App) handleInternalRouterRules(w http.ResponseWriter, r *http.Request) error {
-	if err := requireMethod(r, http.MethodGet); err != nil {
+func (svc *Service) handleInternalRouterRules(w http.ResponseWriter, r *http.Request) error {
+	if err := core.RequireMethod(r, http.MethodGet); err != nil {
 		return err
 	}
 	provided := strings.TrimSpace(r.Header.Get("X-Router-Token"))
@@ -574,19 +575,19 @@ func (a *App) handleInternalRouterRules(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if provided == "" {
-		return authenticationError("无效的路由同步令牌")
+		return core.AuthenticationError("无效的路由同步令牌")
 	}
 
-	cached, err := a.getCachedRouterSnapshot(r.Context())
+	cached, err := svc.getCachedRouterSnapshot(r.Context())
 	if err != nil {
 		return err
 	}
 	if subtle.ConstantTimeCompare([]byte(provided), []byte(cached.syncToken)) != 1 {
-		return authenticationError("无效的路由同步令牌")
+		return core.AuthenticationError("无效的路由同步令牌")
 	}
 	w.Header().Set("ETag", cached.etag)
 	w.Header().Set("Cache-Control", "no-cache")
-	if etagMatches(r.Header.Get("If-None-Match"), cached.etag) {
+	if core.ETagMatches(r.Header.Get("If-None-Match"), cached.etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return nil
 	}

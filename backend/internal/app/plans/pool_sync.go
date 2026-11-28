@@ -1,4 +1,4 @@
-package app
+package plans
 
 import (
 	"context"
@@ -9,6 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"cpa-pool/backend/internal/app/core"
+	"cpa-pool/backend/internal/app/credentials"
+	"cpa-pool/backend/internal/app/pricing"
+	"cpa-pool/backend/internal/app/providers"
 	"cpa-pool/backend/internal/pool"
 )
 
@@ -63,9 +67,9 @@ type PoolSyncResult struct {
 	Resources       []PoolResourceView `json:"resources"`
 }
 
-func (a *App) syncPoolResources(ctx context.Context) ([]pool.PoolResource, error) {
-	gw := a.gateway()
-	reg := a.adapters()
+func (svc *Service) syncPoolResources(ctx context.Context) ([]pool.PoolResource, error) {
+	gw := svc.rt.Gateway()
+	reg := svc.rt.Adapters()
 	now := time.Now()
 
 	var collected []pool.PoolResource
@@ -89,9 +93,9 @@ func (a *App) syncPoolResources(ctx context.Context) ([]pool.PoolResource, error
 
 	if cfgMap, err := gw.GetManagementConfig(ctx); err == nil {
 		markMissingKinds[pool.KindProvider] = true
-		for _, kind := range providerKinds {
-			section := providerSections[kind]
-			for _, rec := range providerList(cfgMap, section) {
+		for _, kind := range providers.Kinds {
+			section := providers.Sections[kind]
+			for _, rec := range providers.List(cfgMap, section) {
 				res := reg.NormalizeProvider(section, rec)
 				if strings.TrimSpace(res.ResourceKey) == "" {
 					continue
@@ -112,15 +116,15 @@ func (a *App) syncPoolResources(ctx context.Context) ([]pool.PoolResource, error
 		return nil, provErr
 	}
 
-	if err := a.upsertPoolResources(ctx, collected, markMissingKinds); err != nil {
+	if err := svc.upsertPoolResources(ctx, collected, markMissingKinds); err != nil {
 		return nil, err
 	}
-	a.invalidateRouterSnapshotCache()
+	svc.invalidateRouterSnapshotCache()
 	return collected, nil
 }
 
-func (a *App) upsertPoolResources(ctx context.Context, resources []pool.PoolResource, markMissingKinds map[string]bool) error {
-	nowStr := dbTime(time.Now())
+func (svc *Service) upsertPoolResources(ctx context.Context, resources []pool.PoolResource, markMissingKinds map[string]bool) error {
+	nowStr := core.DBTime(time.Now())
 	seenByKind := map[string]map[string]struct{}{}
 	for _, r := range resources {
 		if seenByKind[r.Kind] == nil {
@@ -129,7 +133,7 @@ func (a *App) upsertPoolResources(ctx context.Context, resources []pool.PoolReso
 		seenByKind[r.Kind][r.ResourceKey] = struct{}{}
 	}
 
-	tx, err := a.db.BeginTx(ctx, nil)
+	tx, err := svc.rt.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -143,11 +147,11 @@ func (a *App) upsertPoolResources(ctx context.Context, resources []pool.PoolReso
 	for _, r := range resources {
 		syncStr := nowStr
 		if !r.LastSyncedAt.IsZero() {
-			syncStr = dbTime(r.LastSyncedAt)
+			syncStr = core.DBTime(r.LastSyncedAt)
 		}
 		updStr := nowStr
 		if !r.UpdatedAt.IsZero() {
-			updStr = dbTime(r.UpdatedAt)
+			updStr = core.DBTime(r.UpdatedAt)
 		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO pool_resources (
@@ -214,11 +218,11 @@ func (a *App) upsertPoolResources(ctx context.Context, resources []pool.PoolReso
 	return nil
 }
 
-func (a *App) ensurePoolResourceExists(ctx context.Context, res pool.PoolResource) error {
+func (svc *Service) ensurePoolResourceExists(ctx context.Context, res pool.PoolResource) error {
 	if strings.TrimSpace(res.ResourceKey) == "" {
 		return nil
 	}
-	return a.upsertPoolResources(ctx, []pool.PoolResource{res}, nil)
+	return svc.upsertPoolResources(ctx, []pool.PoolResource{res}, nil)
 }
 
 func scanPoolResource(scanner interface{ Scan(...any) error }) (pool.PoolResource, error) {
@@ -239,8 +243,8 @@ func scanPoolResource(scanner interface{ Scan(...any) error }) (pool.PoolResourc
 	return r, nil
 }
 
-func (a *App) loadPoolResourcesMap(ctx context.Context) (map[string]pool.PoolResource, []pool.PoolResource, error) {
-	rows, err := a.readConn().QueryContext(ctx, `
+func (svc *Service) loadPoolResourcesMap(ctx context.Context) (map[string]pool.PoolResource, []pool.PoolResource, error) {
+	rows, err := svc.rt.ReadConn().QueryContext(ctx, `
 		SELECT resource_key, kind, provider, display_name, account, status, priority, note, runtime_only,
 		       route_provider, route_auth_index, route_credential_id, route_credential_name, route_compat_name,
 		       capabilities_json, metadata_json, CAST(last_synced_at AS TEXT), CAST(updated_at AS TEXT)
@@ -264,8 +268,8 @@ func (a *App) loadPoolResourcesMap(ctx context.Context) (map[string]pool.PoolRes
 	return byKey, list, rows.Err()
 }
 
-func (a *App) loadPoolResourceByKey(ctx context.Context, resourceKey string) (pool.PoolResource, bool, error) {
-	row := a.readConn().QueryRowContext(ctx, `
+func (svc *Service) loadPoolResourceByKey(ctx context.Context, resourceKey string) (pool.PoolResource, bool, error) {
+	row := svc.rt.ReadConn().QueryRowContext(ctx, `
 		SELECT resource_key, kind, provider, display_name, account, status, priority, note, runtime_only,
 		       route_provider, route_auth_index, route_credential_id, route_credential_name, route_compat_name,
 		       capabilities_json, metadata_json, CAST(last_synced_at AS TEXT), CAST(updated_at AS TEXT)
@@ -282,8 +286,8 @@ func (a *App) loadPoolResourceByKey(ctx context.Context, resourceKey string) (po
 	return r, true, nil
 }
 
-func (a *App) loadPoolResourceWindowsMap(ctx context.Context) (map[string]map[string]PoolResourceWindow, []PoolResourceWindow, error) {
-	rows, err := a.readConn().QueryContext(ctx, `
+func (svc *Service) loadPoolResourceWindowsMap(ctx context.Context) (map[string]map[string]PoolResourceWindow, []PoolResourceWindow, error) {
+	rows, err := svc.rt.ReadConn().QueryContext(ctx, `
 		SELECT resource_key, window_key, window_label, remaining_percent, used_percent,
 		       period_seconds, cycle_start_ms, cycle_end_ms, reset_at_ms,
 		       current_cost_usd, previous_cost_usd, forecast_total_usd, forecast_remaining_usd, forecast_basis,
@@ -308,11 +312,11 @@ func (a *App) loadPoolResourceWindowsMap(ctx context.Context) (map[string]map[st
 		); err != nil {
 			return nil, nil, err
 		}
-		if t, ok := parseDBTime(obsText); ok {
-			w.ObservedAt = apiDateTime(t)
+		if t, ok := core.ParseDBTime(obsText); ok {
+			w.ObservedAt = core.APIDateTime(t)
 		}
-		if t, ok := parseDBTime(updText); ok {
-			w.UpdatedAt = apiDateTime(t)
+		if t, ok := core.ParseDBTime(updText); ok {
+			w.UpdatedAt = core.APIDateTime(t)
 		}
 		if byResource[w.ResourceKey] == nil {
 			byResource[w.ResourceKey] = map[string]PoolResourceWindow{}
@@ -323,7 +327,7 @@ func (a *App) loadPoolResourceWindowsMap(ctx context.Context) (map[string]map[st
 	return byResource, list, rows.Err()
 }
 
-func (a *App) loadPoolResourceWindowsForKeys(ctx context.Context, keys []string) (map[string]map[string]PoolResourceWindow, error) {
+func (svc *Service) loadPoolResourceWindowsForKeys(ctx context.Context, keys []string) (map[string]map[string]PoolResourceWindow, error) {
 	byResource := map[string]map[string]PoolResourceWindow{}
 	seen := map[string]struct{}{}
 	for _, raw := range keys {
@@ -335,7 +339,7 @@ func (a *App) loadPoolResourceWindowsForKeys(ctx context.Context, keys []string)
 			continue
 		}
 		seen[key] = struct{}{}
-		rows, err := a.readConn().QueryContext(ctx, `
+		rows, err := svc.rt.ReadConn().QueryContext(ctx, `
 			SELECT resource_key, window_key, window_label, remaining_percent, used_percent,
 			       period_seconds, cycle_start_ms, cycle_end_ms, reset_at_ms,
 			       current_cost_usd, previous_cost_usd, forecast_total_usd, forecast_remaining_usd, forecast_basis,
@@ -358,11 +362,11 @@ func (a *App) loadPoolResourceWindowsForKeys(ctx context.Context, keys []string)
 				rows.Close()
 				return nil, err
 			}
-			if t, ok := parseDBTime(obsText); ok {
-				w.ObservedAt = apiDateTime(t)
+			if t, ok := core.ParseDBTime(obsText); ok {
+				w.ObservedAt = core.APIDateTime(t)
 			}
-			if t, ok := parseDBTime(updText); ok {
-				w.UpdatedAt = apiDateTime(t)
+			if t, ok := core.ParseDBTime(updText); ok {
+				w.UpdatedAt = core.APIDateTime(t)
 			}
 			if byResource[w.ResourceKey] == nil {
 				byResource[w.ResourceKey] = map[string]PoolResourceWindow{}
@@ -379,7 +383,7 @@ func (a *App) loadPoolResourceWindowsForKeys(ctx context.Context, keys []string)
 }
 
 // observePoolResourceWindows persists 1:N normalized quota windows for any PoolResource.
-func (a *App) observePoolResourceWindows(
+func (svc *Service) observePoolResourceWindows(
 	ctx context.Context,
 	res pool.PoolResource,
 	windows []pool.ObservedWindow,
@@ -393,13 +397,13 @@ func (a *App) observePoolResourceWindows(
 	if observed.IsZero() {
 		observed = time.Now()
 	}
-	if err := a.ensurePoolResourceExists(ctx, res); err != nil {
+	if err := svc.ensurePoolResourceExists(ctx, res); err != nil {
 		return err
 	}
-	obsStr := dbTime(observed)
-	nowStr := dbTime(time.Now())
+	obsStr := core.DBTime(observed)
+	nowStr := core.DBTime(time.Now())
 
-	tx, err := a.db.BeginTx(ctx, nil)
+	tx, err := svc.rt.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -422,12 +426,12 @@ func (a *App) observePoolResourceWindows(
 		if rem > 100 {
 			rem = 100
 		}
-		used := mathRound(100-rem, 4)
+		used := core.MathRound(100-rem, 4)
 		curCost := curCosts[wKey]
 		prevCost := prevCosts[wKey]
 		totalUSD, basis := pool.EstimateWindowForecastUSD(used, curCost, prevCost)
 		remUSD := pool.ForecastRemainingUSD(totalUSD, rem)
-		label := nonBlank(strings.TrimSpace(w.WindowLabel), wKey)
+		label := core.NonBlank(strings.TrimSpace(w.WindowLabel), wKey)
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO pool_resource_windows (
 				resource_key, window_key, window_label, remaining_percent, used_percent,
@@ -453,7 +457,7 @@ func (a *App) observePoolResourceWindows(
 		`,
 			res.ResourceKey, wKey, label, rem, used,
 			w.PeriodSeconds, w.CycleStartMS, w.CycleEndMS, w.ResetAtMS,
-			mathRound(curCost, 6), mathRound(prevCost, 6), totalUSD, remUSD, basis,
+			core.MathRound(curCost, 6), core.MathRound(prevCost, 6), totalUSD, remUSD, basis,
 			obsStr, nowStr,
 		); err != nil {
 			return err
@@ -464,20 +468,18 @@ func (a *App) observePoolResourceWindows(
 		return err
 	}
 	committed = true
-	a.invalidateRouterSnapshotCache()
-	if a.plans != nil {
-		a.plans.Wake()
-	}
+	svc.invalidateRouterSnapshotCache()
+	svc.wakeRunner()
 	return nil
 }
 
 // observeCredentialWindowForecast converts raw quota windows from any provider into
 // standardized PoolResource + pool_resource_windows rows (1 resource : N windows).
-func (a *App) observeCredentialWindowForecast(ctx context.Context, item credentialItem, windows []map[string]any, observed time.Time) {
+func (svc *Service) observeCredentialWindowForecast(ctx context.Context, item credentials.Item, windows []map[string]any, observed time.Time) {
 	if strings.TrimSpace(item.AuthIndex) == "" || len(windows) == 0 {
 		return
 	}
-	res := a.normalizeCredentialItemToPool(item)
+	res := svc.deps.Credentials.NormalizeItemToPool(item)
 	if strings.TrimSpace(res.ResourceKey) == "" {
 		return
 	}
@@ -492,8 +494,8 @@ func (a *App) observeCredentialWindowForecast(ctx context.Context, item credenti
 			continue
 		}
 		period := planMapInt64(win["period_seconds"])
-		wName := credentialText(win["name"])
-		pwID := credentialText(win["provider_window_id"])
+		wName := credentials.Text(win["name"])
+		pwID := credentials.Text(win["provider_window_id"])
 		wKey := pool.ClassifyWindowKey(period, wName, pwID)
 		if wKey == "" {
 			continue
@@ -518,8 +520,8 @@ func (a *App) observeCredentialWindowForecast(ctx context.Context, item credenti
 			}
 		}
 		resetAtMS := int64(0)
-		if resetText := strings.TrimSpace(credentialText(win["reset_at"])); resetText != "" {
-			if parsed, ok := parseDBTime(resetText); ok {
+		if resetText := strings.TrimSpace(credentials.Text(win["reset_at"])); resetText != "" {
+			if parsed, ok := core.ParseDBTime(resetText); ok {
 				resetAtMS = parsed.UnixMilli()
 			} else if rawNum, err := parseUnixFlexibleMS(resetText); err == nil {
 				resetAtMS = rawNum
@@ -538,13 +540,13 @@ func (a *App) observeCredentialWindowForecast(ctx context.Context, item credenti
 				if v, ok := planMapFloat64(curMap["estimated_cost_usd"]); ok {
 					curCost = v
 				}
-				if s := strings.TrimSpace(credentialText(curMap["from"])); s != "" {
-					if t, ok := parseDBTime(s); ok {
+				if s := strings.TrimSpace(credentials.Text(curMap["from"])); s != "" {
+					if t, ok := core.ParseDBTime(s); ok {
 						cycleStart = t.UnixMilli()
 					}
 				}
-				if s := strings.TrimSpace(credentialText(curMap["to"])); s != "" {
-					if t, ok := parseDBTime(s); ok {
+				if s := strings.TrimSpace(credentials.Text(curMap["to"])); s != "" {
+					if t, ok := core.ParseDBTime(s); ok {
 						cycleEnd = t.UnixMilli()
 					}
 				}
@@ -566,9 +568,9 @@ func (a *App) observeCredentialWindowForecast(ctx context.Context, item credenti
 		order = append(order, wKey)
 		byKey[wKey] = pool.ObservedWindow{
 			WindowKey:        wKey,
-			WindowLabel:      nonBlank(strings.TrimSpace(wName), wKey),
+			WindowLabel:      core.NonBlank(strings.TrimSpace(wName), wKey),
 			RemainingPercent: rem,
-			UsedPercent:      mathRound(100-rem, 4),
+			UsedPercent:      core.MathRound(100-rem, 4),
 			PeriodSeconds:    period,
 			CycleStartMS:     cycleStart,
 			CycleEndMS:       cycleEnd,
@@ -584,7 +586,7 @@ func (a *App) observeCredentialWindowForecast(ctx context.Context, item credenti
 	for _, k := range order {
 		obsList = append(obsList, byKey[k])
 	}
-	_ = a.observePoolResourceWindows(ctx, res, obsList, curCosts, prevCosts, observed)
+	_ = svc.observePoolResourceWindows(ctx, res, obsList, curCosts, prevCosts, observed)
 }
 
 func parseUnixFlexibleMS(raw string) (int64, error) {
@@ -617,7 +619,7 @@ type poolWindowDelta struct {
 	basis       string
 }
 
-func (a *App) computePoolWindowDeltas(ctx context.Context, record UsageRecord, cachedPrices *map[[2]string]ModelPrice) []poolWindowDelta {
+func (svc *Service) computePoolWindowDeltas(ctx context.Context, record core.UsageRecord, cachedPrices *map[[2]string]pricing.ModelPrice) []poolWindowDelta {
 	authIndex := ""
 	if record.AuthIndex != nil {
 		authIndex = strings.TrimSpace(*record.AuthIndex)
@@ -632,7 +634,7 @@ func (a *App) computePoolWindowDeltas(ctx context.Context, record UsageRecord, c
 	normProv := pool.NormalizeProviderName(provider)
 	candidateKey := pool.ResourceKeyForCredential(normProv, authIndex, "", "")
 
-	rows, err := a.readConn().QueryContext(ctx, `
+	rows, err := svc.rt.ReadConn().QueryContext(ctx, `
 		SELECT w.resource_key, w.window_key, w.remaining_percent, w.used_percent,
 		       w.cycle_start_ms, w.cycle_end_ms, w.current_cost_usd, w.previous_cost_usd
 		FROM pool_resource_windows w
@@ -666,11 +668,11 @@ func (a *App) computePoolWindowDeltas(ctx context.Context, record UsageRecord, c
 	if len(snaps) == 0 {
 		return nil
 	}
-	prices, err := a.loadPriceMapOnce(ctx, cachedPrices)
+	prices, err := svc.deps.Usage.LoadPriceMapOnce(ctx, cachedPrices)
 	if err != nil {
 		return nil
 	}
-	cost, unpriced := recordCost(record, prices)
+	cost, unpriced := pricing.RecordCost(record, prices)
 	if unpriced || cost <= 0 {
 		return nil
 	}
@@ -683,11 +685,11 @@ func (a *App) computePoolWindowDeltas(ctx context.Context, record UsageRecord, c
 		if s.endMS > 0 && tsMS >= s.endMS {
 			continue
 		}
-		nextCur := mathRound(s.cur+cost, 6)
+		nextCur := core.MathRound(s.cur+cost, 6)
 		totalUSD, basis := pool.EstimateWindowForecastUSD(s.used, nextCur, s.prev)
 		remUSD := pool.ForecastRemainingUSD(totalUSD, s.rem)
 		if totalUSD > 0 {
-			estRem := mathRound(math.Max(0, totalUSD-nextCur), 4)
+			estRem := core.MathRound(math.Max(0, totalUSD-nextCur), 4)
 			if estRem < remUSD {
 				remUSD = estRem
 			}
@@ -704,7 +706,7 @@ func (a *App) computePoolWindowDeltas(ctx context.Context, record UsageRecord, c
 	return deltas
 }
 
-func (a *App) applyPoolWindowDeltasTx(ctx context.Context, tx *sql.Tx, deltas []poolWindowDelta, nowStr string) {
+func (svc *Service) applyPoolWindowDeltasTx(ctx context.Context, tx *sql.Tx, deltas []poolWindowDelta, nowStr string) {
 	for _, d := range deltas {
 		if tx != nil {
 			_, _ = tx.ExecContext(ctx, `
@@ -713,7 +715,7 @@ func (a *App) applyPoolWindowDeltasTx(ctx context.Context, tx *sql.Tx, deltas []
 				WHERE resource_key = ? AND window_key = ?
 			`, d.nextCur, d.totalUSD, d.remUSD, d.basis, nowStr, d.resourceKey, d.windowKey)
 		} else {
-			_, _ = a.db.ExecContext(ctx, `
+			_, _ = svc.rt.DB.ExecContext(ctx, `
 				UPDATE pool_resource_windows
 				SET current_cost_usd = ?, forecast_total_usd = ?, forecast_remaining_usd = ?, forecast_basis = ?, updated_at = ?
 				WHERE resource_key = ? AND window_key = ?
@@ -722,17 +724,17 @@ func (a *App) applyPoolWindowDeltasTx(ctx context.Context, tx *sql.Tx, deltas []
 	}
 }
 
-func (a *App) buildPoolResourceViews(ctx context.Context) ([]PoolResourceView, error) {
-	_, resources, err := a.loadPoolResourcesMap(ctx)
+func (svc *Service) buildPoolResourceViews(ctx context.Context) ([]PoolResourceView, error) {
+	_, resources, err := svc.loadPoolResourcesMap(ctx)
 	if err != nil {
 		return nil, err
 	}
-	windowsByRes, _, err := a.loadPoolResourceWindowsMap(ctx)
+	windowsByRes, _, err := svc.loadPoolResourceWindowsMap(ctx)
 	if err != nil {
 		return nil, err
 	}
 	allocatedByKey := map[string]float64{}
-	rows, err := a.readConn().QueryContext(ctx, `
+	rows, err := svc.rt.ReadConn().QueryContext(ctx, `
 		SELECT resource_key, COALESCE(SUM(resource_share_percent), 0)
 		FROM plans
 		WHERE enabled = 1
@@ -745,7 +747,7 @@ func (a *App) buildPoolResourceViews(ctx context.Context) ([]PoolResourceView, e
 		var key string
 		var sum float64
 		if err := rows.Scan(&key, &sum); err == nil {
-			allocatedByKey[key] = mathRound(sum, 2)
+			allocatedByKey[key] = core.MathRound(sum, 2)
 		}
 	}
 	rows.Close()
@@ -780,10 +782,10 @@ func (a *App) buildPoolResourceViews(ctx context.Context) ([]PoolResourceView, e
 			Capabilities:          r.Capabilities,
 			Metadata:              r.Metadata,
 			AllocatedSharePercent: alloc,
-			AvailableSharePercent: mathRound(math.Max(0, 100-alloc), 2),
+			AvailableSharePercent: core.MathRound(math.Max(0, 100-alloc), 2),
 			Windows:               wins,
-			LastSyncedAt:          apiDateTime(r.LastSyncedAt),
-			UpdatedAt:             apiDateTime(r.UpdatedAt),
+			LastSyncedAt:          core.APIDateTime(r.LastSyncedAt),
+			UpdatedAt:             core.APIDateTime(r.UpdatedAt),
 		})
 	}
 	return views, nil
@@ -804,33 +806,33 @@ func windowSortOrder(key string) int {
 	}
 }
 
-func (a *App) handlePool(w http.ResponseWriter, r *http.Request) error {
-	if _, err := a.adminUser(r.Context(), r); err != nil {
+func (svc *Service) handlePool(w http.ResponseWriter, r *http.Request) error {
+	if _, err := svc.rt.AdminUser(r.Context(), r); err != nil {
 		return err
 	}
 	path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/pool"), "/")
 	switch path {
 	case "resources":
-		if err := requireMethod(r, http.MethodGet); err != nil {
+		if err := core.RequireMethod(r, http.MethodGet); err != nil {
 			return err
 		}
 		if r.URL.Query().Get("sync") == "1" || r.URL.Query().Get("sync") == "true" {
-			_, _ = a.syncPoolResources(r.Context())
+			_, _ = svc.syncPoolResources(r.Context())
 		}
-		views, err := a.buildPoolResourceViews(r.Context())
+		views, err := svc.buildPoolResourceViews(r.Context())
 		if err != nil {
 			return err
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"resources": views})
+		core.WriteJSON(w, http.StatusOK, map[string]any{"resources": views})
 		return nil
 	case "sync":
-		if err := requireMethod(r, http.MethodPost); err != nil {
+		if err := core.RequireMethod(r, http.MethodPost); err != nil {
 			return err
 		}
-		if _, err := a.syncPoolResources(r.Context()); err != nil {
+		if _, err := svc.syncPoolResources(r.Context()); err != nil {
 			return err
 		}
-		views, err := a.buildPoolResourceViews(r.Context())
+		views, err := svc.buildPoolResourceViews(r.Context())
 		if err != nil {
 			return err
 		}
@@ -845,8 +847,8 @@ func (a *App) handlePool(w http.ResponseWriter, r *http.Request) error {
 				provCount++
 			}
 		}
-		writeJSON(w, http.StatusOK, PoolSyncResult{
-			SyncedAt:        apiDateTime(time.Now()),
+		core.WriteJSON(w, http.StatusOK, PoolSyncResult{
+			SyncedAt:        core.APIDateTime(time.Now()),
 			TotalCount:      credCount + provCount,
 			CredentialCount: credCount,
 			ProviderCount:   provCount,
@@ -854,6 +856,6 @@ func (a *App) handlePool(w http.ResponseWriter, r *http.Request) error {
 		})
 		return nil
 	default:
-		return notFoundError("Not Found")
+		return core.NotFoundError("Not Found")
 	}
 }
