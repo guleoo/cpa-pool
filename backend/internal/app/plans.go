@@ -723,7 +723,7 @@ func (a *App) reconcileAllPlans(ctx context.Context, forceNoTolerance bool, reas
 }
 
 func (a *App) refreshResourceWindowsIfNeeded(ctx context.Context) {
-	if a.poolGW == nil {
+	if a.runtime().PoolGW == nil {
 		cfg, err := a.loadConfig(ctx)
 		if err != nil || strings.TrimSpace(cfg.Collector.ManagementKey) == "" {
 			return

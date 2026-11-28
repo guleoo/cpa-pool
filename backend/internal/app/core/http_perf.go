@@ -1,4 +1,4 @@
-package app
+package core
 
 import (
 	"bytes"
@@ -35,7 +35,7 @@ func clientAcceptsGzip(r *http.Request) bool {
 	return strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip")
 }
 
-func withCompression(next http.Handler) http.Handler {
+func WithCompression(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !clientAcceptsGzip(r) {
 			next.ServeHTTP(w, r)
@@ -130,7 +130,7 @@ func (w *gzipResponseWriter) flushDecision(eof bool) error {
 		w.compress = true
 		header.Del("Content-Length")
 		header.Set("Content-Encoding", "gzip")
-		appendVary(header, "Accept-Encoding")
+		AppendVary(header, "Accept-Encoding")
 		w.ResponseWriter.WriteHeader(w.status)
 		gz := gzipWriterPool.Get().(*gzip.Writer)
 		gz.Reset(w.ResponseWriter)
@@ -145,7 +145,7 @@ func (w *gzipResponseWriter) flushDecision(eof bool) error {
 
 	w.compress = false
 	if header.Get("Content-Encoding") == "" && isCompressibleContentType(header.Get("Content-Type")) {
-		appendVary(header, "Accept-Encoding")
+		AppendVary(header, "Accept-Encoding")
 	}
 	w.ResponseWriter.WriteHeader(w.status)
 	if w.buf.Len() > 0 {
@@ -176,7 +176,7 @@ func isCompressibleContentType(contentType string) bool {
 	}
 }
 
-func appendVary(header http.Header, token string) {
+func AppendVary(header http.Header, token string) {
 	for _, existing := range header.Values("Vary") {
 		for _, part := range strings.Split(existing, ",") {
 			if strings.EqualFold(strings.TrimSpace(part), token) {
@@ -226,12 +226,12 @@ func contentTypeForPath(name string) string {
 
 var staticETagCache sync.Map // key -> etag string
 
-func computeContentETag(data []byte) string {
+func ComputeContentETag(data []byte) string {
 	sum := sha256.Sum256(data)
 	return `"` + hex.EncodeToString(sum[:12]) + `"`
 }
 
-func etagMatches(ifNoneMatch, etag string) bool {
+func ETagMatches(ifNoneMatch, etag string) bool {
 	if strings.TrimSpace(ifNoneMatch) == "" || etag == "" {
 		return false
 	}
@@ -248,7 +248,7 @@ func etagMatches(ifNoneMatch, etag string) bool {
 	return false
 }
 
-func serveExternalStaticFile(w http.ResponseWriter, r *http.Request, fullPath, relPath string) {
+func ServeExternalStaticFile(w http.ResponseWriter, r *http.Request, fullPath, relPath string) {
 	setStaticCacheHeaders(w, r, relPath)
 	if relPath == "index.html" {
 		if info, err := os.Stat(fullPath); err == nil {
@@ -257,12 +257,12 @@ func serveExternalStaticFile(w http.ResponseWriter, r *http.Request, fullPath, r
 			if cached, ok := staticETagCache.Load(key); ok {
 				etag = cached.(string)
 			} else if raw, err := os.ReadFile(fullPath); err == nil {
-				etag = computeContentETag(raw)
+				etag = ComputeContentETag(raw)
 				staticETagCache.Store(key, etag)
 			}
 			if etag != "" {
 				w.Header().Set("ETag", etag)
-				if etagMatches(r.Header.Get("If-None-Match"), etag) {
+				if ETagMatches(r.Header.Get("If-None-Match"), etag) {
 					w.WriteHeader(http.StatusNotModified)
 					return
 				}
@@ -276,7 +276,7 @@ func serveExternalStaticFile(w http.ResponseWriter, r *http.Request, fullPath, r
 				w.Header().Set("Content-Type", ct)
 			}
 			w.Header().Set("Content-Encoding", "gzip")
-			appendVary(w.Header(), "Accept-Encoding")
+			AppendVary(w.Header(), "Accept-Encoding")
 			http.ServeFile(w, r, gzPath)
 			return
 		}
@@ -284,13 +284,13 @@ func serveExternalStaticFile(w http.ResponseWriter, r *http.Request, fullPath, r
 	http.ServeFile(w, r, fullPath)
 }
 
-func serveEmbeddedStaticFile(w http.ResponseWriter, r *http.Request, filesystem fs.FS, name string) error {
+func ServeEmbeddedStaticFile(w http.ResponseWriter, r *http.Request, filesystem fs.FS, name string) error {
 	setStaticCacheHeaders(w, r, name)
 	if name == "index.html" {
 		if raw, err := fs.ReadFile(filesystem, name); err == nil {
-			etag := computeContentETag(raw)
+			etag := ComputeContentETag(raw)
 			w.Header().Set("ETag", etag)
-			if etagMatches(r.Header.Get("If-None-Match"), etag) {
+			if ETagMatches(r.Header.Get("If-None-Match"), etag) {
 				w.WriteHeader(http.StatusNotModified)
 				return nil
 			}
@@ -305,7 +305,7 @@ func serveEmbeddedStaticFile(w http.ResponseWriter, r *http.Request, filesystem 
 				w.Header().Set("Content-Type", ct)
 			}
 			w.Header().Set("Content-Encoding", "gzip")
-			appendVary(w.Header(), "Accept-Encoding")
+			AppendVary(w.Header(), "Accept-Encoding")
 			target = gzName
 		}
 	}
@@ -331,25 +331,25 @@ func serveEmbeddedStaticFile(w http.ResponseWriter, r *http.Request, filesystem 
 	return nil
 }
 
-// checkUsageETag computes a fast O(1) weak ETag for polling endpoints (dashboard/records).
+// CheckUsageETag computes a fast O(1) weak ETag for polling endpoints (dashboard/records).
 // Returns true if 304 Not Modified was written and the handler should return early.
-func (a *App) checkUsageETag(ctx context.Context, w http.ResponseWriter, r *http.Request, kind string, user *AuthUser, scope usageAccessScope, realtime bool) bool {
+func (rt *Runtime) CheckUsageETag(ctx context.Context, w http.ResponseWriter, r *http.Request, kind string, user *AuthUser, isAdmin bool, realtime bool) bool {
 	var maxID int64
-	_ = a.readConn().QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM usage_records`).Scan(&maxID)
-	now := time.Now().In(appTimeLocation)
+	_ = rt.ReadConn().QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM usage_records`).Scan(&maxID)
+	now := time.Now().In(TimeLocation)
 	day := now.Format("2006-01-02")
 	var minuteBucket int64
 	if realtime {
 		minuteBucket = now.Unix() / 60
 	}
-	raw := fmt.Sprintf("%s|%d|%t|%s|%d|%d|%s|%d", kind, user.ID, scope.IsAdmin, r.URL.RawQuery, a.usageRev.Load(), maxID, day, minuteBucket)
+	raw := fmt.Sprintf("%s|%d|%t|%s|%d|%d|%s|%d", kind, user.ID, isAdmin, r.URL.RawQuery, rt.usageRev.Load(), maxID, day, minuteBucket)
 	sum := sha256.Sum256([]byte(raw))
 	etag := `W/"` + hex.EncodeToString(sum[:12]) + `"`
 	w.Header().Set("Cache-Control", "no-cache")
-	appendVary(w.Header(), "Cookie")
-	appendVary(w.Header(), "Accept-Encoding")
+	AppendVary(w.Header(), "Cookie")
+	AppendVary(w.Header(), "Accept-Encoding")
 	w.Header().Set("ETag", etag)
-	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+	if ETagMatches(r.Header.Get("If-None-Match"), etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return true
 	}

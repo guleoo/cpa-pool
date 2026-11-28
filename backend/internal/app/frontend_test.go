@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"cpa-pool/backend/internal/app/core"
 )
 
 func TestDetectRepoRootFromPrefersProjectAncestor(t *testing.T) {
@@ -44,10 +46,10 @@ func TestDetectRepoRootFromFallsBackToExecutableDir(t *testing.T) {
 }
 
 func TestHandleSPAServesEmbeddedFrontendAsset(t *testing.T) {
-	app := &App{frontendFS: fstest.MapFS{
+	app := &App{rt: &core.Runtime{FrontendFS: fstest.MapFS{
 		"index.html":    &fstest.MapFile{Data: []byte("<html>embedded</html>")},
 		"assets/app.js": &fstest.MapFile{Data: []byte("console.log('embedded')")},
-	}}
+	}}}
 
 	req := httptest.NewRequest("GET", "http://example.com/assets/app.js", nil)
 	recorder := httptest.NewRecorder()
@@ -60,9 +62,9 @@ func TestHandleSPAServesEmbeddedFrontendAsset(t *testing.T) {
 }
 
 func TestHandleSPAFallsBackToEmbeddedIndex(t *testing.T) {
-	app := &App{frontendFS: fstest.MapFS{
+	app := &App{rt: &core.Runtime{FrontendFS: fstest.MapFS{
 		"index.html": &fstest.MapFile{Data: []byte("<html>embedded index</html>")},
-	}}
+	}}}
 
 	req := httptest.NewRequest("GET", "http://example.com/settings/account", nil)
 	recorder := httptest.NewRecorder()
@@ -79,13 +81,13 @@ func TestHandleSPAFrontendDistOverrideUsesExternalFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(distDir, "index.html"), []byte("<html>external</html>"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	app := &App{
-		frontendDist: distDir,
-		frontendEnv:  true,
-		frontendFS: fstest.MapFS{
+	app := &App{rt: &core.Runtime{
+		FrontendDist: distDir,
+		FrontendEnv:  true,
+		FrontendFS: fstest.MapFS{
 			"index.html": &fstest.MapFile{Data: []byte("<html>embedded</html>")},
 		},
-	}
+	}}
 
 	req := httptest.NewRequest("GET", "http://example.com/", nil)
 	recorder := httptest.NewRecorder()

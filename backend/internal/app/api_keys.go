@@ -198,8 +198,8 @@ func (a *App) updateCurrentUserAPIKey(ctx context.Context, user *AuthUser, apiKe
 
 // Only remote operations are performed here: the caller may own the sole DB connection.
 func (a *App) removeRemoteAPIKeyForMutation(ctx context.Context, cfg AppConfig, hash string) (func(context.Context) error, error) {
-	a.remoteKeysMu.Lock()
-	defer a.remoteKeysMu.Unlock()
+	a.runtime().RemoteKeysMu.Lock()
+	defer a.runtime().RemoteKeysMu.Unlock()
 	keys, err := a.remoteAPIKeys(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -214,8 +214,8 @@ func (a *App) removeRemoteAPIKeyForMutation(ctx context.Context, cfg AppConfig, 
 		return nil, nil
 	}
 	undo := func(rollbackCtx context.Context) error {
-		a.remoteKeysMu.Lock()
-		defer a.remoteKeysMu.Unlock()
+		a.runtime().RemoteKeysMu.Lock()
+		defer a.runtime().RemoteKeysMu.Unlock()
 		return a.putRemoteAPIKeys(rollbackCtx, cfg, keys)
 	}
 	return undo, a.putRemoteAPIKeys(ctx, cfg, next)

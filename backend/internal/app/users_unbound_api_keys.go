@@ -81,9 +81,9 @@ func (a *App) unboundAPIKeys(ctx context.Context) ([]unboundAPIKeySummary, error
 		return nil, err
 	}
 	// No DB access or usageMu while waiting for remoteKeysMu or the network.
-	a.remoteKeysMu.Lock()
+	a.runtime().RemoteKeysMu.Lock()
 	keys, err := a.strictUnboundRemoteAPIKeys(ctx, cfg)
-	a.remoteKeysMu.Unlock()
+	a.runtime().RemoteKeysMu.Unlock()
 	if err != nil {
 		return nil, err
 	}
@@ -187,8 +187,8 @@ func (a *App) deleteUnboundAPIKey(ctx context.Context, hash string) error {
 	if protected[hash] {
 		return conflictError("API KEY 已绑定用户或属于已绑定密钥的轮换记录，不能在此删除")
 	}
-	a.remoteKeysMu.Lock()
-	defer a.remoteKeysMu.Unlock()
+	a.runtime().RemoteKeysMu.Lock()
+	defer a.runtime().RemoteKeysMu.Unlock()
 	syncCtx, cancel := context.WithTimeout(ctx, apiKeySyncTimeout)
 	defer cancel()
 	keys, err := a.strictUnboundRemoteAPIKeys(syncCtx, cfg)
@@ -348,11 +348,11 @@ func (a *App) bindUnboundAPIKey(ctx context.Context, hash string, payload unboun
 	// Read current native keys under the sync lock, but release it before the
 	// upsert's DB transaction. usageMu still excludes concurrent Helper binds,
 	// rotations, ingestion and unbound-key deletions throughout the operation.
-	a.remoteKeysMu.Lock()
+	a.runtime().RemoteKeysMu.Lock()
 	syncCtx, cancel := context.WithTimeout(ctx, apiKeySyncTimeout)
 	keys, err := a.strictUnboundRemoteAPIKeys(syncCtx, cfg)
 	cancel()
-	a.remoteKeysMu.Unlock()
+	a.runtime().RemoteKeysMu.Unlock()
 	if err != nil {
 		return err
 	}

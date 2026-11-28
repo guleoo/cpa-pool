@@ -44,9 +44,9 @@ func (a *App) currentPriceSyncModels(ctx context.Context) ([]ModelPriceCatalogIt
 	if err != nil {
 		return nil, err
 	}
-	a.remoteKeysMu.Lock()
+	a.runtime().RemoteKeysMu.Lock()
 	keys, err := a.strictUnboundRemoteAPIKeys(ctx, cfg)
-	a.remoteKeysMu.Unlock()
+	a.runtime().RemoteKeysMu.Unlock()
 	if err != nil {
 		return nil, err
 	}

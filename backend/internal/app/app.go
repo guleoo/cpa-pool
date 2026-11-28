@@ -1,56 +1,46 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"io/fs"
-	"log"
-	"math"
 	"net/http"
 	"net/url"
 	"os"
-	slashpath "path"
 	"path/filepath"
-	"reflect"
-	"sort"
-	"strconv"
-	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
+	"cpa-pool/backend/internal/app/core"
 	"cpa-pool/backend/internal/app/web"
-	"cpa-pool/backend/internal/platform/cpahttp"
 	"cpa-pool/backend/internal/pool"
 	"cpa-pool/backend/internal/security"
-	backendMigrations "cpa-pool/backend/migrations"
-	"github.com/pressly/goose/v3"
+
 	"github.com/robfig/cron/v3"
-	_ "modernc.org/sqlite"
 )
 
-const (
-	defaultCPAURL = "http://127.0.0.1:8317"
-)
+const defaultCPAURL = core.DefaultCPAURL
 
-var appTimeLocation = time.FixedZone("Asia/Shanghai", 8*60*60)
+var appTimeLocation = core.TimeLocation
+
+// Re-export shared core types for backward compatibility across package callers and tests.
+type (
+	AppError           = core.AppError
+	AuthUser           = core.AuthUser
+	CollectorConfig    = core.CollectorConfig
+	LiteLLMProxyConfig = core.LiteLLMProxyConfig
+	AppConfig          = core.AppConfig
+)
 
 type App struct {
+	rt *core.Runtime
+
 	credentialAliases credentialAliasCache
 	usageMu           sync.RWMutex
 	snapshotMu        sync.Mutex
-	remoteKeysMu      sync.Mutex
 	providerMu        sync.Mutex
 	credentialsMu     sync.Mutex
-	cfgCacheMu        sync.RWMutex
-	cfgCached         AppConfig
-	cfgCachedAt       time.Time
-	cfgHasCache       bool
 	routerCacheMu     sync.RWMutex
 	routerCache       *cachedRouterSnapshot
 	routerCacheGen    uint64
@@ -58,71 +48,38 @@ type App struct {
 	routerPushCh      chan struct{}
 	routerPushCancel  context.CancelFunc
 	routerPushWG      sync.WaitGroup
-	cpaVersionMu      sync.RWMutex
-	cpaVersion        string
-	cpaVersionTarget  string
-	cpaVersionAt      time.Time
-	usageRev          atomic.Uint64
-	keyQuotas         *APIKeyQuotaRunner
-	snapshots         *UsageSnapshotRunner
-	db                *sql.DB
-	readDB            *sql.DB
-	dbPath            string
-	repoRoot          string
-	dataDir           string
-	frontendDist      string
-	frontendFS        fs.FS
-	frontendEnv       bool
-	collector         *CollectorRunner
-	inspection        *AccountInspectionRunner
-	plans             *PlanRunner
-	poolReg           *pool.AdapterRegistry
-	poolGW            pool.CPAGateway
+
+	db       *sql.DB
+	dbPath   string
+	repoRoot string
+	dataDir  string
+
+	keyQuotas  *APIKeyQuotaRunner
+	snapshots  *UsageSnapshotRunner
+	collector  *CollectorRunner
+	inspection *AccountInspectionRunner
+	plans      *PlanRunner
+}
+
+func (a *App) runtime() *core.Runtime {
+	if a.rt == nil {
+		a.rt = &core.Runtime{
+			DB:       a.db,
+			DBPath:   a.dbPath,
+			RepoRoot: a.repoRoot,
+			DataDir:  a.dataDir,
+			PoolReg:  pool.NewDefaultRegistry(),
+		}
+	}
+	return a.rt
 }
 
 func (a *App) readConn() *sql.DB {
-	if a.readDB != nil {
-		return a.readDB
-	}
-	return a.db
+	return a.runtime().ReadConn()
 }
 
 func (a *App) bumpUsageRev() {
-	a.usageRev.Add(1)
-}
-
-type AppError struct {
-	Code    string
-	Message string
-	Status  int
-}
-
-func (e *AppError) Error() string {
-	return e.Message
-}
-
-func appError(code string, status int, message string) *AppError {
-	return &AppError{Code: code, Status: status, Message: message}
-}
-
-func authenticationError(message string) *AppError {
-	return appError("authentication_failed", http.StatusUnauthorized, message)
-}
-
-func forbiddenError(message string) *AppError {
-	return appError("forbidden", http.StatusForbidden, message)
-}
-
-func notFoundError(message string) *AppError {
-	return appError("not_found", http.StatusNotFound, message)
-}
-
-func conflictError(message string) *AppError {
-	return appError("conflict", http.StatusConflict, message)
-}
-
-func validationError(message string) *AppError {
-	return appError("validation_error", http.StatusUnprocessableEntity, message)
+	a.runtime().BumpUsageRev()
 }
 
 func New() (*App, error) {
@@ -136,52 +93,69 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	paths, err := resolveRuntimePaths()
+	paths, err := core.ResolveRuntimePaths()
 	if err != nil {
 		return nil, err
 	}
 	if options.RequireReady && !options.Migrate {
-		if _, err := checkStartupPaths(ctx, paths); err != nil {
+		if _, err := core.CheckStartupPaths(ctx, paths); err != nil {
 			return nil, err
 		}
 	}
-	db, err := openRuntimeDB(paths, false)
+	db, err := core.OpenRuntimeDB(paths, false)
 	if err != nil {
 		return nil, err
 	}
 
-	frontendDist, frontendEnv := frontendDistDir(paths.RepoRoot)
+	frontendDist, frontendEnv := core.FrontendDistDir(paths.RepoRoot)
 	frontendFS, _ := web.DistFS()
-	app := &App{
-		db:           db,
-		dbPath:       paths.DBPath,
-		repoRoot:     paths.RepoRoot,
-		dataDir:      paths.DataDir,
-		frontendDist: frontendDist,
-		frontendFS:   frontendFS,
-		frontendEnv:  frontendEnv,
-		poolReg:      pool.NewDefaultRegistry(),
+	rt := &core.Runtime{
+		DB:           db,
+		DBPath:       paths.DBPath,
+		RepoRoot:     paths.RepoRoot,
+		DataDir:      paths.DataDir,
+		FrontendDist: frontendDist,
+		FrontendFS:   frontendFS,
+		FrontendEnv:  frontendEnv,
+		PoolReg:      pool.NewDefaultRegistry(),
 	}
+	app := &App{
+		rt:       rt,
+		db:       db,
+		dbPath:   paths.DBPath,
+		repoRoot: paths.RepoRoot,
+		dataDir:  paths.DataDir,
+	}
+	rt.OnConfigSaved = func() {
+		if app.collector != nil {
+			app.collector.signalPending()
+		}
+	}
+	rt.OnRouterInvalidate = func() {
+		app.invalidateRouterSnapshotCache()
+	}
+	rt.OnRouterDirty = func(c context.Context) {
+		app.bumpRouterRulesAndPushAsync(c)
+	}
+	rt.ParseAuthFiles = parseRawAuthFilesPayload
+
 	if options.Migrate {
-		if err := app.runMigrations(ctx); err != nil {
+		if err := rt.RunMigrations(ctx); err != nil {
 			db.Close()
 			return nil, err
 		}
 	}
 	if options.RequireReady {
-		if _, err := checkDatabaseReady(ctx, db, paths.DBPath); err != nil {
+		if _, err := core.CheckDatabaseReady(ctx, db, paths.DBPath); err != nil {
 			db.Close()
 			return nil, err
 		}
 	}
-	if readDB, readErr := openRuntimeDB(paths, true); readErr == nil {
-		app.readDB = readDB
+	if readDB, readErr := core.OpenRuntimeDB(paths, true); readErr == nil {
+		rt.ReadDB = readDB
 	}
-	if _, err := app.loadConfig(ctx); err != nil {
-		if app.readDB != nil {
-			app.readDB.Close()
-		}
-		db.Close()
+	if _, err := rt.LoadConfig(ctx); err != nil {
+		rt.CloseDB()
 		return nil, err
 	}
 	if options.StartBackground {
@@ -221,75 +195,11 @@ func (a *App) Close() {
 		a.collector.Stop()
 	}
 	a.credentialAliases.close()
-	if a.readDB != nil {
-		a.readDB.Close()
-	}
-	if a.db != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_, _ = a.db.ExecContext(ctx, `PRAGMA optimize`)
-		cancel()
+	if a.rt != nil {
+		a.rt.CloseDB()
+	} else if a.db != nil {
 		a.db.Close()
 	}
-}
-
-func detectRepoRoot() (string, error) {
-	if root := envWithFallbacks("CPA_POOL_REPO_ROOT", "CPA_HELPER_NEXT_REPO_ROOT", "CPA_HELPER_REPO_ROOT"); root != "" {
-		return filepath.Abs(root)
-	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return "", err
-	}
-	executablePath, _ := os.Executable()
-	return detectRepoRootFrom(cwd, executablePath)
-}
-
-func detectRepoRootFrom(cwd, executablePath string) (string, error) {
-	if root, ok := findProjectRoot(cwd); ok {
-		return root, nil
-	}
-	if executablePath != "" {
-		executableDir := filepath.Dir(executablePath)
-		if root, ok := findProjectRoot(executableDir); ok {
-			return root, nil
-		}
-		return filepath.Abs(executableDir)
-	}
-	return filepath.Abs(cwd)
-}
-
-func findProjectRoot(start string) (string, bool) {
-	current, err := filepath.Abs(start)
-	if err != nil {
-		return "", false
-	}
-	for {
-		if isProjectRoot(current) {
-			return current, true
-		}
-		parent := filepath.Dir(current)
-		if parent == current {
-			return "", false
-		}
-		current = parent
-	}
-}
-
-func isProjectRoot(path string) bool {
-	if _, err := os.Stat(filepath.Join(path, "frontend")); err != nil {
-		return false
-	}
-	if _, err := os.Stat(filepath.Join(path, "backend")); err != nil {
-		return false
-	}
-	return true
-}
-
-func frontendDistDir(repoRoot string) (string, bool) {
-	if value := envWithFallbacks("CPA_POOL_FRONTEND_DIST", "CPA_HELPER_NEXT_FRONTEND_DIST", "CPA_HELPER_FRONTEND_DIST"); value != "" {
-		return value, true
-	}
-	return filepath.Join(repoRoot, "frontend", "dist"), false
 }
 
 func (a *App) Routes() http.Handler {
@@ -317,7 +227,6 @@ func (a *App) Routes() http.Handler {
 		})
 		return nil
 	}))
-
 	mux.HandleFunc("/api/auth/", a.wrap(a.handleAuth))
 	mux.HandleFunc("/api/settings", a.wrap(a.handleSettings))
 	mux.HandleFunc("GET /api/settings/ui", a.wrap(a.handleUISettings))
@@ -344,107 +253,26 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("/api/plans/", a.wrap(a.handlePlans))
 	mux.HandleFunc("/api/internal/router-rules", a.wrap(a.handleInternalRouterRules))
 	mux.HandleFunc("/", a.wrap(a.handleSPA))
-	return withCompression(withCORS(mux))
+	return core.WithCompression(core.WithCORS(mux))
 }
 
-type handlerFunc func(http.ResponseWriter, *http.Request) error
+type handlerFunc = core.HandlerFunc
 
-func (a *App) wrap(fn handlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				log.Printf("panic handling %s %s: %v", r.Method, r.URL.Path, recovered)
-				writeAppError(w, appError("app_error", http.StatusInternalServerError, "服务器内部错误"))
-			}
-		}()
-		if err := fn(w, r); err != nil {
-			var appErr *AppError
-			if errors.As(err, &appErr) {
-				writeAppError(w, appErr)
-				return
-			}
-			log.Printf("request failed %s %s: %v", r.Method, r.URL.Path, err)
-			writeAppError(w, appError("app_error", http.StatusInternalServerError, "服务器内部错误"))
-		}
-	}
-}
-
-func withCORS(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := r.Header.Get("Origin")
-		if origin == "http://127.0.0.1:5173" || origin == "http://localhost:5173" {
-			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Vary", "Origin")
-		}
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Management-Key")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-func writeJSON(w http.ResponseWriter, status int, value any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	encoder := json.NewEncoder(w)
-	encoder.SetEscapeHTML(false)
-	_ = encoder.Encode(apiJSONValue(value))
-}
-
-func writeNoContent(w http.ResponseWriter) {
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func writeAppError(w http.ResponseWriter, err *AppError) {
-	if err.Status == 0 {
-		err.Status = http.StatusBadRequest
-	}
-	writeJSON(w, err.Status, map[string]any{
-		"detail": map[string]string{
-			"code":    err.Code,
-			"message": err.Message,
-		},
-	})
-}
-
-func decodeJSON(r *http.Request, target any) error {
-	defer r.Body.Close()
-	decoder := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
-	if err := decoder.Decode(target); err != nil {
-		return validationError("请求体不是有效 JSON")
-	}
-	return nil
-}
-
-func methodNotAllowed() error {
-	return appError("method_not_allowed", http.StatusMethodNotAllowed, "Method Not Allowed")
-}
-
-func requireMethod(r *http.Request, methods ...string) error {
-	for _, method := range methods {
-		if r.Method == method {
-			return nil
-		}
-	}
-	return methodNotAllowed()
-}
+func (a *App) wrap(fn handlerFunc) http.HandlerFunc { return core.Wrap(fn) }
 
 func (a *App) handleSPA(w http.ResponseWriter, r *http.Request) error {
-	if strings.HasPrefix(r.URL.Path, "/api/") {
+	if len(r.URL.Path) >= 5 && r.URL.Path[:5] == "/api/" {
 		return notFoundError("Not Found")
 	}
-	if a.frontendEnv {
+	rt := a.runtime()
+	if rt.FrontendEnv {
 		served, err := a.serveExternalSPA(w, r)
 		if err != nil || served {
 			return err
 		}
 		return a.serveFrontendNotBuilt(w)
 	}
-	if a.frontendFS != nil {
+	if rt.FrontendFS != nil {
 		served, err := a.serveEmbeddedSPA(w, r)
 		if err != nil || served {
 			return err
@@ -458,47 +286,37 @@ func (a *App) handleSPA(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (a *App) serveExternalSPA(w http.ResponseWriter, r *http.Request) (bool, error) {
-	requested := cleanSPAPath(r.URL.Path)
+	rt := a.runtime()
+	requested := core.CleanSPAPath(r.URL.Path)
 	if requested != "" {
-		staticPath := filepath.Join(a.frontendDist, filepath.FromSlash(requested))
-		if insideDir(a.frontendDist, staticPath) {
+		staticPath := filepath.Join(rt.FrontendDist, filepath.FromSlash(requested))
+		if core.InsideDir(rt.FrontendDist, staticPath) {
 			if info, err := os.Stat(staticPath); err == nil && !info.IsDir() {
-				serveExternalStaticFile(w, r, staticPath, requested)
+				core.ServeExternalStaticFile(w, r, staticPath, requested)
 				return true, nil
 			}
 		}
 	}
-	indexPath := filepath.Join(a.frontendDist, "index.html")
+	indexPath := filepath.Join(rt.FrontendDist, "index.html")
 	if _, err := os.Stat(indexPath); err == nil {
-		serveExternalStaticFile(w, r, indexPath, "index.html")
+		core.ServeExternalStaticFile(w, r, indexPath, "index.html")
 		return true, nil
 	}
 	return false, nil
 }
 
 func (a *App) serveEmbeddedSPA(w http.ResponseWriter, r *http.Request) (bool, error) {
-	requested := cleanSPAPath(r.URL.Path)
+	rt := a.runtime()
+	requested := core.CleanSPAPath(r.URL.Path)
 	if requested != "" && fs.ValidPath(requested) {
-		if info, err := fs.Stat(a.frontendFS, requested); err == nil && !info.IsDir() {
-			return true, serveFSFile(w, r, a.frontendFS, requested)
+		if info, err := fs.Stat(rt.FrontendFS, requested); err == nil && !info.IsDir() {
+			return true, core.ServeEmbeddedStaticFile(w, r, rt.FrontendFS, requested)
 		}
 	}
-	if _, err := fs.Stat(a.frontendFS, "index.html"); err == nil {
-		return true, serveFSFile(w, r, a.frontendFS, "index.html")
+	if _, err := fs.Stat(rt.FrontendFS, "index.html"); err == nil {
+		return true, core.ServeEmbeddedStaticFile(w, r, rt.FrontendFS, "index.html")
 	}
 	return false, nil
-}
-
-func cleanSPAPath(requestPath string) string {
-	cleaned := slashpath.Clean("/" + strings.TrimPrefix(requestPath, "/"))
-	if cleaned == "/" {
-		return ""
-	}
-	return strings.TrimPrefix(cleaned, "/")
-}
-
-func serveFSFile(w http.ResponseWriter, r *http.Request, filesystem fs.FS, name string) error {
-	return serveEmbeddedStaticFile(w, r, filesystem, name)
 }
 
 func (a *App) serveFrontendNotBuilt(w http.ResponseWriter) error {
@@ -506,636 +324,115 @@ func (a *App) serveFrontendNotBuilt(w http.ResponseWriter) error {
 	return nil
 }
 
-func insideDir(base, target string) bool {
-	baseAbs, err := filepath.Abs(base)
-	if err != nil {
-		return false
-	}
-	targetAbs, err := filepath.Abs(target)
-	if err != nil {
-		return false
-	}
-	rel, err := filepath.Rel(baseAbs, targetAbs)
-	return err == nil && rel != "." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".."
+// Transitional delegation helpers into core.Runtime while domain modules are extracted.
+func (a *App) invalidateConfigCache()                         { a.runtime().InvalidateConfigCache() }
+func (a *App) loadConfig(ctx context.Context) (AppConfig, error) { return a.runtime().LoadConfig(ctx) }
+func (a *App) saveConfig(ctx context.Context, cfg AppConfig) error { return a.runtime().SaveConfig(ctx, cfg) }
+func (a *App) runMigrations(ctx context.Context) error        { return a.runtime().RunMigrations(ctx) }
+func (a *App) currentUser(ctx context.Context, r *http.Request) (*AuthUser, error) { return a.runtime().CurrentUser(ctx, r) }
+func (a *App) readyUser(ctx context.Context, r *http.Request) (*AuthUser, error)   { return a.runtime().ReadyUser(ctx, r) }
+func (a *App) adminUser(ctx context.Context, r *http.Request) (*AuthUser, error)   { return a.runtime().AdminUser(ctx, r) }
+func (a *App) cpaManagementRequest(ctx context.Context, method, path string, query url.Values, body any) (*http.Response, []byte, error) {
+	return a.runtime().CPAManagementRequest(ctx, method, path, query, body)
+}
+func (a *App) cpaManagementRawRequest(ctx context.Context, method, path string, query url.Values, body io.Reader, contentType string) (*http.Response, []byte, error) {
+	return a.runtime().CPAManagementRawRequest(ctx, method, path, query, body, contentType)
+}
+func (a *App) recordCPAVersion(targetURL string, resp *http.Response) string { return a.runtime().RecordCPAVersion(targetURL, resp) }
+func (a *App) clearCPAVersionCache()                                         { a.runtime().ClearCPAVersionCache() }
+func (a *App) resolveCPAVersion(ctx context.Context, cfg AppConfig, forceRefresh bool) string {
+	return a.runtime().ResolveCPAVersion(ctx, cfg, forceRefresh)
+}
+func (a *App) apiKeySyncConfig(ctx context.Context) (AppConfig, error)     { return a.runtime().APIKeySyncConfig(ctx) }
+func (a *App) addRemoteAPIKey(ctx context.Context, apiKey string) error    { return a.runtime().AddRemoteAPIKey(ctx, apiKey) }
+func (a *App) addRemoteAPIKeyWithConfig(ctx context.Context, cfg AppConfig, apiKey string) error {
+	return a.runtime().AddRemoteAPIKeyWithConfig(ctx, cfg, apiKey)
+}
+func (a *App) removeRemoteAPIKeyHash(ctx context.Context, apiKeyHash string) error {
+	return a.runtime().RemoveRemoteAPIKeyHash(ctx, apiKeyHash)
+}
+func (a *App) removeRemoteAPIKeyHashWithConfig(ctx context.Context, cfg AppConfig, apiKeyHash string) error {
+	return a.runtime().RemoveRemoteAPIKeyHashWithConfig(ctx, cfg, apiKeyHash)
+}
+func (a *App) replaceRemoteAPIKey(ctx context.Context, cfg AppConfig, oldHash, apiKey string) (func(context.Context) error, error) {
+	return a.runtime().ReplaceRemoteAPIKey(ctx, cfg, oldHash, apiKey)
+}
+func (a *App) remoteAPIKeys(ctx context.Context, cfg AppConfig) ([]string, error) {
+	return a.runtime().RemoteAPIKeys(ctx, cfg)
+}
+func (a *App) putRemoteAPIKeys(ctx context.Context, cfg AppConfig, keys []string) error {
+	return a.runtime().PutRemoteAPIKeys(ctx, cfg, keys)
+}
+func (a *App) checkUsageETag(ctx context.Context, w http.ResponseWriter, r *http.Request, kind string, user *AuthUser, scope usageAccessScope, realtime bool) bool {
+	return a.runtime().CheckUsageETag(ctx, w, r, kind, user, scope.IsAdmin, realtime)
 }
 
-type CollectorConfig struct {
-	Enabled              bool    `json:"enabled"`
-	CLIProxyURL          string  `json:"cliaproxy_url"`
-	ManagementKey        string  `json:"management_key"`
-	QueueName            string  `json:"queue_name"`
-	BatchSize            int     `json:"batch_size"`
-	PollIntervalSeconds  float64 `json:"poll_interval_seconds"`
-	RetryIntervalSeconds float64 `json:"retry_interval_seconds"`
-}
+const (
+	apiKeySyncMissingConfigMessage = core.APIKeySyncMissingConfigMessage
+	cpaManagementTimeout           = core.CPAManagementTimeout
+)
 
-type LiteLLMProxyConfig struct {
-	Enabled  bool   `json:"enabled"`
-	ProxyURL string `json:"proxy_url"`
-}
+var apiKeySyncTimeout = core.APIKeySyncTimeout
 
-type AppConfig struct {
-	UsageRetentionDays int                `json:"usage_retention_days"`
-	UsageSnapshotTime  string             `json:"usage_snapshot_time"`
-	Collector          CollectorConfig    `json:"collector"`
-	LiteLLMProxy       LiteLLMProxyConfig `json:"litellm_proxy"`
-	ModelRequestURL    string             `json:"model_request_url"`
-	CPAEntryURL        string             `json:"cpa_entry_url"`
-	SessionSecret      string             `json:"session_secret"`
-}
+func apiJSONValue(value any) any { return core.APIJSONValue(value) }
 
-func defaultConfig() (AppConfig, error) {
-	secret, err := createSecret()
-	if err != nil {
-		return AppConfig{}, err
-	}
-	return AppConfig{
-		Collector: CollectorConfig{
-			Enabled:              false,
-			CLIProxyURL:          defaultCPAURL,
-			ManagementKey:        "",
-			QueueName:            "usage",
-			BatchSize:            100,
-			PollIntervalSeconds:  2.0,
-			RetryIntervalSeconds: 10.0,
-		},
-		LiteLLMProxy: LiteLLMProxyConfig{
-			Enabled:  false,
-			ProxyURL: "",
-		},
-		UsageRetentionDays: 7,
-		UsageSnapshotTime:  "02:00",
-		ModelRequestURL:    defaultCPAURL,
-		CPAEntryURL:        "",
-		SessionSecret:      secret,
-	}, nil
-}
-
-const configCacheTTL = 500 * time.Millisecond
-
-func (a *App) invalidateConfigCache() {
-	a.cfgCacheMu.Lock()
-	a.cfgHasCache = false
-	a.cfgCacheMu.Unlock()
-}
-
-func (a *App) loadConfig(ctx context.Context) (AppConfig, error) {
-	a.cfgCacheMu.RLock()
-	if a.cfgHasCache && time.Since(a.cfgCachedAt) < configCacheTTL {
-		cached := a.cfgCached
-		a.cfgCacheMu.RUnlock()
-		return cached, nil
-	}
-	a.cfgCacheMu.RUnlock()
-
-	row := a.readConn().QueryRowContext(ctx, `
-		SELECT collector_enabled, cliaproxy_url, management_key, queue_name, batch_size,
-		       poll_interval_seconds, retry_interval_seconds, litellm_proxy_enabled, litellm_proxy_url,
-		       model_request_url, cpa_entry_url, session_secret,
-		       usage_retention_days, usage_snapshot_time
-		FROM app_settings WHERE id = 1
-	`)
-	var collectorEnabled, litellmProxyEnabled bool
-	var cliaproxyURL, managementKey, queueName, litellmProxyURL, modelRequestURL, cpaEntryURL, sessionSecret string
-	var batchSize, usageRetentionDays int
-	var usageSnapshotTime string
-	var pollInterval, retryInterval float64
-	if err := row.Scan(&collectorEnabled, &cliaproxyURL, &managementKey, &queueName, &batchSize, &pollInterval, &retryInterval, &litellmProxyEnabled, &litellmProxyURL, &modelRequestURL, &cpaEntryURL, &sessionSecret, &usageRetentionDays, &usageSnapshotTime); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return AppConfig{}, fmt.Errorf("%w: app_settings id=1 is missing; run `cpa-pool migrate`", ErrAppSettingsMissing)
-		}
-		return AppConfig{}, err
-	}
-	if strings.TrimSpace(sessionSecret) == "" {
-		generated, err := createSecret()
-		if err != nil {
-			return AppConfig{}, err
-		}
-		sessionSecret = generated
-	}
-	collectorURL := nonBlank(cliaproxyURL, defaultCPAURL)
-	cfg := AppConfig{
-		Collector: CollectorConfig{
-			Enabled:              collectorEnabled,
-			CLIProxyURL:          collectorURL,
-			ManagementKey:        managementKey,
-			QueueName:            nonBlank(queueName, "usage"),
-			BatchSize:            clampInt(batchSize, 1, 1000, 100),
-			PollIntervalSeconds:  clampFloat(pollInterval, 0.2, 3600, 2.0),
-			RetryIntervalSeconds: clampFloat(retryInterval, 1, 3600, 10.0),
-		},
-		LiteLLMProxy: LiteLLMProxyConfig{
-			Enabled:  litellmProxyEnabled,
-			ProxyURL: strings.TrimSpace(litellmProxyURL),
-		},
-		UsageRetentionDays: usageRetentionDays,
-		UsageSnapshotTime:  usageSnapshotTime,
-		ModelRequestURL:    nonBlank(strings.TrimRight(strings.TrimSpace(modelRequestURL), "/"), collectorURL),
-		CPAEntryURL:        cpaEntryURL,
-		SessionSecret:      sessionSecret,
-	}
-	a.cfgCacheMu.Lock()
-	a.cfgCached = cfg
-	a.cfgCachedAt = time.Now()
-	a.cfgHasCache = true
-	a.cfgCacheMu.Unlock()
-	return cfg, nil
-}
-
-func (a *App) saveConfig(ctx context.Context, cfg AppConfig) error {
-	_, err := a.db.ExecContext(ctx, `
-		UPDATE app_settings
-		SET collector_enabled = ?, cliaproxy_url = ?, management_key = ?, queue_name = ?,
-		    batch_size = ?, poll_interval_seconds = ?, retry_interval_seconds = ?,
-		    litellm_proxy_enabled = ?, litellm_proxy_url = ?,
-		    model_request_url = ?, cpa_entry_url = ?,
-		    session_secret = ?, usage_retention_days = ?, usage_snapshot_time = ?, updated_at = ?
-		WHERE id = 1
-	`, cfg.Collector.Enabled, strings.TrimRight(strings.TrimSpace(cfg.Collector.CLIProxyURL), "/"), strings.TrimSpace(cfg.Collector.ManagementKey), strings.TrimSpace(cfg.Collector.QueueName), cfg.Collector.BatchSize, cfg.Collector.PollIntervalSeconds, cfg.Collector.RetryIntervalSeconds, cfg.LiteLLMProxy.Enabled, strings.TrimSpace(cfg.LiteLLMProxy.ProxyURL), strings.TrimRight(strings.TrimSpace(cfg.ModelRequestURL), "/"), cfg.CPAEntryURL, cfg.SessionSecret, cfg.UsageRetentionDays, cfg.UsageSnapshotTime, dbTime(time.Now()))
-	if err == nil {
-		a.invalidateConfigCache()
-		a.bumpUsageRev()
-		if a.collector != nil {
-			a.collector.signalPending()
-		}
-	}
-	return err
-}
-
-func (a *App) runMigrations(ctx context.Context) error {
-	goose.SetBaseFS(backendMigrations.FS)
-	if err := goose.SetDialect("sqlite3"); err != nil {
-		return err
-	}
-	return goose.UpContext(ctx, a.db, ".")
-}
-
-func dbTime(t time.Time) string {
-	return t.In(appTimeLocation).Format("2006-01-02T15:04:05.999999-07:00")
-}
-
-func dbTimePtr(t *time.Time) any {
-	if t == nil {
-		return nil
-	}
-	return dbTime(*t)
-}
-
-func apiDateTime(t time.Time) string {
-	return t.In(appTimeLocation).Format("2006-01-02T15:04:05-07:00")
-}
-
-func apiDateTimePtr(t *time.Time) *string {
-	if t == nil {
-		return nil
-	}
-	formatted := apiDateTime(*t)
-	return &formatted
-}
-
-func apiDateTimes(times []time.Time) []string {
-	formatted := make([]string, 0, len(times))
-	for _, value := range times {
-		formatted = append(formatted, apiDateTime(value))
-	}
-	return formatted
-}
-
-var timeType = reflect.TypeOf(time.Time{})
-
-func apiJSONValue(value any) any {
-	return apiJSONReflectValue(reflect.ValueOf(value))
-}
-
-func apiJSONReflectValue(value reflect.Value) any {
-	if !value.IsValid() {
-		return nil
-	}
-	if value.Type() == timeType {
-		timestamp := value.Interface().(time.Time)
-		if timestamp.IsZero() {
-			return nil
-		}
-		return apiDateTime(timestamp)
-	}
-	switch value.Kind() {
-	case reflect.Interface, reflect.Pointer:
-		if value.IsNil() {
-			return nil
-		}
-		return apiJSONReflectValue(value.Elem())
-	case reflect.Map:
-		if value.IsNil() {
-			return nil
-		}
-		result := make(map[string]any, value.Len())
-		iter := value.MapRange()
-		for iter.Next() {
-			key := iter.Key()
-			if key.Kind() != reflect.String {
-				continue
-			}
-			result[key.String()] = apiJSONReflectValue(iter.Value())
-		}
-		return result
-	case reflect.Slice, reflect.Array:
-		if value.Type().Elem().Kind() == reflect.Uint8 {
-			if value.Kind() == reflect.Slice && value.IsNil() {
-				return nil
-			}
-			return value.Interface()
-		}
-		if value.Kind() == reflect.Slice && value.IsNil() {
-			return []any{}
-		}
-		result := make([]any, 0, value.Len())
-		for i := 0; i < value.Len(); i++ {
-			result = append(result, apiJSONReflectValue(value.Index(i)))
-		}
-		return result
-	case reflect.Struct:
-		return apiJSONStructValue(value)
-	default:
-		if value.CanInterface() {
-			return value.Interface()
-		}
-		return nil
-	}
-}
-
-func apiJSONStructValue(value reflect.Value) map[string]any {
-	result := map[string]any{}
-	valueType := value.Type()
-	for i := 0; i < value.NumField(); i++ {
-		field := valueType.Field(i)
-		if field.PkgPath != "" {
-			continue
-		}
-		name, omitEmpty, ok := jsonFieldName(field)
-		if !ok {
-			continue
-		}
-		fieldValue := value.Field(i)
-		if omitEmpty && fieldValue.IsZero() {
-			continue
-		}
-		result[name] = apiJSONReflectValue(fieldValue)
-	}
-	return result
-}
-
-func jsonFieldName(field reflect.StructField) (string, bool, bool) {
-	tag := field.Tag.Get("json")
-	if tag == "-" {
-		return "", false, false
-	}
-	name, options, _ := strings.Cut(tag, ",")
-	if name == "" {
-		name = field.Name
-	}
-	omitEmpty := false
-	for _, option := range strings.Split(options, ",") {
-		if option == "omitempty" {
-			omitEmpty = true
-			break
-		}
-	}
-	return name, omitEmpty, true
-}
-
-func parseDBTime(value string) (time.Time, bool) {
-	text := strings.TrimSpace(value)
-	if text == "" {
-		return time.Time{}, false
-	}
-	// Fast path for the canonical timestamp layout written by dbTime().
-	if len(text) >= 25 && text[10] == 'T' {
-		if parsed, err := time.Parse(time.RFC3339Nano, text); err == nil {
-			return parsed.In(appTimeLocation), true
-		}
-	}
-	if hasExplicitTimeZone(text) {
-		for _, layout := range zonedTimeLayouts() {
-			if parsed, err := time.Parse(layout, text); err == nil {
-				return parsed.In(appTimeLocation), true
-			}
-		}
-	}
-	return parseDBWallClockTime(text)
-}
-
-func zonedTimeLayouts() []string {
-	return []string{
-		time.RFC3339Nano,
-		time.RFC3339,
-		"2006-01-02 15:04:05.999999999-07:00",
-		"2006-01-02 15:04:05.999999-07:00",
-		"2006-01-02 15:04:05-07:00",
-		"2006-01-02T15:04:05.999999999-0700",
-		"2006-01-02T15:04:05.999999-0700",
-		"2006-01-02T15:04:05-0700",
-		"2006-01-02 15:04:05.999999999-0700",
-		"2006-01-02 15:04:05.999999-0700",
-		"2006-01-02 15:04:05-0700",
-	}
-}
-
-func parseInputTime(value string) (time.Time, bool) {
-	text := strings.TrimSpace(value)
-	if text == "" {
-		return time.Time{}, false
-	}
-	if hasExplicitTimeZone(text) {
-		for _, layout := range zonedTimeLayouts() {
-			if parsed, err := time.Parse(layout, text); err == nil {
-				return parsed.In(appTimeLocation), true
-			}
-		}
-	}
-	return parseDBWallClockTime(text)
-}
-
-func hasExplicitTimeZone(value string) bool {
-	text := strings.TrimSpace(value)
-	if len(text) <= 10 {
-		return false
-	}
-	tail := text[10:]
-	return strings.HasSuffix(tail, "Z") || strings.HasSuffix(tail, "z") ||
-		strings.Contains(tail, "+") || strings.Contains(tail, "-")
-}
-
-func parseDBWallClockTime(value string) (time.Time, bool) {
-	text := strings.TrimSpace(strings.Replace(value, "T", " ", 1))
-	for index := 10; index < len(text); index++ {
-		switch text[index] {
-		case 'Z', 'z', '+', '-':
-			text = strings.TrimSpace(text[:index])
-			index = len(text)
-		}
-	}
-	layouts := []string{
-		"2006-01-02 15:04:05.999999999",
-		"2006-01-02 15:04:05.999999",
-		"2006-01-02 15:04:05",
-		"2006-01-02",
-	}
-	for _, layout := range layouts {
-		if parsed, err := time.ParseInLocation(layout, text, appTimeLocation); err == nil {
-			return parsed, true
-		}
-	}
-	return time.Time{}, false
-}
-
-func timePtr(value sql.NullString) *time.Time {
-	if !value.Valid {
-		return nil
-	}
-	parsed, ok := parseDBTime(value.String)
-	if !ok {
-		return nil
-	}
-	return &parsed
-}
-
-func nullableString(value sql.NullString) *string {
-	if !value.Valid {
-		return nil
-	}
-	return &value.String
-}
-
-func nullableInt(value sql.NullInt64) *int {
-	if !value.Valid {
-		return nil
-	}
-	converted := int(value.Int64)
-	return &converted
-}
-
-func nullableFloat(value sql.NullFloat64) *float64 {
-	if !value.Valid {
-		return nil
-	}
-	return &value.Float64
-}
-
-func createSalt() (string, error) {
-	return security.CreateSalt()
-}
-
-func createSecret() (string, error) {
-	return security.CreateSecret()
-}
-
-func hashPassword(password, salt string) string {
-	return security.HashPassword(password, salt)
-}
-
-func verifyPassword(password, salt, expected string) bool {
-	return security.VerifyPassword(password, salt, expected)
-}
-
-func hashAPIKey(apiKey string) string {
-	return security.HashAPIKey(apiKey)
-}
-
-func maskSecret(value *string) string {
-	return security.MaskSecret(value)
-}
-
-func readSessionToken(token, secret string) (*security.Identity, bool) {
-	return security.ReadSessionToken(token, secret)
-}
-
-type AuthUser struct {
-	ID                 int    `json:"id"`
-	Username           string `json:"username"`
-	IsAdmin            bool   `json:"is_admin"`
-	MustChangePassword bool   `json:"must_change_password"`
-}
-
-func (a *App) currentUser(ctx context.Context, r *http.Request) (*AuthUser, error) {
-	cookie, err := r.Cookie(security.SessionCookieName())
-	if err != nil || strings.TrimSpace(cookie.Value) == "" {
-		return nil, authenticationError("请先登录")
-	}
-	var sessionSecret string
-	if err := a.readConn().QueryRowContext(ctx, `SELECT session_secret FROM app_settings WHERE id = 1`).Scan(&sessionSecret); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("%w: app_settings id=1 is missing; run `cpa-pool migrate`", ErrAppSettingsMissing)
-		}
-		return nil, err
-	}
-	identity, ok := readSessionToken(cookie.Value, sessionSecret)
-	if !ok {
-		return nil, authenticationError("登录会话已失效")
-	}
-	var row *sql.Row
-	if identity.UserID != nil {
-		row = a.readConn().QueryRowContext(ctx, `SELECT id, username, is_admin FROM users WHERE id = ? AND disabled_at IS NULL`, *identity.UserID)
-	} else if identity.Username != nil {
-		row = a.readConn().QueryRowContext(ctx, `SELECT id, username, is_admin FROM users WHERE username = ? AND disabled_at IS NULL`, *identity.Username)
-	} else {
-		return nil, authenticationError("登录会话已失效")
-	}
-	user := AuthUser{}
-	if err := row.Scan(&user.ID, &user.Username, &user.IsAdmin); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, authenticationError("登录会话已失效")
-		}
-		return nil, err
-	}
-	return &user, nil
-}
-
-func (a *App) readyUser(ctx context.Context, r *http.Request) (*AuthUser, error) {
-	user, err := a.currentUser(ctx, r)
-	if err != nil {
-		return nil, err
-	}
-	if user.MustChangePassword {
-		return nil, forbiddenError("首次登录后必须先修改账号密码")
-	}
-	return user, nil
-}
-
-func (a *App) adminUser(ctx context.Context, r *http.Request) (*AuthUser, error) {
-	user, err := a.readyUser(ctx, r)
-	if err != nil {
-		return nil, err
-	}
-	if !user.IsAdmin {
-		return nil, forbiddenError("需要管理员权限")
-	}
-	return user, nil
-}
-
-func setSessionCookie(w http.ResponseWriter, userID int, secret string) error {
-	return security.SetSessionCookie(w, userID, secret)
-}
-
-func clearSessionCookie(w http.ResponseWriter) {
-	security.ClearSessionCookie(w)
-}
-
-func nonBlank(value, fallback string) string {
-	if strings.TrimSpace(value) == "" {
-		return fallback
-	}
-	return value
-}
-
-func clampInt(value, minValue, maxValue, fallback int) int {
-	if value < minValue || value > maxValue {
-		return fallback
-	}
-	return value
-}
-
-func maxInt(value, minValue, fallback int) int {
-	if value < minValue {
-		return fallback
-	}
-	return value
-}
-
-func clampFloat(value, minValue, maxValue, fallback float64) float64 {
-	if math.IsNaN(value) || value < minValue || value > maxValue {
-		return fallback
-	}
-	return value
-}
-
-func parseIntPath(value string) (int, error) {
-	id, err := strconv.Atoi(strings.TrimSpace(value))
-	if err != nil || id <= 0 {
-		return 0, notFoundError("资源不存在")
-	}
-	return id, nil
-}
-
-func splitPath(path, prefix string) []string {
-	trimmed := strings.Trim(strings.TrimPrefix(path, prefix), "/")
-	if trimmed == "" {
-		return nil
-	}
-	return strings.Split(trimmed, "/")
-}
-
-func readAllAndRestore(r *http.Request) []byte {
-	body, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
-	_ = r.Body.Close()
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	return body
-}
-
-func httpClient(timeout time.Duration) *http.Client {
-	return cpahttp.Client(timeout)
-}
-
-func managementHeaders(key string) http.Header {
-	return cpahttp.ManagementHeaders(key)
-}
-
-func makeURL(baseURL, path string, query url.Values) string {
-	return cpahttp.MakeURL(baseURL, path, query)
-}
-
+func appError(code string, status int, message string) *AppError { return core.NewAppError(code, status, message) }
+func authenticationError(message string) *AppError               { return core.AuthenticationError(message) }
+func forbiddenError(message string) *AppError                    { return core.ForbiddenError(message) }
+func notFoundError(message string) *AppError                     { return core.NotFoundError(message) }
+func conflictError(message string) *AppError                     { return core.ConflictError(message) }
+func validationError(message string) *AppError                   { return core.ValidationError(message) }
+func methodNotAllowed() error                                    { return core.MethodNotAllowed() }
+func requireMethod(r *http.Request, methods ...string) error     { return core.RequireMethod(r, methods...) }
+func writeJSON(w http.ResponseWriter, status int, value any)     { core.WriteJSON(w, status, value) }
+func writeNoContent(w http.ResponseWriter)                       { core.WriteNoContent(w) }
+func decodeJSON(r *http.Request, target any) error               { return core.DecodeJSON(r, target) }
+func readAllAndRestore(r *http.Request) []byte                   { return core.ReadAllAndRestore(r) }
+func parseIntPath(value string) (int, error)                     { return core.ParseIntPath(value) }
+func splitPath(path, prefix string) []string                     { return core.SplitPath(path, prefix) }
+func computeContentETag(data []byte) string                      { return core.ComputeContentETag(data) }
+func etagMatches(ifNoneMatch, etag string) bool                  { return core.ETagMatches(ifNoneMatch, etag) }
+func dbTime(t time.Time) string                                  { return core.DBTime(t) }
+func dbTimePtr(t *time.Time) any                                 { return core.DBTimePtr(t) }
+func apiDateTime(t time.Time) string                             { return core.APIDateTime(t) }
+func apiDateTimePtr(t *time.Time) *string                        { return core.APIDateTimePtr(t) }
+func apiDateTimes(times []time.Time) []string                    { return core.APIDateTimes(times) }
+func parseDBTime(value string) (time.Time, bool)                 { return core.ParseDBTime(value) }
+func parseInputTime(value string) (time.Time, bool)              { return core.ParseInputTime(value) }
+func timePtr(value sql.NullString) *time.Time                    { return core.TimePtr(value) }
+func nullableString(value sql.NullString) *string                { return core.NullableString(value) }
+func nullableInt(value sql.NullInt64) *int                       { return core.NullableInt(value) }
+func nullableFloat(value sql.NullFloat64) *float64               { return core.NullableFloat(value) }
+func createSalt() (string, error)                                { return core.CreateSalt() }
+func createSecret() (string, error)                              { return core.CreateSecret() }
+func hashPassword(password, salt string) string                  { return core.HashPassword(password, salt) }
+func verifyPassword(password, salt, expected string) bool        { return core.VerifyPassword(password, salt, expected) }
+func hashAPIKey(apiKey string) string                            { return core.HashAPIKey(apiKey) }
+func maskSecret(value *string) string                            { return core.MaskSecret(value) }
+func readSessionToken(token, secret string) (*security.Identity, bool) { return core.ReadSessionToken(token, secret) }
+func setSessionCookie(w http.ResponseWriter, userID int, secret string) error { return core.SetSessionCookie(w, userID, secret) }
+func clearSessionCookie(w http.ResponseWriter)                   { core.ClearSessionCookie(w) }
+func nonBlank(value, fallback string) string                     { return core.NonBlank(value, fallback) }
+func clampInt(value, minValue, maxValue, fallback int) int       { return core.ClampInt(value, minValue, maxValue, fallback) }
+func maxInt(value, minValue, fallback int) int                   { return core.MaxInt(value, minValue, fallback) }
+func clampFloat(value, minValue, maxValue, fallback float64) float64 { return core.ClampFloat(value, minValue, maxValue, fallback) }
+func mathRound(value float64, places int) float64                { return core.MathRound(value, places) }
+func httpClient(timeout time.Duration) *http.Client              { return core.HTTPClient(timeout) }
+func managementHeaders(key string) http.Header                   { return core.ManagementHeaders(key) }
+func makeURL(baseURL, path string, query url.Values) string      { return core.MakeURL(baseURL, path, query) }
 func doJSON(ctx context.Context, client *http.Client, method, target string, headers http.Header, body any) (*http.Response, []byte, error) {
-	return cpahttp.DoJSON(ctx, client, method, target, headers, body)
+	return core.DoJSON(ctx, client, method, target, headers, body)
 }
-
-func ensureHTTPSURL(sourceURL string) error {
-	if err := cpahttp.EnsureHTTPSURL(sourceURL); err != nil {
-		return validationError("URL 必须是有效的 HTTP/HTTPS 地址")
-	}
-	return nil
-}
-
-func parseCronExpression(expression string) (cron.Schedule, string, error) {
-	normalized := strings.Join(strings.Fields(expression), " ")
-	if len(strings.Fields(normalized)) != 5 {
-		return nil, normalized, validationError("Cron 表达式无效，请使用 5 段格式：分 时 日 月 周")
-	}
-	parser := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
-	schedule, err := parser.Parse(normalized)
-	if err != nil {
-		return nil, normalized, validationError("Cron 表达式无效，请使用 5 段格式：分 时 日 月 周")
-	}
-	if spec, ok := schedule.(*cron.SpecSchedule); ok {
-		spec.Location = appTimeLocation
-	}
-	return schedule, normalized, nil
-}
-
+func ensureHTTPSURL(sourceURL string) error                      { return core.EnsureHTTPSURL(sourceURL) }
+func parseCronExpression(expression string) (cron.Schedule, string, error) { return core.ParseCronExpression(expression) }
 func nextRunTimes(expression string, count int, base time.Time) ([]time.Time, string, error) {
-	schedule, normalized, err := parseCronExpression(expression)
-	if err != nil {
-		return nil, normalized, err
-	}
-	if count <= 0 {
-		count = 5
-	}
-	times := make([]time.Time, 0, count)
-	next := base.In(appTimeLocation)
-	for i := 0; i < count; i++ {
-		next = schedule.Next(next).In(appTimeLocation)
-		times = append(times, next)
-	}
-	return times, normalized, nil
+	return core.NextRunTimes(expression, count, base)
 }
-
-func sortedPriorityRules(rules map[string]int) []map[string]any {
-	keys := make([]string, 0, len(rules))
-	for key := range rules {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	items := make([]map[string]any, 0, len(keys))
-	for _, key := range keys {
-		items = append(items, map[string]any{"account_type": key, "priority": rules[key]})
-	}
-	return items
-}
+func sortedPriorityRules(rules map[string]int) []map[string]any  { return core.SortedPriorityRules(rules) }
+func remoteAPIKeyError(action string, err error) error           { return core.RemoteAPIKeyError(action, err) }
+func detectRepoRootFrom(cwd, executablePath string) (string, error) { return core.DetectRepoRootFrom(cwd, executablePath) }
+func detectRepoRoot() (string, error)                            { return core.DetectRepoRoot() }
+func envWithFallbacks(names ...string) string                    { return core.EnvWithFallbacks(names...) }
+func envWithFallback(primary, legacy string) string              { return core.EnvWithFallback(primary, legacy) }
+func defaultConfig() (AppConfig, error)                          { return core.DefaultConfig() }
+func appendVary(header http.Header, token string)                { core.AppendVary(header, token) }

@@ -251,7 +251,7 @@ func (a *App) syncAPIKeyQuotas(ctx context.Context, onlyID string) error {
 	}
 	cfg, err := a.apiKeySyncConfig(ctx)
 	if err == nil {
-		a.remoteKeysMu.Lock()
+		a.runtime().RemoteKeysMu.Lock()
 		var keys []string
 		keys, err = a.remoteAPIKeys(ctx, cfg)
 		if err == nil {
@@ -290,7 +290,7 @@ func (a *App) syncAPIKeyQuotas(ctx context.Context, onlyID string) error {
 				err = a.putRemoteAPIKeys(ctx, cfg, desired)
 			}
 		}
-		a.remoteKeysMu.Unlock()
+		a.runtime().RemoteKeysMu.Unlock()
 	}
 	var problems []error
 	if err != nil {
@@ -462,7 +462,7 @@ func (a *App) syncAPIKeyQuotasBackground(ctx context.Context) error {
 
 	cfg, err := a.apiKeySyncConfig(ctx)
 	if err == nil {
-		a.remoteKeysMu.Lock()
+		a.runtime().RemoteKeysMu.Lock()
 		var keys []string
 		keys, err = a.remoteAPIKeys(ctx, cfg)
 		if err == nil {
@@ -501,7 +501,7 @@ func (a *App) syncAPIKeyQuotasBackground(ctx context.Context) error {
 				err = a.putRemoteAPIKeys(ctx, cfg, desired)
 			}
 		}
-		a.remoteKeysMu.Unlock()
+		a.runtime().RemoteKeysMu.Unlock()
 	}
 
 	var problems []error

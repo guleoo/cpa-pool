@@ -603,17 +603,6 @@ func (a *App) getPrice(ctx context.Context, id int) (ModelPrice, error) {
 	return prices[0], nil
 }
 
-func mathRound(value float64, places int) float64 {
-	factor := 1.0
-	for i := 0; i < places; i++ {
-		factor *= 10
-	}
-	if value >= 0 {
-		return float64(int64(value*factor+0.5)) / factor
-	}
-	return float64(int64(value*factor-0.5)) / factor
-}
-
 func pricesEqual(item ModelPrice, payload modelPricePayload) bool {
 	return item.Provider == payload.Provider &&
 		item.Model == payload.Model &&
