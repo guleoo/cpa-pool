@@ -602,10 +602,11 @@ func (m *Manager) resolvePoolDownloadURLs(ctx context.Context, ver, goos, goarch
 	if goos == "windows" {
 		ext = "zip"
 	}
-	// Matches `.github/workflows/build-and-release.yml`: cpa-pool_v<ver>_<goos>_<aarch64|amd64>.<ext>
+	// Matches `.github/workflows/build-and-release.yml`: cpa-pool_v<ver>_<goos>_<arm64|amd64>.<ext>
+	// (v0.1.1 and earlier named arm64 assets "aarch64").
 	var arches []string
 	if strings.ToLower(goarch) == "arm64" {
-		arches = []string{"aarch64", "arm64"}
+		arches = []string{"arm64", "aarch64"}
 	} else {
 		arches = archCandidates(goarch)
 	}
