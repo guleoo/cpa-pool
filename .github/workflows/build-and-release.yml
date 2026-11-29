@@ -150,7 +150,7 @@ jobs:
             goarch: arm64
             asset_arch: aarch64
             archive: tar.gz
-            runner: macos-14
+            runner: macos-15
             plugin_ext: dylib
             plugin_cc: clang
             apt_pkg: ""
@@ -159,25 +159,25 @@ jobs:
             goarch: amd64
             asset_arch: amd64
             archive: tar.gz
-            runner: macos-14
+            runner: macos-15-intel
             plugin_ext: dylib
             plugin_cc: clang
             apt_pkg: ""
-            smoke: false
+            smoke: true
           - goos: linux
             goarch: arm64
             asset_arch: aarch64
             archive: tar.gz
-            runner: ubuntu-latest
+            runner: ubuntu-24.04-arm
             plugin_ext: so
-            plugin_cc: aarch64-linux-gnu-gcc
-            apt_pkg: gcc-aarch64-linux-gnu
-            smoke: false
+            plugin_cc: gcc
+            apt_pkg: ""
+            smoke: true
           - goos: linux
             goarch: amd64
             asset_arch: amd64
             archive: tar.gz
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             plugin_ext: so
             plugin_cc: gcc
             apt_pkg: ""
