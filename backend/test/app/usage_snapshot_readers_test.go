@@ -58,7 +58,7 @@ func TestSnapshotRefreshKeepsDetailsAndEveryReaderCountsOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if ds["total_records"] != details {
+		if ds["total_records"] != count || math.Abs(ds["estimated_cost_usd"].(float64)-cost) > 1e-8 {
 			t.Fatalf("detail summary %+v", ds)
 		}
 		users, err := a.streamUserUsageSummaries(ctx)

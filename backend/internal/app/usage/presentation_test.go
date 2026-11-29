@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-func TestUsagePresentationSummaryUsesAllFilteredDetailsAndExcludesSnapshots(t *testing.T) {
+func TestUsagePresentationSummaryCombinesSnapshotsAndUncoveredDetails(t *testing.T) {
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	now := core.DBTime(time.Now())
@@ -60,7 +60,7 @@ func TestUsagePresentationSummaryUsesAllFilteredDetailsAndExcludesSnapshots(t *t
 	if first.Total != 4 || len(first.Items) != 1 || last.Total != 4 || len(last.Items) != 1 {
 		t.Fatalf("pagination first=%+v last=%+v", first, last)
 	}
-	if first.Summary["total_records"] != float64(4) || first.Summary["snapshot_records"] != float64(0) || first.Summary["total_tokens"] != float64(440) || first.Summary["failed_records"] != float64(1) {
+	if first.Summary["total_records"] != float64(5) || first.Summary["snapshot_records"] != float64(1) || first.Summary["contains_snapshots"] != true || first.Summary["total_tokens"] != float64(550) || first.Summary["failed_records"] != float64(1) {
 		t.Fatalf("summary=%v", first.Summary)
 	}
 	if first.Summary["estimated_cost_usd"] != last.Summary["estimated_cost_usd"] {
@@ -70,13 +70,13 @@ func TestUsagePresentationSummaryUsesAllFilteredDetailsAndExcludesSnapshots(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	detailRecords, err := a.filteredUsageRecords(ctx, filters, "")
+	statsRecords, err := a.statisticsUsageRecords(ctx, filters, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected := usageSummaryFromRecords(filters, detailRecords, prices)
+	expected := usageSummaryFromRecords(filters, statsRecords, prices)
 	if first.Summary["estimated_cost_usd"] != expected["estimated_cost_usd"] {
-		t.Fatalf("tier projection cost=%v, detail cost=%v", first.Summary["estimated_cost_usd"], expected["estimated_cost_usd"])
+		t.Fatalf("tier projection cost=%v, stats cost=%v", first.Summary["estimated_cost_usd"], expected["estimated_cost_usd"])
 	}
 	source := "source-a"
 	filters.SourceKey = usageSourceKey(&source)
@@ -94,8 +94,87 @@ func TestUsagePresentationSummaryUsesAllFilteredDetailsAndExcludesSnapshots(t *t
 	filters.UserID = pricingModePointer(2)
 	// A non-admin cannot use scope=admin or a different user filter to escape.
 	member := read("1", filters, core.AuthUser{ID: 1, Username: "snapshot-member"})
-	if member.Total != 3 || member.Summary["total_records"] != float64(3) {
+	if member.Total != 3 || member.Summary["total_records"] != float64(4) || member.Summary["snapshot_records"] != float64(1) {
 		t.Fatalf("member isolation=%+v", member)
+	}
+}
+
+func TestFilteredUsageSummaryAndOptionsSkipCoveredRawRecords(t *testing.T) {
+	a := newSnapshotTestApp(t)
+	ctx := context.Background()
+	today := snapshotMidnight(time.Now())
+	yesterday := today.AddDate(0, 0, -1)
+	now := today.Add(12 * time.Hour)
+
+	add := func(id, model, endpoint, source string, at time.Time) {
+		raw, _ := json.Marshal(map[string]any{
+			"api_key":       "sk-snapshot-one",
+			"provider":      "openai",
+			"model":         model,
+			"endpoint":      endpoint,
+			"source":        source,
+			"timestamp":     at.Format(time.RFC3339),
+			"request_id":    id,
+			"input_tokens":  100,
+			"output_tokens": 10,
+			"total_tokens":  110,
+			"ttft_ms":       50,
+		})
+		saveSnapshotMessage(t, a, raw)
+	}
+	add("past-rec", "past-model", "/v1/past", "past-source", yesterday.Add(2*time.Hour))
+	add("today-rec", "today-model", "/v1/today", "today-source", today.Add(2*time.Hour))
+
+	if err := a.buildDailyUsageSnapshots(ctx, today, now); err != nil {
+		t.Fatal(err)
+	}
+	// Mutate only the covered raw row to verify neither summary nor options scan snapshot_covered=1 rows.
+	if _, err := a.rt.DB.Exec(`UPDATE usage_records SET input_tokens=99999, total_tokens=99999, model='covered-raw-sentinel', source='covered-raw-source' WHERE request_id='past-rec' AND snapshot_covered=1`); err != nil {
+		t.Fatal(err)
+	}
+
+	start, end := yesterday, today.AddDate(0, 0, 1)
+	filters := UsageFilters{Scope: "admin", Start: &start, End: &end}
+	prices, err := a.deps.Pricing.PriceMap(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary, detailTotal, err := a.filteredUsageSummaryWithDetailCount(ctx, filters, prices)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary["total_records"] != 2 || summary["snapshot_records"] != 1 || summary["input_tokens"] != 200 || summary["total_tokens"] != 220 || detailTotal != 2 {
+		t.Fatalf("expected snapshot+uncovered summary without reading covered raw row, got summary=%+v detailTotal=%d", summary, detailTotal)
+	}
+
+	admin := &core.AuthUser{ID: 1, Username: "snapshot-member", IsAdmin: true}
+	member := &core.AuthUser{ID: 1, Username: "snapshot-member"}
+	for _, user := range []*core.AuthUser{admin, member} {
+		opts, err := a.usageOptionsResponse(ctx, user, filters)
+		if err != nil {
+			t.Fatal(err)
+		}
+		models := opts["models"].([]string)
+		hasPast, hasToday, hasSentinel := false, false, false
+		for _, m := range models {
+			switch m {
+			case "past-model":
+				hasPast = true
+			case "today-model":
+				hasToday = true
+			case "covered-raw-sentinel":
+				hasSentinel = true
+			}
+		}
+		if !hasPast || !hasToday || hasSentinel {
+			t.Fatalf("user isAdmin=%v unexpected models=%v", user.IsAdmin, models)
+		}
+		if user.IsAdmin {
+			sources := opts["sources"].([]map[string]string)
+			if len(sources) != 1 || sources[0]["label"] != "today-source" {
+				t.Fatalf("expected only uncovered source in admin options, got %+v", sources)
+			}
+		}
 	}
 }
 

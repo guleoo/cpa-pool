@@ -27,7 +27,7 @@ func TestUnknownUsageFiltersPaginationSummarySnapshotsAndScope(t *testing.T) {
 	}
 	admin := core.AuthUser{ID: 1, Username: "snapshot-member", IsAdmin: true}
 	member := core.AuthUser{ID: 1, Username: "snapshot-member"}
-	read := func(query string, user core.AuthUser, want int) {
+	read := func(query string, user core.AuthUser, wantTotal, wantSummary int) {
 		t.Helper()
 		req := httptest.NewRequest("GET", "/api/usage/records?start=2026-11-01&end=2026-11-18&page_size=1&"+query, nil)
 		filters, err := parseUsageFilters(req)
@@ -49,21 +49,21 @@ func TestUnknownUsageFiltersPaginationSummarySnapshotsAndScope(t *testing.T) {
 			t.Fatal(err)
 		}
 		expectedPage := 0
-		if want > 0 {
+		if wantTotal > 0 {
 			expectedPage = 1
 		}
-		if got.Total != want || got.Summary.TotalRecords != want || len(got.Items) != expectedPage {
+		if got.Total != wantTotal || got.Summary.TotalRecords != wantSummary || len(got.Items) != expectedPage {
 			t.Fatalf("%s: %s", query, out.Body.String())
 		}
 	}
-	read("unknown_user=true", admin, 2)
-	read("unknown_key=true", admin, 2)
-	read("unknown_user=true&unknown_key=true&page=2", admin, 2)
-	read("api_key_hash="+core.HashAPIKey("sk-unknown-a"), admin, 1)
-	read("unknown_user=true&user_id=1", admin, 0)
-	read("unknown_user=true", member, 0)
-	read("api_key_hash="+core.HashAPIKey("sk-unknown-a"), member, 0)
-	read("unknown_user=false&unknown_key=false", member, 1)
+	read("unknown_user=true", admin, 2, 4)
+	read("unknown_key=true", admin, 2, 4)
+	read("unknown_user=true&unknown_key=true&page=2", admin, 2, 4)
+	read("api_key_hash="+core.HashAPIKey("sk-unknown-a"), admin, 1, 2)
+	read("unknown_user=true&user_id=1", admin, 0, 0)
+	read("unknown_user=true", member, 0, 0)
+	read("api_key_hash="+core.HashAPIKey("sk-unknown-a"), member, 0, 0)
+	read("unknown_user=false&unknown_key=false", member, 1, 2)
 	for _, query := range []string{"unknown_user=true", "unknown_key=true", "unknown_user=true&unknown_key=true", "api_key_hash=" + core.HashAPIKey("sk-unknown-a")} {
 		req := httptest.NewRequest("GET", "/api/usage/summary?"+query, nil)
 		filters, err := parseUsageFilters(req)
