@@ -148,7 +148,7 @@ jobs:
         include:
           - goos: darwin
             goarch: arm64
-            asset_arch: aarch64
+            asset_arch: arm64
             archive: tar.gz
             runner: macos-15
             plugin_ext: dylib
@@ -166,7 +166,7 @@ jobs:
             smoke: true
           - goos: linux
             goarch: arm64
-            asset_arch: aarch64
+            asset_arch: arm64
             archive: tar.gz
             runner: ubuntu-24.04-arm
             plugin_ext: so
@@ -184,7 +184,7 @@ jobs:
             smoke: true
           - goos: windows
             goarch: arm64
-            asset_arch: aarch64
+            asset_arch: arm64
             archive: zip
             runner: ubuntu-latest
             plugin_ext: ""
@@ -342,7 +342,7 @@ jobs:
           APP_TAG: ${{ needs.verify.outputs.tag }}
         run: |
           set -euo pipefail
-          for target in darwin_aarch64 darwin_amd64 linux_aarch64 linux_amd64 windows_aarch64 windows_amd64; do
+          for target in darwin_arm64 darwin_amd64 linux_arm64 linux_amd64 windows_arm64 windows_amd64; do
             if [[ "$target" == windows_* ]]; then
               archive="release/cpa-pool_${APP_TAG}_${target}.zip"
               test -s "$archive"

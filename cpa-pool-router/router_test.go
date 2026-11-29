@@ -275,6 +275,185 @@ func TestRouterEngineRemoteDefaultAllowUnboundOverridesLocalConfig(t *testing.T)
 	}
 }
 
+func TestRouterEngineScopedProviderSharedFileMetadataStatusAndHeaderDeterminism(t *testing.T) {
+	engine := NewRouterEngine()
+	defer engine.Stop()
+
+	userScope := computeCallerScope("sk-strict-user")
+	engine.ApplySnapshot(RouterRulesSnapshot{
+		Version:             10,
+		DefaultAllowUnbound: false,
+		Keys: map[string]RouterKeyRule{
+			userScope: {
+				UserID:   1,
+				Username: "strict",
+				Targets: []RouterRuleTarget{
+					{
+						PlanID:       1,
+						ResourceKey:  "provider:gemini-api-key:gem-a",
+						ResourceKind: "provider",
+						Provider:     "gemini",
+						AuthIndex:    "gem-a",
+						RemainingUSD: 10,
+					},
+					{
+						PlanID:         2,
+						ResourceKey:    "cred:codex:idx-a",
+						ResourceKind:   "credential",
+						Provider:       "codex",
+						CredentialID:   "shared.json",
+						CredentialName: "shared.json",
+						AuthIndex:      "idx-a",
+						RemainingUSD:   10,
+					},
+					{
+						PlanID:         3,
+						ResourceKey:    "cred:claude:idx-cl-a",
+						ResourceKind:   "credential",
+						Provider:       "claude",
+						CredentialID:   "virtual-cl-a",
+						CredentialName: "claude-shared.json",
+						AuthIndex:      "idx-cl-a",
+						RemainingUSD:   10,
+					},
+				},
+			},
+		},
+	}, `"v10"`)
+
+	// 1. Scoped API-key provider (auth_index=gem-a) must NOT wildcard-allow gem-b or OAuth gemini!
+	pickGem := engine.Pick(SchedulerPickRequest{
+		Provider: "gemini",
+		Options:  SchedulerOptions{Metadata: map[string]any{"caller_scope": userScope}},
+		Candidates: []SchedulerAuthCandidate{
+			{ID: "gem-b-id", Provider: "gemini", Attributes: map[string]string{"auth_index": "gem-b"}},
+			{ID: "gem-oauth", Provider: "gemini", Attributes: map[string]string{"file_name": "other.json"}},
+			{ID: "gem-a-id", Provider: "gemini", Metadata: map[string]any{"auth_index": "gem-a"}},
+		},
+	})
+	if !pickGem.Handled || pickGem.Reject || pickGem.AuthID != "gem-a-id" {
+		t.Fatalf("scoped gemini provider leaked or missed Metadata auth_index: %+v", pickGem)
+	}
+
+	// 2. Shared file credential: idx-b sharing shared.json MUST be rejected, never leaked by file_name!
+	pickSharedLeak := engine.Pick(SchedulerPickRequest{
+		Provider: "codex",
+		Options:  SchedulerOptions{Metadata: map[string]any{"caller_scope": userScope}},
+		Candidates: []SchedulerAuthCandidate{
+			{ID: "shared.json", Provider: "codex", Attributes: map[string]string{"file_name": "shared.json", "auth_index": "idx-b"}},
+		},
+	})
+	if !pickSharedLeak.Handled || !pickSharedLeak.Reject || pickSharedLeak.RejectCode != "auth_unavailable" {
+		t.Fatalf("shared.json leaked sibling auth_index idx-b: %+v", pickSharedLeak)
+	}
+
+	// 3. Virtual ID shared file: candidate without auth_index but with same file_name must NOT match.
+	pickVirtualLeak := engine.Pick(SchedulerPickRequest{
+		Provider: "claude",
+		Options:  SchedulerOptions{Metadata: map[string]any{"caller_scope": userScope}},
+		Candidates: []SchedulerAuthCandidate{
+			{ID: "virtual-cl-b", Provider: "claude", Attributes: map[string]string{"file_name": "claude-shared.json"}},
+		},
+	})
+	if !pickVirtualLeak.Handled || !pickVirtualLeak.Reject || pickVirtualLeak.RejectCode != "auth_unavailable" {
+		t.Fatalf("virtual shared file leaked sibling candidate: %+v", pickVirtualLeak)
+	}
+
+	// 4. Disabled/cooldown candidate must NOT be picked even if it is the sole matching ID.
+	pickDisabled := engine.Pick(SchedulerPickRequest{
+		Provider: "codex",
+		Options:  SchedulerOptions{Metadata: map[string]any{"caller_scope": userScope}},
+		Candidates: []SchedulerAuthCandidate{
+			{ID: "shared.json", Provider: "codex", Status: "disabled", Attributes: map[string]string{"auth_index": "idx-a"}},
+			{ID: "shared.json", Provider: "codex", Status: "cooldown", Attributes: map[string]string{"auth_index": "idx-a"}},
+		},
+	})
+	if !pickDisabled.Handled || !pickDisabled.Reject || pickDisabled.RejectCode != "auth_unavailable" {
+		t.Fatalf("unavailable candidate was selected: %+v", pickDisabled)
+	}
+
+	// 5. Deterministic header fallback precedence (Authorization beats X-Api-Key across repeated runs).
+	wantScope := computeCallerScope("sk-auth-primary")
+	headers := map[string][]string{
+		"X-Api-Key":      {"sk-secondary"},
+		"X-Goog-Api-Key": {"sk-tertiary"},
+		"Authorization":  {"", "Bearer sk-auth-primary"},
+	}
+	for i := 0; i < 50; i++ {
+		if got := resolveCallerScope("", nil, headers); got != wantScope {
+			t.Fatalf("non-deterministic header scope on iter %d: got %q want %q", i, got, wantScope)
+		}
+	}
+}
+
+func TestRouterEngineSyncWarmupAndPushETag(t *testing.T) {
+	userScope := computeCallerScope("sk-warmup-user")
+	var lastIfNoneMatch string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastIfNoneMatch = r.Header.Get("If-None-Match")
+		if lastIfNoneMatch == `"v2-pushed"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"v1-warm"`)
+		_ = json.NewEncoder(w).Encode(RouterRulesSnapshot{
+			Version:             1,
+			DefaultAllowUnbound: false,
+			Keys: map[string]RouterKeyRule{
+				userScope: {
+					UserID:   1,
+					Username: "warm",
+					Targets: []RouterRuleTarget{{
+						PlanID:       1,
+						ResourceKind: "provider",
+						Provider:     "openai-compatible-demo",
+						CompatName:   "demo",
+						RemainingUSD: 5,
+					}},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	engine := NewRouterEngine()
+	defer engine.Stop()
+	engine.Configure(PluginConfig{
+		Enabled:             true,
+		RulesURL:            srv.URL,
+		SyncToken:           "tok",
+		PollIntervalSeconds: 60,
+		DefaultAllowUnbound: false,
+	})
+
+	// Immediately after Configure() returns (no sleep), bound user must NOT be rejected.
+	if resp := engine.InterceptBefore(RequestInterceptRequest{CallerScope: userScope}); resp.Terminate {
+		t.Fatalf("cold-start warmup did not load rules before Configure returned: %+v", resp)
+	}
+
+	// Push v2 with X-Router-ETag -> next PullOnce must send that ETag and receive 304.
+	pushBody, _ := json.Marshal(RouterRulesSnapshot{
+		Version:             2,
+		DefaultAllowUnbound: false,
+		Keys:                map[string]RouterKeyRule{userScope: {UserID: 1, Username: "warm", Targets: []RouterRuleTarget{}}},
+	})
+	pushResp := engine.HandleManagement(ManagementRequest{
+		Method:  http.MethodPost,
+		Path:    "/plugins/cpa-pool-router/sync",
+		Headers: map[string][]string{"X-Router-Token": {"tok"}, "X-Router-ETag": {`"v2-pushed"`}},
+		Body:    pushBody,
+	})
+	if pushResp.StatusCode != http.StatusOK {
+		t.Fatalf("push status=%d body=%s", pushResp.StatusCode, string(pushResp.Body))
+	}
+	if err := engine.PullOnce(context.Background()); err != nil {
+		t.Fatalf("PullOnce after push: %v", err)
+	}
+	if lastIfNoneMatch != `"v2-pushed"` {
+		t.Fatalf("PullOnce sent stale If-None-Match=%q, want %q", lastIfNoneMatch, `"v2-pushed"`)
+	}
+}
+
 func BenchmarkRouterEngineHotPath(b *testing.B) {
 	engine := NewRouterEngine()
 	defer engine.Stop()

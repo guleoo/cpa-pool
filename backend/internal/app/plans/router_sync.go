@@ -201,12 +201,12 @@ func (svc *Service) buildRouterRulesSnapshotFromData(
 
 	keyRows, err := svc.rt.ReadConn().QueryContext(ctx, `
 		SELECT k.user_id, u.username, k.api_key, k.api_key_hash,
+		       (u.disabled_at IS NOT NULL) AS user_disabled,
 		       COALESCE(q.limit_usd IS NOT NULL AND q.used_usd >= q.limit_usd, 0) AS key_exhausted
 		FROM user_api_keys k
 		JOIN users u ON u.id = k.user_id
 		LEFT JOIN api_key_quota_hashes qh ON qh.api_key_hash = k.api_key_hash
 		LEFT JOIN api_key_quotas q ON q.id = qh.quota_id
-		WHERE u.disabled_at IS NULL
 	`)
 	if err != nil {
 		return RouterRulesSnapshot{}, 0, time.Time{}, err
@@ -219,8 +219,8 @@ func (svc *Service) buildRouterRulesSnapshotFromData(
 		var userID int
 		var username, apiKeyHash string
 		var apiKey sql.NullString
-		var keyExhausted bool
-		if err := keyRows.Scan(&userID, &username, &apiKey, &apiKeyHash, &keyExhausted); err != nil {
+		var userDisabled, keyExhausted bool
+		if err := keyRows.Scan(&userID, &username, &apiKey, &apiKeyHash, &userDisabled, &keyExhausted); err != nil {
 			return RouterRulesSnapshot{}, 0, time.Time{}, err
 		}
 		if !apiKey.Valid || strings.TrimSpace(apiKey.String) == "" {
@@ -231,7 +231,7 @@ func (svc *Service) buildRouterRulesSnapshotFromData(
 			continue
 		}
 		targets := targetsByUser[userID]
-		if keyExhausted || targets == nil {
+		if userDisabled || keyExhausted || targets == nil {
 			targets = []RouterRuleTarget{}
 		} else if len(targets) > 0 {
 			eligibleCount++
@@ -538,6 +538,9 @@ func (svc *Service) pushRouterRulesNow(ctx context.Context) (RouterSyncStatusVie
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Router-Token", settings.SyncToken)
+	if cached.etag != "" {
+		req.Header.Set("X-Router-ETag", cached.etag)
+	}
 	for k, vals := range headers {
 		for _, v := range vals {
 			req.Header.Add(k, v)

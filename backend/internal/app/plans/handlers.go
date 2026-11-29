@@ -80,7 +80,7 @@ func buildPlanRow(
 		})
 	}
 	startStr := core.APIDateTime(cycleStart)
-	endStr := core.APIDateTime(cycleEnd)
+	endStr := core.APIDateTimePtr(cycleEndPointer(cycleEnd))
 	return PlanRow{
 		ID:                     plan.ID,
 		PlanID:                 plan.PlanID,
@@ -103,7 +103,7 @@ func buildPlanRow(
 		EndsAt:                 core.APIDateTimePtr(plan.EndsAt),
 		CurrentCycleKey:        cycleKey,
 		CurrentCycleStartAt:    &startStr,
-		CurrentCycleEndAt:      &endStr,
+		CurrentCycleEndAt:      endStr,
 		AllocationMode:         plan.AllocationMode,
 		RecalcIntervalMinutes:  plan.RecalcIntervalMinutes,
 		ToleranceUSD:           core.MathRound(plan.ToleranceUSD, 2),
@@ -538,17 +538,9 @@ func (svc *Service) validateAndNormalizePlanPayload(ctx context.Context, editing
 		return planRecord{}, nil, core.ValidationError("资源占比必须在 (0, 100] 范围内")
 	}
 	share = core.MathRound(share, 2)
-	if enabled && res.Kind == pool.KindCredential {
-		var otherSum float64
-		if err := svc.rt.ReadConn().QueryRowContext(ctx, `
-			SELECT COALESCE(SUM(resource_share_percent), 0)
-			FROM plans
-			WHERE enabled = 1 AND resource_key = ? AND id <> ?
-		`, resourceKey, editingPlanID).Scan(&otherSum); err != nil {
+	if enabled {
+		if err := svc.validateEnabledPlanShare(ctx, editingPlanID, resourceKey, res.Kind, share); err != nil {
 			return planRecord{}, nil, err
-		}
-		if otherSum+share > 100.0001 {
-			return planRecord{}, nil, core.ValidationError(fmt.Sprintf("该凭证资源已分配 %.2f%%，加上本次 %.2f%% 将超过 100%%", otherSum, share))
 		}
 	}
 
@@ -587,17 +579,21 @@ func (svc *Service) validateAndNormalizePlanPayload(ctx context.Context, editing
 	cm := strings.TrimSpace(p.CycleMode)
 	var cycleDur int64
 	switch cm {
+	case PlanCycleNeverExpires:
+		startsAt, endsAt = nil, nil
 	case PlanCycleOneTime:
 		if startsAt == nil || endsAt == nil || !endsAt.After(*startsAt) {
 			return planRecord{}, nil, core.ValidationError("单次时间段周期必须填写有效的开始和结束时间，且结束时间晚于开始时间")
 		}
 		cycleDur = int64(endsAt.Sub(*startsAt).Seconds())
 	case PlanCycleFixedCycle:
-		if p.CycleDurationSeconds > 0 {
-			if p.CycleDurationSeconds < 300 {
-				return planRecord{}, nil, core.ValidationError("固定循环周期不能短于 5 分钟 (300 秒)")
+		if p.CycleDurationSeconds != 0 {
+			if p.CycleDurationSeconds < 300 || p.CycleDurationSeconds > int64(math.MaxInt64)/int64(time.Second) {
+				return planRecord{}, nil, core.ValidationError("固定循环周期必须是可用的时长，且不短于 5 分钟")
 			}
 			cycleDur = p.CycleDurationSeconds
+		} else if windowKey == PlanWindowMonthly {
+			// A zero duration keeps the calendar-month behavior of existing plans.
 		} else if windowKey != "" && windowKey != PlanWindowNone {
 			cycleDur = defaultPeriodSecondsForWindow(windowKey)
 		} else {
@@ -612,7 +608,7 @@ func (svc *Service) validateAndNormalizePlanPayload(ctx context.Context, editing
 		}
 		cycleDur = defaultPeriodSecondsForWindow(windowKey)
 	default:
-		return planRecord{}, nil, core.ValidationError("周期模式必须是 one_time、fixed_cycle 或 follow_resource")
+		return planRecord{}, nil, core.ValidationError("周期模式必须是 one_time、fixed_cycle、follow_resource 或 never_expires")
 	}
 
 	rec := planRecord{
@@ -682,6 +678,23 @@ func (svc *Service) validateAndNormalizePlanPayload(ctx context.Context, editing
 	return rec, cleanMembers, nil
 }
 
+func (svc *Service) validateEnabledPlanShare(ctx context.Context, planID int, resourceKey, kind string, share float64) error {
+	if kind != pool.KindCredential {
+		return nil
+	}
+	var otherSum float64
+	if err := svc.rt.ReadConn().QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(resource_share_percent), 0) FROM plans
+		WHERE enabled = 1 AND resource_key = ? AND id <> ?
+	`, resourceKey, planID).Scan(&otherSum); err != nil {
+		return err
+	}
+	if otherSum+share > 100.0001 {
+		return core.ValidationError(fmt.Sprintf("该凭证资源已分配 %.2f%%，加上本次 %.2f%% 将超过 100%%", otherSum, share))
+	}
+	return nil
+}
+
 func (svc *Service) createPlan(ctx context.Context, payload planSavePayload) (PlanRow, error) {
 	svc.rt.UsageMu.Lock()
 	rec, members, err := svc.validateAndNormalizePlanPayload(ctx, 0, payload)
@@ -726,7 +739,7 @@ func (svc *Service) createPlan(ctx context.Context, payload planSavePayload) (Pl
 		rec.PlanID, rec.Name, rec.Description, rec.Enabled,
 		rec.ResourceKey, rec.ResourceKind, rec.ResourceProvider, rec.ResourceLabel, rec.ResourceSharePercent,
 		rec.BudgetMode, rec.WindowKey, rec.BaselineUSD, rec.CycleMode, rec.CycleDurationSeconds,
-		core.DBTimePtr(rec.StartsAt), core.DBTimePtr(rec.EndsAt), cycleKey, core.DBTime(cycleStart), core.DBTime(cycleEnd),
+		core.DBTimePtr(rec.StartsAt), core.DBTimePtr(rec.EndsAt), cycleKey, core.DBTime(cycleStart), core.DBTimePtr(cycleEndPointer(cycleEnd)),
 		rec.AllocationMode, rec.RecalcIntervalMinutes, rec.ToleranceUSD,
 		nowStr, nowStr, nowStr,
 	)
@@ -763,6 +776,7 @@ func (svc *Service) createPlan(ctx context.Context, payload planSavePayload) (Pl
 		return PlanRow{}, err
 	}
 	committed = true
+	svc.rt.BumpUsageRev()
 	svc.rt.UsageMu.Unlock()
 
 	svc.bumpRouterRulesAndPushAsync(ctx)
@@ -853,7 +867,7 @@ func (svc *Service) updatePlan(ctx context.Context, planID int, payload planSave
 		rec.Name, rec.Description, rec.Enabled,
 		rec.ResourceKey, rec.ResourceKind, rec.ResourceProvider, rec.ResourceLabel, rec.ResourceSharePercent,
 		rec.BudgetMode, rec.WindowKey, rec.BaselineUSD, rec.CycleMode, rec.CycleDurationSeconds,
-		core.DBTimePtr(rec.StartsAt), core.DBTimePtr(rec.EndsAt), cycleKey, core.DBTime(cycleStart), core.DBTime(cycleEnd),
+		core.DBTimePtr(rec.StartsAt), core.DBTimePtr(rec.EndsAt), cycleKey, core.DBTime(cycleStart), core.DBTimePtr(cycleEndPointer(cycleEnd)),
 		rec.AllocationMode, rec.RecalcIntervalMinutes, rec.ToleranceUSD,
 		nowStr, nowStr, planID,
 	); err != nil {
@@ -911,6 +925,9 @@ func (svc *Service) updatePlan(ctx context.Context, planID int, payload planSave
 		return PlanRow{}, err
 	}
 	committed = true
+	if rec.Name != existing.Name {
+		svc.rt.BumpUsageRev()
+	}
 	svc.rt.UsageMu.Unlock()
 
 	svc.bumpRouterRulesAndPushAsync(ctx)
@@ -944,6 +961,7 @@ func (svc *Service) deletePlan(ctx context.Context, planID int) error {
 		svc.rt.UsageMu.Unlock()
 		return err
 	}
+	svc.rt.BumpUsageRev()
 	svc.rt.UsageMu.Unlock()
 	svc.bumpRouterRulesAndPushAsync(ctx)
 	return nil
@@ -1095,6 +1113,22 @@ func (svc *Service) handlePlans(w http.ResponseWriter, r *http.Request) error {
 				}
 				core.WriteJSON(w, http.StatusOK, row)
 				return nil
+			case http.MethodPatch:
+				var payload struct {
+					Enabled *bool `json:"enabled"`
+				}
+				if err := core.DecodeJSON(r, &payload); err != nil {
+					return err
+				}
+				if payload.Enabled == nil {
+					return core.ValidationError("请选择计划启用状态")
+				}
+				row, err := svc.setPlanEnabled(r.Context(), planID, *payload.Enabled)
+				if err != nil {
+					return err
+				}
+				core.WriteJSON(w, http.StatusOK, row)
+				return nil
 			case http.MethodDelete:
 				if err := svc.deletePlan(r.Context(), planID); err != nil {
 					return err
@@ -1104,6 +1138,23 @@ func (svc *Service) handlePlans(w http.ResponseWriter, r *http.Request) error {
 			default:
 				return core.MethodNotAllowed()
 			}
+		}
+		if len(parts) == 2 && parts[1] == "reset" {
+			if err := core.RequireMethod(r, http.MethodPost); err != nil {
+				return err
+			}
+			var payload struct {
+				RestartCycle bool `json:"restart_cycle"`
+			}
+			if err := core.DecodeJSON(r, &payload); err != nil {
+				return err
+			}
+			row, err := svc.resetPlan(r.Context(), planID, payload.RestartCycle)
+			if err != nil {
+				return err
+			}
+			core.WriteJSON(w, http.StatusOK, row)
+			return nil
 		}
 		if len(parts) == 2 && parts[1] == "recalculate" {
 			if err := core.RequireMethod(r, http.MethodPost); err != nil {

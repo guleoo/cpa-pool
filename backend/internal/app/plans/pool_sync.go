@@ -56,6 +56,7 @@ type PoolResourceView struct {
 	AllocatedSharePercent float64                   `json:"allocated_share_percent"`
 	AvailableSharePercent float64                   `json:"available_share_percent"`
 	Windows               []PoolResourceWindow      `json:"windows"`
+	WindowBudgetUSD       map[string]float64        `json:"window_budget_usd,omitempty"`
 	LastSyncedAt          string                    `json:"last_synced_at"`
 	UpdatedAt             string                    `json:"updated_at"`
 }
@@ -728,6 +729,20 @@ func (svc *Service) buildPoolResourceViews(ctx context.Context) ([]PoolResourceV
 				return windowSortOrder(wins[i].WindowKey) < windowSortOrder(wins[j].WindowKey)
 			})
 		}
+		var windowBudgets map[string]float64
+		if r.Capabilities.WindowQuota && len(wins) > 0 {
+			windowBudgets = make(map[string]float64, len(wins)+1)
+			forecastPlan := planRecord{ResourceKey: r.ResourceKey, BudgetMode: PlanBudgetWindowForecast, WindowKey: PlanWindowMonthly}
+			_, monthly, _, _ := computePlanEffectivePool(forecastPlan, windowsByRes)
+			if monthly > 0 {
+				windowBudgets[PlanWindowMonthly] = monthly
+			}
+			for _, window := range wins {
+				if window.WindowKey != PlanWindowMonthly && window.ForecastTotalUSD > 0 {
+					windowBudgets[window.WindowKey] = budgetCapacityUSD(window)
+				}
+			}
+		}
 		views = append(views, PoolResourceView{
 			ResourceKey:           r.ResourceKey,
 			Kind:                  r.Kind,
@@ -748,6 +763,7 @@ func (svc *Service) buildPoolResourceViews(ctx context.Context) ([]PoolResourceV
 			AllocatedSharePercent: alloc,
 			AvailableSharePercent: core.MathRound(math.Max(0, 100-alloc), 2),
 			Windows:               wins,
+			WindowBudgetUSD:       windowBudgets,
 			LastSyncedAt:          core.APIDateTime(r.LastSyncedAt),
 			UpdatedAt:             core.APIDateTime(r.UpdatedAt),
 		})

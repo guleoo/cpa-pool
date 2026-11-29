@@ -7,10 +7,12 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -820,5 +822,134 @@ func TestSetupPreservesExistingHostPortUnlessExplicitlyProvided(t *testing.T) {
 	stdout.Reset()
 	if err := mgr.RunCLI(context.Background(), []string{"setup", "-p", "0"}); err == nil {
 		t.Fatalf("expected error for explicit -p 0, got nil")
+	}
+}
+
+func TestPoolUpdateRunsNewBinaryMigrateAndRollsBackOnFailure(t *testing.T) {
+	t.Setenv("CPA_POOL_REPO", "test-owner/cpa-pool")
+	t.Setenv("CPA_POOL_DOWNLOAD_URL", "")
+
+	tmp := t.TempDir()
+	exePath := filepath.Join(tmp, "cpa-pool")
+	dataDir := filepath.Join(tmp, "custom-data")
+	if err := os.WriteFile(exePath, []byte("cpa-pool-binary-0.1.1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	tar020 := makeTarGz(t, "cpa-pool", []byte("cpa-pool-binary-0.2.0"))
+	tar030 := makeTarGz(t, "cpa-pool", []byte("cpa-pool-binary-0.3.0"))
+
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/test-owner/cpa-pool/releases/tags/v0.2.0":
+			_ = json.NewEncoder(w).Encode(githubRelease{
+				TagName: "v0.2.0",
+				Assets: []githubAsset{{
+					Name:               "cpa-pool_v0.2.0_linux_amd64.tar.gz",
+					BrowserDownloadURL: server.URL + "/dl/cpa-pool-0.2.0.tar.gz",
+				}},
+			})
+		case "/repos/test-owner/cpa-pool/releases/tags/v0.3.0":
+			_ = json.NewEncoder(w).Encode(githubRelease{
+				TagName: "v0.3.0",
+				Assets: []githubAsset{{
+					Name:               "cpa-pool_v0.3.0_linux_amd64.tar.gz",
+					BrowserDownloadURL: server.URL + "/dl/cpa-pool-0.3.0.tar.gz",
+				}},
+			})
+		case "/dl/cpa-pool-0.2.0.tar.gz":
+			_, _ = w.Write(tar020)
+		case "/dl/cpa-pool-0.3.0.tar.gz":
+			_, _ = w.Write(tar030)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	fakeSvc := &fakeServiceManager{backend: "fake", installed: true, running: true}
+	var stdout bytes.Buffer
+	migrateCalls := 0
+	var seenBinary, seenDataDir string
+	var migrateErr error
+
+	mgr := &Manager{
+		Stdin:         strings.NewReader(""),
+		Stdout:        &stdout,
+		HTTPClient:    server.Client(),
+		Service:       fakeSvc,
+		ExecPath:      exePath,
+		GOOS:          "linux",
+		GOARCH:        "amd64",
+		GitHubAPIBase: server.URL,
+		GitHubBase:    server.URL,
+		SkipAppDBSync: true,
+		SkipHTTPWait:  true,
+		MigratePoolBinary: func(_ context.Context, gotExe, gotDataDir string) (string, error) {
+			migrateCalls++
+			b, _ := os.ReadFile(gotExe)
+			seenBinary = string(b)
+			seenDataDir = gotDataDir
+			if fakeSvc.running {
+				t.Errorf("service must stay stopped while running new binary migrate")
+			}
+			if migrateErr != nil {
+				return "", migrateErr
+			}
+			return "schema v202611290003", nil
+		},
+	}
+	if err := mgr.savePoolState(PoolServiceState{Addr: "127.0.0.1:18399", DataDir: dataDir}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Successful update: replaces binary, runs new binary migrate against service dataDir, then restarts service.
+	if err := mgr.RunPoolUpdateCLI(context.Background(), []string{"-v", "0.2.0"}); err != nil {
+		t.Fatalf("update -v 0.2.0 failed: %v\n%s", err, stdout.String())
+	}
+	if migrateCalls != 1 || seenBinary != "cpa-pool-binary-0.2.0" || seenDataDir != dataDir {
+		t.Fatalf("migrate calls=%d seenBinary=%q seenDataDir=%q want (%q, %q)", migrateCalls, seenBinary, seenDataDir, "cpa-pool-binary-0.2.0", dataDir)
+	}
+	if !fakeSvc.running {
+		t.Fatal("expected service restarted after successful update and migration")
+	}
+
+	// 2. Failed migration: must roll back binary to 0.2.0 and restart previous service.
+	migrateErr = errors.New("boom: bad migration")
+	stdout.Reset()
+	if err := mgr.RunPoolUpdateCLI(context.Background(), []string{"-v", "0.3.0"}); err == nil {
+		t.Fatalf("expected error when new binary migration fails, output:\n%s", stdout.String())
+	}
+	gotBin, err := os.ReadFile(exePath)
+	if err != nil || string(gotBin) != "cpa-pool-binary-0.2.0" {
+		t.Fatalf("binary after migration failure = %q (err=%v), want rolled back to 0.2.0", string(gotBin), err)
+	}
+	if !fakeSvc.running {
+		t.Fatal("expected old service restarted after migration rollback")
+	}
+}
+
+func TestRunBinaryMigrateHelper(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell script helper test")
+	}
+	tmp := t.TempDir()
+	script := filepath.Join(tmp, "cpa-pool")
+	body := "#!/bin/sh\nif [ \"$1\" != \"migrate\" ]; then echo wrong-arg >&2; exit 2; fi\necho \"migration completed: db=$CPA_POOL_DATA_DIR/db/cpa_pool.sqlite3 previous_version=202611290002 current_version=202611290003 target_version=202611290003\"\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := runBinaryMigrate(context.Background(), script, filepath.Join(tmp, "data"))
+	if err != nil || summary != "schema v202611290003" {
+		t.Fatalf("runBinaryMigrate ok case: summary=%q err=%v", summary, err)
+	}
+
+	failScript := filepath.Join(tmp, "cpa-pool-fail")
+	if err := os.WriteFile(failScript, []byte("#!/bin/sh\necho 'migration sql failed' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runBinaryMigrate(context.Background(), failScript, filepath.Join(tmp, "data")); err == nil || !strings.Contains(err.Error(), "migration sql failed") {
+		t.Fatalf("expected migration error with stderr output, got %v", err)
 	}
 }

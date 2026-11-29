@@ -94,6 +94,8 @@ type Manager struct {
 	SkipAppDBSync bool
 	// SkipHTTPWait skips readiness polling loops in unit tests using fake services.
 	SkipHTTPWait bool
+	// MigratePoolBinary overrides invoking `<new-cpa-pool> migrate` during UpdatePool (used in unit tests).
+	MigratePoolBinary func(ctx context.Context, exePath, dataDir string) (string, error)
 }
 
 func NewManager(stdin io.Reader, stdout io.Writer) *Manager {

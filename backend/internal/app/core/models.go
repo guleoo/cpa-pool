@@ -67,13 +67,23 @@ type AvailableModelSource struct {
 }
 
 type AvailableModelPrice struct {
-	Provider                   string  `json:"provider"`
-	Model                      string  `json:"model"`
-	InputUSDPerMillion         float64 `json:"input_usd_per_million"`
-	OutputUSDPerMillion        float64 `json:"output_usd_per_million"`
-	CacheReadUSDPerMillion     float64 `json:"cache_read_usd_per_million"`
-	CacheCreationUSDPerMillion float64 `json:"cache_creation_usd_per_million"`
-	BillingUnit                string  `json:"billing_unit"`
+	Provider                              string   `json:"provider"`
+	Model                                 string   `json:"model"`
+	InputUSDPerMillion                    float64  `json:"input_usd_per_million"`
+	OutputUSDPerMillion                   float64  `json:"output_usd_per_million"`
+	CacheReadUSDPerMillion                float64  `json:"cache_read_usd_per_million"`
+	CacheCreationUSDPerMillion            float64  `json:"cache_creation_usd_per_million"`
+	BillingUnit                           string   `json:"billing_unit"`
+	LongContextThresholdTokens            *int     `json:"long_context_threshold_tokens"`
+	FastEnabled                           bool     `json:"fast_enabled"`
+	LongContextInputUSDPerMillion         *float64 `json:"long_context_input_usd_per_million"`
+	LongContextOutputUSDPerMillion        *float64 `json:"long_context_output_usd_per_million"`
+	LongContextCacheReadUSDPerMillion     *float64 `json:"long_context_cache_read_usd_per_million"`
+	LongContextCacheCreationUSDPerMillion *float64 `json:"long_context_cache_creation_usd_per_million"`
+	FastInputUSDPerMillion                *float64 `json:"fast_input_usd_per_million"`
+	FastOutputUSDPerMillion               *float64 `json:"fast_output_usd_per_million"`
+	FastCacheReadUSDPerMillion            *float64 `json:"fast_cache_read_usd_per_million"`
+	FastCacheCreationUSDPerMillion        *float64 `json:"fast_cache_creation_usd_per_million"`
 }
 
 type AvailableModelItem struct {

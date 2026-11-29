@@ -3,9 +3,13 @@ package apptest
 import (
 	"context"
 	"database/sql"
+	"path/filepath"
 	"testing"
 
+	"cpa-pool/backend/internal/app/core"
 	backendMigrations "cpa-pool/backend/migrations"
+
+	"github.com/pressly/goose/v3"
 )
 
 func TestRunMigrationsCreatesGooseVersionAndFinalSchema(t *testing.T) {
@@ -182,4 +186,60 @@ func testColumnExists(t *testing.T, db *sql.DB, table, column string) bool {
 		}
 	}
 	return false
+}
+
+func TestPlanCycleMigrationPreservesExistingRowsAndSequences(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", core.SQLiteDSN(filepath.Join(t.TempDir(), "before.sqlite"), false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	migrator, err := goose.NewProvider(goose.DialectSQLite3, db, backendMigrations.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrator.UpTo(ctx, 202611290002); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`INSERT INTO users (id, username, password_hash, password_salt, created_at, updated_at) VALUES (3, 'member', 'hash', 'salt', '2026-11-12', '2026-11-12')`,
+		`INSERT INTO plans (id, plan_id, name, resource_key, window_key, cycle_duration_seconds, created_at, updated_at) VALUES (8, 'monthly', 'Monthly', 'resource', 'monthly', 2592000, '2026-11-12', '2026-11-12')`,
+		`INSERT INTO plan_members (id, plan_id, user_id, allocated_usd, used_usd, updated_at) VALUES (12, 8, 3, 10, 4, '2026-11-12')`,
+		`INSERT INTO plan_charges (id, dedupe_key, plan_id, plan_member_id, user_id, amount_usd, created_at) VALUES (14, 'kept', 8, 12, 3, 4, '2026-11-12'), (30, 'deleted', 8, 12, 3, 1, '2026-11-12')`,
+		`DELETE FROM plan_charges WHERE id = 30`,
+	} {
+		if _, err := db.ExecContext(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := migrator.Up(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	var code string
+	var duration int64
+	var used, amount float64
+	err = db.QueryRow(`
+		SELECT p.plan_id, p.cycle_duration_seconds, m.used_usd, c.amount_usd
+		FROM plans p JOIN plan_members m ON m.plan_id=p.id JOIN plan_charges c ON c.plan_member_id=m.id AND c.plan_id=p.id
+		WHERE p.id=8 AND m.id=12 AND c.id=14
+	`).Scan(&code, &duration, &used, &amount)
+	if err != nil || code != "monthly" || duration != 0 || used != 4 || amount != 4 {
+		t.Fatalf("migrated cycle and balances: %q %d %v %v (%v)", code, duration, used, amount, err)
+	}
+	result, err := db.Exec(`INSERT INTO plan_charges (dedupe_key, plan_id, plan_member_id, user_id, created_at) VALUES ('next', 8, 12, 3, '2026-11-12')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, err := result.LastInsertId(); err != nil || id != 31 {
+		t.Fatalf("charge sequence after migration: %d (%v)", id, err)
+	}
+	if _, err = db.Exec("DELETE FROM plans WHERE id=8"); err != nil {
+		t.Fatal(err)
+	}
+	var children int
+	if err := db.QueryRow("SELECT (SELECT COUNT(*) FROM plan_members)+(SELECT COUNT(*) FROM plan_charges)").Scan(&children); err != nil || children != 0 {
+		t.Fatalf("cascade after migration left %d rows (%v)", children, err)
+	}
 }

@@ -9,7 +9,6 @@ import {
   NIcon,
   NSpace,
   NSpin,
-  NTag,
   type DataTableColumns,
 } from 'naive-ui'
 import { Cpu, KeyRound, RefreshCw, ShieldCheck } from 'lucide-vue-next'
@@ -58,8 +57,7 @@ function displayText(value: string | null | undefined): string {
 
 function formatUsdPerMtok(value: number): string {
   return value.toLocaleString(currentLanguage.value === 'zh' ? 'zh-CN' : 'en-US', {
-    minimumFractionDigits: 3,
-    maximumFractionDigits: 3,
+    maximumFractionDigits: 8,
   })
 }
 
@@ -85,10 +83,20 @@ function renderBillingUnit() {
 }
 
 function renderPriceValue(row: AvailableModel, field: PriceField) {
-  if (!row.price) {
-    return '-'
-  }
-  return formatUsdPerMtok(row.price[field])
+  const price = row.price
+  if (!price) return '—'
+  const base = price[field]
+  return h('div', { class: 'model-rate-stack' }, [
+    h('strong', formatUsdPerMtok(base)),
+    price.long_context_threshold_tokens != null
+      ? h('span', {
+          title: t(`输入超过 ${price.long_context_threshold_tokens.toLocaleString()} Token`, `Input over ${price.long_context_threshold_tokens.toLocaleString()} tokens`),
+        }, `${t('长上下文', 'Long context')} ${formatUsdPerMtok(price[`long_context_${field}`] ?? base)}`)
+      : null,
+    price.fast_enabled
+      ? h('span', `Fast ${formatUsdPerMtok(price[`fast_${field}`] ?? base)}`)
+      : null,
+  ])
 }
 
 function goToApiKeys() {
@@ -110,44 +118,11 @@ async function refresh() {
 
 const columns = computed<DataTableColumns<AvailableModel>>(() => [
   {
-    title: t('模型 ID', 'Model ID'),
-    key: 'id',
-    width: 270,
-    ellipsis: { tooltip: true },
-    render: (row) => h('span', { class: 'model-id' }, row.id),
-  },
-  {
     title: t('名称', 'Name'),
     key: 'name',
     width: 220,
     ellipsis: { tooltip: true },
     render: (row) => displayText(row.name),
-  },
-  {
-    title: t('所有者', 'Owner'),
-    key: 'owner',
-    width: 150,
-    render: (row) => displayText(row.owner),
-  },
-  {
-    title: t('来源 Key', 'Source Key'),
-    key: 'sources',
-    width: 220,
-    render: (row) =>
-      h(
-        NSpace,
-        { size: 4, wrap: true },
-        {
-          default: () =>
-            row.sources.map((source) =>
-              h(
-                NTag,
-                { key: source.api_key_hash, size: 'small', bordered: false, type: 'info' },
-                { default: () => `${source.description} · ${source.api_key_preview}` },
-              ),
-            ),
-        },
-      ),
   },
   {
     title: t('计费方式', 'Billing'),
@@ -297,7 +272,7 @@ onMounted(refresh)
             :data="response.models"
             :pagination="{ pageSize: 20 }"
             max-height="max(240px, calc(100dvh - 360px))"
-            :scroll-x="1550"
+            :scroll-x="910"
             table-layout="fixed"
           />
         </template>
@@ -328,9 +303,15 @@ onMounted(refresh)
   overflow: hidden;
 }
 
-.model-id {
-  font-family: "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
-  font-size: 13px;
+:deep(.model-rate-stack) {
+  display: grid;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+:deep(.model-rate-stack span) {
+  color: var(--cpa-text-muted);
+  font-size: 12px;
 }
 
 .alert-row {

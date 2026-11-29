@@ -158,6 +158,9 @@ func defaultPeriodSecondsForWindow(windowKey string) int64 {
 func resolvePlanCycle(plan planRecord, windowsByRes map[string]map[string]PoolResourceWindow, now time.Time) (cycleKey string, startAt, endAt time.Time, active bool) {
 	now = now.In(core.TimeLocation)
 	switch plan.CycleMode {
+	case PlanCycleNeverExpires:
+		return PlanCycleNeverExpires, plan.CreatedAt.In(core.TimeLocation), time.Time{}, true
+
 	case PlanCycleOneTime:
 		if plan.StartsAt != nil {
 			startAt = plan.StartsAt.In(core.TimeLocation)
@@ -221,7 +224,7 @@ func resolvePlanCycle(plan planRecord, windowsByRes map[string]map[string]PoolRe
 		if plan.StartsAt != nil {
 			anchor = plan.StartsAt.In(core.TimeLocation)
 		}
-		isMonthly := plan.WindowKey == PlanWindowMonthly
+		isMonthly := plan.WindowKey == PlanWindowMonthly && plan.CycleDurationSeconds == 0
 		if plan.StartsAt != nil && now.Before(anchor) {
 			endAt = advanceCycleEnd(anchor, plan.CycleDurationSeconds, isMonthly)
 			cycleKey = fmt.Sprintf("fixed:%d", anchor.Unix())
@@ -236,6 +239,13 @@ func resolvePlanCycle(plan planRecord, windowsByRes map[string]map[string]PoolRe
 		cycleKey = fmt.Sprintf("fixed:%d", startAt.Unix())
 		return cycleKey, startAt, endAt, true
 	}
+}
+
+func cycleEndPointer(end time.Time) *time.Time {
+	if end.IsZero() {
+		return nil
+	}
+	return &end
 }
 
 func advanceCycleEnd(start time.Time, durSec int64, isMonthly bool) time.Time {
@@ -464,7 +474,9 @@ func (svc *Service) reconcileSinglePlanLocked(
 	bootstrapped := plan.CurrentCycleKey == ""
 	_, poolUSD, _, _ := computePlanEffectivePool(plan, windowsByRes)
 
-	needPlanCycleUpdate := rolledOver || bootstrapped || plan.CurrentCycleStartAt == nil || plan.CurrentCycleEndAt == nil || !plan.CurrentCycleEndAt.Equal(cycleEnd)
+	endChanged := (plan.CurrentCycleEndAt == nil && !cycleEnd.IsZero()) ||
+		(plan.CurrentCycleEndAt != nil && !plan.CurrentCycleEndAt.Equal(cycleEnd))
+	needPlanCycleUpdate := rolledOver || bootstrapped || plan.CurrentCycleStartAt == nil || endChanged
 	type memberUpdate struct {
 		m             planMemberRecord
 		used          float64
@@ -528,7 +540,7 @@ func (svc *Service) reconcileSinglePlanLocked(
 			UPDATE plans
 			SET current_cycle_key = ?, current_cycle_start_at = ?, current_cycle_end_at = ?, last_recalc_at = ?, updated_at = ?
 			WHERE id = ?
-		`, cycleKey, core.DBTime(cycleStart), core.DBTime(cycleEnd), nowStr, nowStr, plan.ID); err != nil {
+		`, cycleKey, core.DBTime(cycleStart), core.DBTimePtr(cycleEndPointer(cycleEnd)), nowStr, nowStr, plan.ID); err != nil {
 			return 0, false, err
 		}
 		if rolledOver {
@@ -787,7 +799,7 @@ func (svc *Service) applyPlanChargeInternal(ctx context.Context, record core.Usa
 	for i := range candidates {
 		c := candidates[i]
 		c.cycleKey, c.cycleStart, c.cycleEnd, c.active = resolvePlanCycle(c.plan, windowsByRes, now)
-		if !c.active && (c.plan.CycleMode == PlanCycleOneTime || c.plan.CycleMode == PlanCycleFixedCycle) {
+		if !c.active {
 			continue
 		}
 		if c.member.CycleKey != "" && c.member.CycleKey != c.cycleKey {
@@ -805,7 +817,8 @@ func (svc *Service) applyPlanChargeInternal(ctx context.Context, record core.Usa
 			return !activeCandidates[i].effectiveExhausted
 		}
 		if !activeCandidates[i].cycleEnd.Equal(activeCandidates[j].cycleEnd) {
-			return activeCandidates[i].cycleEnd.Before(activeCandidates[j].cycleEnd)
+			return !activeCandidates[i].cycleEnd.IsZero() &&
+				(activeCandidates[j].cycleEnd.IsZero() || activeCandidates[i].cycleEnd.Before(activeCandidates[j].cycleEnd))
 		}
 		return activeCandidates[i].plan.ID < activeCandidates[j].plan.ID
 	})
@@ -820,8 +833,8 @@ func (svc *Service) applyPlanChargeInternal(ctx context.Context, record core.Usa
 			_, _, _ = svc.reconcileSinglePlanLocked(ctx, matched.plan, planMembers, windowsByRes, now, true, "记账前周期切换")
 			_ = svc.rt.DB.QueryRowContext(ctx, `SELECT allocated_usd, used_usd, cycle_key, exhausted FROM plan_members WHERE id = ?`, matched.member.ID).Scan(&matched.member.AllocatedUSD, &matched.member.UsedUSD, &matched.member.CycleKey, &matched.member.Exhausted)
 		}
-	} else if matched.plan.CurrentCycleStartAt == nil || matched.plan.CurrentCycleEndAt == nil {
-		_, _ = svc.rt.DB.ExecContext(ctx, `UPDATE plans SET current_cycle_key = ?, current_cycle_start_at = ?, current_cycle_end_at = ? WHERE id = ?`, cycleKey, core.DBTime(cycleStart), core.DBTime(cycleEnd), matched.plan.ID)
+	} else if matched.plan.CurrentCycleStartAt == nil || (matched.plan.CurrentCycleEndAt == nil && !cycleEnd.IsZero()) {
+		_, _ = svc.rt.DB.ExecContext(ctx, `UPDATE plans SET current_cycle_key = ?, current_cycle_start_at = ?, current_cycle_end_at = ? WHERE id = ?`, cycleKey, core.DBTime(cycleStart), core.DBTimePtr(cycleEndPointer(cycleEnd)), matched.plan.ID)
 	}
 
 	var existing int
@@ -962,4 +975,3 @@ func (svc *Service) resolveUsageRecordUser(ctx context.Context, record core.Usag
 	}
 	return 0, "", false, nil
 }
-

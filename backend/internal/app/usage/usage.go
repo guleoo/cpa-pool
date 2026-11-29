@@ -1,8 +1,8 @@
 package usage
 
 import (
-	"cpa-pool/backend/internal/app/pricing"
 	"context"
+	"cpa-pool/backend/internal/app/pricing"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -40,7 +40,6 @@ type UsageFilters struct {
 	Failed            *bool
 	RequestID         *string
 }
-
 
 func usageAPITime(value time.Time) string {
 	return core.APIDateTime(value)
@@ -422,11 +421,18 @@ func (s *Service) usageRecords(w http.ResponseWriter, r *http.Request, filters U
 	if err != nil {
 		return err
 	}
+	planNames, err := s.usagePlanNames(r.Context(), records)
+	if err != nil {
+		return err
+	}
 	items := make([]map[string]any, 0, len(records))
 	redaction := usageRedactionOptions{MaskSource: !scope.IsAdmin, MaskAuthIndex: !scope.IsAdmin}
 	aliases := s.deps.Credentials.UsageAliases(r.Context(), records, scope.IsAdmin)
 	for _, record := range records {
 		item := listItemFromRecord(record, users, prices, redaction)
+		if name, ok := planNames[record.PlanID]; ok {
+			item["plan_name"] = name
+		}
 		if alias, ok := aliases[record.ID]; ok {
 			item["source_alias"] = alias
 		}
@@ -1025,6 +1031,35 @@ func (s *Service) userLookup(ctx context.Context, scope usageAccessScope) (map[s
 		lookup[user.Username] = userInfo{ID: user.ID, Username: user.Username, Name: name}
 	}
 	return lookup, nil
+}
+
+func (s *Service) usagePlanNames(ctx context.Context, records []core.UsageRecord) (map[string]string, error) {
+	names := make(map[string]string)
+	ids := make([]any, 0, len(records))
+	seen := make(map[string]bool)
+	for _, record := range records {
+		if record.PlanID != "" && !seen[record.PlanID] {
+			seen[record.PlanID] = true
+			ids = append(ids, record.PlanID)
+		}
+	}
+	if len(ids) == 0 {
+		return names, nil
+	}
+	query := "SELECT plan_id, name FROM plans WHERE plan_id IN (?" + strings.Repeat(",?", len(ids)-1) + ")"
+	rows, err := s.rt.ReadConn().QueryContext(ctx, query, ids...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		names[id] = name
+	}
+	return names, rows.Err()
 }
 
 func listItemFromRecord(record core.UsageRecord, users map[string]userInfo, prices map[[2]string]pricing.ModelPrice, redaction usageRedactionOptions) map[string]any {

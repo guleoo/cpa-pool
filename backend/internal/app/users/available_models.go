@@ -1,8 +1,8 @@
 package users
 
 import (
-	"cpa-pool/backend/internal/app/pricing"
 	"context"
+	"cpa-pool/backend/internal/app/pricing"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -25,7 +25,6 @@ var (
 		"object": true, "created": true,
 	}
 )
-
 
 func (s *Service) handleAvailableModels(w http.ResponseWriter, r *http.Request) error {
 	if err := core.RequireMethod(r, http.MethodGet); err != nil {
@@ -119,13 +118,23 @@ func (s *Service) availableModelsForUser(ctx context.Context, userID int) (core.
 	for _, model := range modelsByID {
 		if price := pricing.FindMatchingPrice(prices, model.Owner, &model.ID); price != nil {
 			model.Price = &core.AvailableModelPrice{
-				Provider:                   price.Provider,
-				Model:                      price.Model,
-				InputUSDPerMillion:         price.InputUSDPerMillion,
-				OutputUSDPerMillion:        price.OutputUSDPerMillion,
-				CacheReadUSDPerMillion:     price.CacheReadUSDPerMillion,
-				CacheCreationUSDPerMillion: price.CacheCreationUSDPerMillion,
-				BillingUnit:                price.BillingUnit,
+				Provider:                              price.Provider,
+				Model:                                 price.Model,
+				InputUSDPerMillion:                    price.InputUSDPerMillion,
+				OutputUSDPerMillion:                   price.OutputUSDPerMillion,
+				CacheReadUSDPerMillion:                price.CacheReadUSDPerMillion,
+				CacheCreationUSDPerMillion:            price.CacheCreationUSDPerMillion,
+				BillingUnit:                           price.BillingUnit,
+				LongContextThresholdTokens:            price.LongContextThresholdTokens,
+				FastEnabled:                           price.FastEnabled,
+				LongContextInputUSDPerMillion:         price.LongContextInputUSDPerMillion,
+				LongContextOutputUSDPerMillion:        price.LongContextOutputUSDPerMillion,
+				LongContextCacheReadUSDPerMillion:     price.LongContextCacheReadUSDPerMillion,
+				LongContextCacheCreationUSDPerMillion: price.LongContextCacheCreationUSDPerMillion,
+				FastInputUSDPerMillion:                price.FastInputUSDPerMillion,
+				FastOutputUSDPerMillion:               price.FastOutputUSDPerMillion,
+				FastCacheReadUSDPerMillion:            price.FastCacheReadUSDPerMillion,
+				FastCacheCreationUSDPerMillion:        price.FastCacheCreationUSDPerMillion,
 			}
 		}
 		response.Models = append(response.Models, model)

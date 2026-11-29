@@ -116,10 +116,16 @@ func (r *AdapterRegistry) NormalizeProvider(section string, raw map[string]any) 
 }
 
 func (r *AdapterRegistry) MatchUsage(res PoolResource, usage UsageIdentity) bool {
+	if res.Kind == KindProvider && strings.TrimSpace(res.RouteCompatName) == "" && !strings.EqualFold(strings.TrimSpace(res.Provider), "openai-compatibility") {
+		return NewAPIKeyProviderAdapter().MatchUsage(res, usage)
+	}
 	return r.For(res.Provider).MatchUsage(res, usage)
 }
 
 func (r *AdapterRegistry) BuildRouteTarget(res PoolResource, planID int, planName string, remainingUSD float64) RouteTarget {
+	if res.Kind == KindProvider && strings.TrimSpace(res.RouteCompatName) == "" && !strings.EqualFold(strings.TrimSpace(res.Provider), "openai-compatibility") {
+		return NewAPIKeyProviderAdapter().BuildRouteTarget(res, planID, planName, remainingUSD)
+	}
 	return r.For(res.Provider).BuildRouteTarget(res, planID, planName, remainingUSD)
 }
 

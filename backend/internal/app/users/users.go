@@ -41,7 +41,6 @@ type apiKeyQuotaPayload struct {
 	LimitUSD *float64 `json:"limit_usd"`
 }
 
-
 type UserAPIKey struct {
 	Quota       APIKeyQuotaStatus
 	APIKeyHash  string
@@ -84,37 +83,37 @@ type UserApiKeySummary struct {
 }
 
 type UserSummaryResponse struct {
-	ID                    int                 `json:"id"`
-	Username              string              `json:"username"`
-	IsAdmin               bool                `json:"is_admin"`
-	Nickname              string              `json:"nickname"`
-	DisabledAt            *time.Time          `json:"disabled_at"`
-	PasswordSet           bool                `json:"password_set"`
-	CreatedAt             time.Time           `json:"created_at"`
-	UpdatedAt             time.Time           `json:"updated_at"`
-	APIKeys               []UserApiKeySummary `json:"api_keys"`
-	KeyCount              int                 `json:"key_count"`
-	Records               int                 `json:"records"`
-	SuccessRecords        int                 `json:"success_records"`
-	FailedRecords         int                 `json:"failed_records"`
-	TotalTokens           int                 `json:"total_tokens"`
-	TodayRecords          int                 `json:"today_records"`
-	TodaySuccessRecords   int                 `json:"today_success_records"`
-	TodayFailedRecords    int                 `json:"today_failed_records"`
-	TodayInputTokens      int                 `json:"today_input_tokens"`
-	TodayOutputTokens     int                 `json:"today_output_tokens"`
-	TodayCachedTokens     int                 `json:"today_cached_tokens"`
-	TodayReasoningTokens  int                 `json:"today_reasoning_tokens"`
-	TodayTotalTokens      int                 `json:"today_total_tokens"`
-	TodayEstimatedCostUSD float64             `json:"today_estimated_cost_usd"`
-	TodayUnpricedRecords  int                 `json:"today_unpriced_records"`
-	FirstSeenAt           *time.Time          `json:"first_seen_at"`
-	LastSeenAt            *time.Time          `json:"last_seen_at"`
-	LastProvider          *string             `json:"last_provider"`
-	LastModel             *string             `json:"last_model"`
-	Providers             []string            `json:"providers"`
-	Models                []string            `json:"models"`
-	Plans                 []core.UserPlanBrief     `json:"plans"`
+	ID                    int                  `json:"id"`
+	Username              string               `json:"username"`
+	IsAdmin               bool                 `json:"is_admin"`
+	Nickname              string               `json:"nickname"`
+	DisabledAt            *time.Time           `json:"disabled_at"`
+	PasswordSet           bool                 `json:"password_set"`
+	CreatedAt             time.Time            `json:"created_at"`
+	UpdatedAt             time.Time            `json:"updated_at"`
+	APIKeys               []UserApiKeySummary  `json:"api_keys"`
+	KeyCount              int                  `json:"key_count"`
+	Records               int                  `json:"records"`
+	SuccessRecords        int                  `json:"success_records"`
+	FailedRecords         int                  `json:"failed_records"`
+	TotalTokens           int                  `json:"total_tokens"`
+	TodayRecords          int                  `json:"today_records"`
+	TodaySuccessRecords   int                  `json:"today_success_records"`
+	TodayFailedRecords    int                  `json:"today_failed_records"`
+	TodayInputTokens      int                  `json:"today_input_tokens"`
+	TodayOutputTokens     int                  `json:"today_output_tokens"`
+	TodayCachedTokens     int                  `json:"today_cached_tokens"`
+	TodayReasoningTokens  int                  `json:"today_reasoning_tokens"`
+	TodayTotalTokens      int                  `json:"today_total_tokens"`
+	TodayEstimatedCostUSD float64              `json:"today_estimated_cost_usd"`
+	TodayUnpricedRecords  int                  `json:"today_unpriced_records"`
+	FirstSeenAt           *time.Time           `json:"first_seen_at"`
+	LastSeenAt            *time.Time           `json:"last_seen_at"`
+	LastProvider          *string              `json:"last_provider"`
+	LastModel             *string              `json:"last_model"`
+	Providers             []string             `json:"providers"`
+	Models                []string             `json:"models"`
+	Plans                 []core.UserPlanBrief `json:"plans"`
 }
 
 func (s *Service) handleUsers(w http.ResponseWriter, r *http.Request) error {
@@ -229,21 +228,6 @@ func (s *Service) handleUserByPath(w http.ResponseWriter, r *http.Request) error
 			return err
 		}
 		summary, err := s.bindUserAPIKey(r.Context(), userID, payload)
-		if err != nil {
-			return err
-		}
-		core.WriteJSON(w, http.StatusOK, summary)
-		return nil
-	}
-	if len(parts) == 4 && parts[1] == "api-keys" && parts[3] == "quota" {
-		if err := core.RequireMethod(r, http.MethodPut); err != nil {
-			return err
-		}
-		var payload apiKeyQuotaPayload
-		if err := core.DecodeJSON(r, &payload); err != nil {
-			return err
-		}
-		summary, err := s.updateAPIKeyQuota(r.Context(), userID, parts[2], payload.LimitUSD)
 		if err != nil {
 			return err
 		}
@@ -641,6 +625,21 @@ func (s *Service) deleteCurrentUserAPIKey(ctx context.Context, user *core.AuthUs
 	return s.removeUserAPIKey(ctx, user.ID, apiKeyHash)
 }
 
+const maxAPIKeysPerUser = 20
+
+func checkAPIKeyCapacity(ctx context.Context, tx *sql.Tx, userID int) error {
+	var existing int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM user_api_keys WHERE user_id = ?
+	`, userID).Scan(&existing); err != nil {
+		return err
+	}
+	if existing >= maxAPIKeysPerUser {
+		return core.ConflictError("每个用户最多可持有 20 个 API 密钥")
+	}
+	return nil
+}
+
 func (s *Service) upsertUserAPIKey(ctx context.Context, userID int, apiKeyHash, apiKey, description string) error {
 	now := core.DBTime(time.Now())
 	status, err := s.apiKeyQuotaStatus(ctx, apiKeyHash)
@@ -655,6 +654,15 @@ func (s *Service) upsertUserAPIKey(ctx context.Context, userID int, apiKeyHash, 
 		}
 	}
 	return s.withAPIKeyTransaction(ctx, func(tx *sql.Tx) (func(context.Context) error, error) {
+		var alreadyBound bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM user_api_keys WHERE api_key_hash = ? AND user_id = ?)`, apiKeyHash, userID).Scan(&alreadyBound); err != nil {
+			return nil, err
+		}
+		if !alreadyBound {
+			if err := checkAPIKeyCapacity(ctx, tx, userID); err != nil {
+				return nil, err
+			}
+		}
 		if _, err := s.ensureAPIKeyQuotaTx(ctx, tx, apiKeyHash); err != nil {
 			return nil, err
 		}

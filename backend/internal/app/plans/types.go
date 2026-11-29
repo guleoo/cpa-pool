@@ -21,6 +21,7 @@ const (
 	PlanCycleOneTime        = "one_time"
 	PlanCycleFixedCycle     = "fixed_cycle"
 	PlanCycleFollowResource = "follow_resource"
+	PlanCycleNeverExpires   = "never_expires"
 
 	PlanAllocationPercent = "percent"
 	PlanAllocationFixed   = "fixed"
@@ -133,12 +134,12 @@ type PlansStateResponse struct {
 
 type CurrentUserPlansResponse struct {
 	Plans             []core.UserPlanBrief `json:"plans"`
-	Logs              []PlanLogItem   `json:"logs"`
-	ActivePlanCount   int             `json:"active_plan_count"`
-	EligiblePlanCount int             `json:"eligible_plan_count"`
-	TotalAllocatedUSD float64         `json:"total_allocated_usd"`
-	TotalUsedUSD      float64         `json:"total_used_usd"`
-	TotalRemainingUSD float64         `json:"total_remaining_usd"`
+	Logs              []PlanLogItem        `json:"logs"`
+	ActivePlanCount   int                  `json:"active_plan_count"`
+	EligiblePlanCount int                  `json:"eligible_plan_count"`
+	TotalAllocatedUSD float64              `json:"total_allocated_usd"`
+	TotalUsedUSD      float64              `json:"total_used_usd"`
+	TotalRemainingUSD float64              `json:"total_remaining_usd"`
 }
 
 type planMemberInput struct {

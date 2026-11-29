@@ -797,12 +797,19 @@ const metricCards = computed<MetricCardConfig[]>(() => {
   ]
 })
 
-function formatTrendBucket(value: string): string {
+function formatTrendBucket(value: string, preset: QuickRangeKey | null): string {
+  if (preset === 'today' || preset === 'last24h') {
+    return value.match(/ (\d{2}:\d{2})$/)?.[1] ?? value
+  }
+  if (preset) {
+    return value.slice(0, 10)
+  }
   const formatted = formatDateTime(value, { includeSecond: false })
   return formatted === '-' ? value : formatted
 }
 
 const trendOption = computed<ChartOption>(() => {
+  const preset = activeQuickRange.value
   const mutedColor = cssVar('--cpa-text-muted', '#6a7d87')
   const gridColor = cssVar('--cpa-chart-grid', 'rgba(120, 146, 151, 0.18)')
   const requestColor = cssVar('--cpa-accent-blue', '#1d8dff')
@@ -830,7 +837,7 @@ const trendOption = computed<ChartOption>(() => {
       axisLabel: {
         hideOverlap: true,
         color: mutedColor,
-        formatter: (value: string) => formatTrendBucket(value),
+        formatter: (value: string) => formatTrendBucket(value, preset),
       },
       axisLine: { lineStyle: { color: gridColor } },
       axisTick: { show: false },
@@ -1423,7 +1430,7 @@ onBeforeUnmount(() => {
                     type="button"
                     @click="goRecords({ failed: true })"
                   >
-                    <span>{{ formatTrendBucket(item.bucket) }}</span>
+                    <span>{{ formatTrendBucket(item.bucket, activeQuickRange) }}</span>
                     <strong>{{ t(`${formatInteger(item.records)} 次`, `${formatInteger(item.records)} requests`) }}</strong>
                     <em>{{ formatCompact(item.total_tokens) }} Token</em>
                   </button>

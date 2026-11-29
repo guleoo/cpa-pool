@@ -811,6 +811,12 @@ func (r *AccountInspectionRunner) inspectOne(ctx context.Context, raw map[string
 			}
 		}
 	}
+	if hasPrimary {
+		row.FiveHour, row.FiveReset = &fiveVal, fiveReset
+	}
+	if hasSecondary {
+		row.Weekly, row.WeeklyReset = &weekVal, weekReset
+	}
 	if res.Provider == "codex" && (!hasPrimary || !hasSecondary) {
 		row.Status = "未确认"
 		row.Reason = "未同时获得 5 小时和周额度，保持状态"
@@ -819,13 +825,8 @@ func (r *AccountInspectionRunner) inspectOne(ctx context.Context, raw map[string
 	}
 	if !hasPrimary && !hasSecondary {
 		fiveVal = obsWindows[0].RemainingPercent
-		fiveReset = obsWindows[0].ResetAtMS / 1000
+		row.FiveHour, row.FiveReset = &fiveVal, obsWindows[0].ResetAtMS/1000
 	}
-
-	row.FiveHour = &fiveVal
-	row.Weekly = &weekVal
-	row.FiveReset = fiveReset
-	row.WeeklyReset = weekReset
 
 	low := fiveVal <= row.FiveHourThreshold || weekVal <= row.WeeklyThreshold
 	switch {

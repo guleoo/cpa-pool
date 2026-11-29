@@ -938,3 +938,57 @@ func TestWindowForecastScopedDeltasAndPolicyReset(t *testing.T) {
 }
 
 func near2(a, b float64) bool { return math.Abs(a-b) <= 0.01 }
+
+func TestDisabledUserRemainsDeniedInRouterRulesWhenAllowUnboundEnabled(t *testing.T) {
+	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
+	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true, StartBackground: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	ctx := context.Background()
+
+	u1 := seedQuotaTestUser(t, a, "disabled-user")
+	userKey := "sk-disabled-user-key-001"
+	seedQuotaTestAPIKey(t, a, u1, userKey)
+	orKey := seedTestOpenAICompatResource(t, a, "OpenRouter")
+	enabled := true
+	if _, err := a.createPlan(ctx, planSavePayload{
+		PlanID:               "or-plan",
+		Name:                 "OR Plan",
+		Enabled:              &enabled,
+		ResourceKey:          orKey,
+		ResourceSharePercent: 100,
+		BudgetMode:           PlanBudgetFixed,
+		WindowKey:            PlanWindowNone,
+		BaselineUSD:          50,
+		CycleMode:            PlanCycleFixedCycle,
+		CycleDurationSeconds: 7 * 24 * 3600,
+		AllocationMode:       PlanAllocationFixed,
+		Members:              []planMemberInput{{UserID: u1, FixedBalanceUSD: 20}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`UPDATE router_sync_settings SET default_allow_unbound = 1 WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`UPDATE users SET disabled_at = ? WHERE id = ?`, dbTime(time.Now()), u1); err != nil {
+		t.Fatal(err)
+	}
+	a.Plans().InvalidateRouterSnapshotCache()
+
+	snap, err := a.buildRouterRulesSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !snap.DefaultAllowUnbound {
+		t.Fatal("expected DefaultAllowUnbound = true")
+	}
+	rule, found := snap.Keys[cpaCallerScope(userKey)]
+	if !found {
+		t.Fatal("disabled user key was omitted from router rules, allowing bypass under default_allow_unbound=true")
+	}
+	if len(rule.Targets) != 0 {
+		t.Fatalf("disabled user should have 0 targets, got %+v", rule.Targets)
+	}
+}
