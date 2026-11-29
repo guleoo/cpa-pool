@@ -33,7 +33,17 @@
    - 优先按周窗口推算值 × `30 / 7` 外推（`basis = "weekly_extrapolated"`）；
    - 其次按日窗口推算值 × `30` 外推（`basis = "daily_extrapolated"`）；
    - 否则回退 `baseline_usd`。
-4. 计划最终可用预算池：
+4. **跨窗口限额**：上游同时执行同一资源的所有窗口，因此绑定窗口 W 的预算还会受其他窗口约束。对每个满足以下条件的窗口 K：
+   - K 覆盖 W 的模型范围（K 适用于全部模型，或与 W 的模型范围相同）；
+   - K 不早于 W 重置（K 的剩余额度在 W 本周期内不会被补充）；
+   - K 有推算剩余额度 `forecast_remaining_usd`（已扣除安全余量），或已用尽（`remaining_percent = 0`，此时剩余视为 0）。
+
+   计划窗口预算取：
+   ```text
+   effective_window_usd = min(effective_window_usd, W.current_cost_usd + K.forecast_remaining_usd)
+   ```
+   即「W 中已花费 + K 还允许的额度」。生效时 `basis = "capped:<K 的窗口键>"`。例如绑定 5 小时窗口、但周额度只剩少量时，计划预算会被压到周剩余额度。固定余额分配的成员额度不受影响，只影响占比分配与超额提示。
+5. 计划最终可用预算池：
    ```text
    effective_pool_usd = effective_window_usd × (resource_share_percent / 100)
    ```

@@ -505,7 +505,13 @@ function poolBasisLabel(basis: string): string {
       return t('额度基线兜底', 'Baseline Fallback')
     case 'fixed_budget':
       return t('固定总预算', 'Fixed Budget')
+    case 'warmup':
+      return t('窗口推算预热中', 'Forecast warming up')
     default:
+      if (basis.startsWith('capped:')) {
+        const by = windowLabel(basis.slice('capped:'.length))
+        return t(`受${by}剩余额度限制`, `Capped by ${by} remaining`)
+      }
       return basis || '-'
   }
 }

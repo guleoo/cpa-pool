@@ -32,8 +32,8 @@ const (
 
 // CurrentPoolVersion and DefaultPoolRepo can be overridden at build time via -ldflags -X.
 var (
-	CurrentPoolVersion = "0.1.2"
-	DefaultPoolRepo    = "Guleo/cpa-pool"
+	CurrentPoolVersion = "0.1.3"
+	DefaultPoolRepo    = "guleoo/cpa-pool"
 )
 
 type PoolServiceState struct {
@@ -77,6 +77,38 @@ func (m *Manager) loadPoolState() (PoolServiceState, bool) {
 		return PoolServiceState{}, false
 	}
 	return st, true
+}
+
+// inheritPoolServiceEnv points CLI commands at the installed cpa-pool service.
+// The service unit sets CPA_POOL_ADDR and CPA_POOL_DATA_DIR, but a shell running
+// `cpa-pool cpa ...` usually does not: without this, the CLI would fall back to
+// the default address (writing a wrong router rules_url into CPA's config) and to
+// ./data relative to the working directory. Variables already set are kept.
+func (m *Manager) inheritPoolServiceEnv() {
+	st, ok := m.loadPoolState()
+	if !ok {
+		return
+	}
+	if addr := strings.TrimSpace(st.Addr); addr != "" &&
+		envUnset("CPA_POOL_ADDR", "CPA_HELPER_NEXT_ADDR", "CPA_HELPER_ADDR") {
+		_ = os.Setenv("CPA_POOL_ADDR", addr)
+	}
+	if dir := strings.TrimSpace(st.DataDir); dir != "" &&
+		envUnset("CPA_POOL_DATA_DIR", "CPA_HELPER_NEXT_DATA_DIR", "CPA_HELPER_DATA_DIR") {
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(m.executableDir(), dir)
+		}
+		_ = os.Setenv("CPA_POOL_DATA_DIR", dir)
+	}
+}
+
+func envUnset(names ...string) bool {
+	for _, name := range names {
+		if strings.TrimSpace(os.Getenv(name)) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *Manager) savePoolState(st PoolServiceState) error {

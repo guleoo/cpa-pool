@@ -17,6 +17,7 @@ func (m *Manager) RunCLI(ctx context.Context, args []string) error {
 	}
 	sub := strings.TrimSpace(args[0])
 	rest := args[1:]
+	m.inheritPoolServiceEnv()
 
 	switch sub {
 	case "setup":

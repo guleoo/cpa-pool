@@ -32,8 +32,11 @@ type PoolResourceWindow struct {
 	ForecastTotalUSD     float64 `json:"forecast_total_usd"`
 	ForecastRemainingUSD float64 `json:"forecast_remaining_usd"`
 	ForecastBasis        string  `json:"forecast_basis"`
-	ObservedAt           string  `json:"observed_at"`
-	UpdatedAt            string  `json:"updated_at"`
+	// ModelScopeJSON is the provider's model scope for the window ("" or kind=all
+	// means every model). Only used server-side to compare windows.
+	ModelScopeJSON string `json:"-"`
+	ObservedAt     string `json:"observed_at"`
+	UpdatedAt      string `json:"updated_at"`
 }
 
 type PoolResourceView struct {
@@ -293,7 +296,7 @@ func (svc *Service) loadPoolResourceWindowsMap(ctx context.Context) (map[string]
 		SELECT resource_key, window_key, window_label, remaining_percent, used_percent,
 		       period_seconds, cycle_start_ms, cycle_end_ms, reset_at_ms,
 		       current_cost_usd, previous_cost_usd, forecast_total_usd, forecast_remaining_usd, forecast_basis,
-		       CAST(observed_at AS TEXT), CAST(updated_at AS TEXT)
+		       model_scope_json, CAST(observed_at AS TEXT), CAST(updated_at AS TEXT)
 		FROM pool_resource_windows
 		ORDER BY resource_key ASC, window_key ASC
 	`)
@@ -310,7 +313,7 @@ func (svc *Service) loadPoolResourceWindowsMap(ctx context.Context) (map[string]
 			&w.ResourceKey, &w.WindowKey, &w.WindowLabel, &w.RemainingPercent, &w.UsedPercent,
 			&w.PeriodSeconds, &w.CycleStartMS, &w.CycleEndMS, &w.ResetAtMS,
 			&w.CurrentCostUSD, &w.PreviousCostUSD, &w.ForecastTotalUSD, &w.ForecastRemainingUSD, &w.ForecastBasis,
-			&obsText, &updText,
+			&w.ModelScopeJSON, &obsText, &updText,
 		); err != nil {
 			return nil, nil, err
 		}
@@ -345,7 +348,7 @@ func (svc *Service) loadPoolResourceWindowsForKeys(ctx context.Context, keys []s
 			SELECT resource_key, window_key, window_label, remaining_percent, used_percent,
 			       period_seconds, cycle_start_ms, cycle_end_ms, reset_at_ms,
 			       current_cost_usd, previous_cost_usd, forecast_total_usd, forecast_remaining_usd, forecast_basis,
-			       CAST(observed_at AS TEXT), CAST(updated_at AS TEXT)
+			       model_scope_json, CAST(observed_at AS TEXT), CAST(updated_at AS TEXT)
 			FROM pool_resource_windows
 			WHERE resource_key = ?
 		`, key)
@@ -359,7 +362,7 @@ func (svc *Service) loadPoolResourceWindowsForKeys(ctx context.Context, keys []s
 				&w.ResourceKey, &w.WindowKey, &w.WindowLabel, &w.RemainingPercent, &w.UsedPercent,
 				&w.PeriodSeconds, &w.CycleStartMS, &w.CycleEndMS, &w.ResetAtMS,
 				&w.CurrentCostUSD, &w.PreviousCostUSD, &w.ForecastTotalUSD, &w.ForecastRemainingUSD, &w.ForecastBasis,
-				&obsText, &updText,
+				&w.ModelScopeJSON, &obsText, &updText,
 			); err != nil {
 				rows.Close()
 				return nil, err
