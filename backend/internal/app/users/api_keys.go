@@ -1,8 +1,8 @@
 package users
 
 import (
-	"cpa-pool/backend/internal/app/core"
 	"context"
+	"cpa-pool/backend/internal/app/core"
 	"database/sql"
 	"database/sql/driver"
 	"errors"
@@ -60,6 +60,9 @@ func (s *Service) createAPIKeyForUser(ctx context.Context, userID int, username 
 	}
 	apiKeyHash := core.HashAPIKey(apiKey)
 	err = s.withAPIKeyTransaction(ctx, func(tx *sql.Tx) (func(context.Context) error, error) {
+		if err := checkAPIKeyCapacity(ctx, tx, userID); err != nil {
+			return nil, err
+		}
 		now := core.DBTime(time.Now())
 		quotaID, err := s.ensureAPIKeyQuotaTx(ctx, tx, apiKeyHash)
 		if err != nil {

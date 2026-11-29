@@ -56,8 +56,8 @@ const DAY_MS = 24 * HOUR_MS
 const ALL_RECORDS_START_PARAM = '0001-01-01T00:00:00+08:00'
 const ALL_RECORDS_END_PARAM = '9999-12-31T23:59:59+08:00'
 const RECORDS_TABLE_MIN_ROW_HEIGHT = 96
-const ADMIN_RECORDS_TABLE_SCROLL_X = 1140
-const ACCOUNT_RECORDS_TABLE_SCROLL_X = 1020
+const ADMIN_RECORDS_TABLE_SCROLL_X = 1280
+const ACCOUNT_RECORDS_TABLE_SCROLL_X = 1160
 const RECORDS_TABLE_FALLBACK_MAX_HEIGHT = 'max(320px, calc(100dvh - 318px))'
 const desktopRecordsLayoutQuery = window.matchMedia('(min-width: 861px)')
 
@@ -739,6 +739,7 @@ const columns = computed<DataTableColumns<UsageRecordListItem>>(() => [
     render: (row: UsageRecordListItem) => h('span', { class: 'record-user', title: userLabel(row.user_label) }, userLabel(row.user_label)),
   }] : []),
   { title: t('来源 / 密钥', 'Source / Key'), key: 'source', width: 160, render: renderSource },
+  { title: t('计划来源', 'Plan'), key: 'plan_id', width: 140, ellipsis: { tooltip: true }, render: row => textOrDash(row.plan_name || row.plan_id) },
   { title: t('模型', 'Model'), key: 'model', width: 180, render: renderModel },
   { title: t('推理 / 服务', 'Reasoning / Service'), key: 'settings', width: 100, render: renderSettings },
   { title: t('状态', 'Status'), key: 'failed', width: 78, align: 'center', render: renderStatus },

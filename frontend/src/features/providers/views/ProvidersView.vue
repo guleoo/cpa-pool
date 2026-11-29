@@ -113,6 +113,10 @@ const allModels = computed(() =>
     .sort()
     .map((x) => ({ label: x, value: x })),
 )
+watch(rows, (configured) => {
+  if (kind.value !== 'all' && !configured.some(row => row.kind === kind.value)) kind.value = 'all'
+})
+
 const filtered = computed(() =>
   rows.value
     .filter(

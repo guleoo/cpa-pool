@@ -1,7 +1,6 @@
 import { apiClient } from '@/shared/api/apiClient'
 import type {
   UserApiKeyBindPayload,
-  ApiKeyQuotaPayload,
   CurrentUserPlansResponse,
   UserApiKeySummary,
   UserPayload,
@@ -51,17 +50,6 @@ export function unbindUserApiKey(
   apiKeyHash: string,
 ): Promise<void> {
   return apiClient.delete(`/users/${userId}/api-keys/${apiKeyHash}`)
-}
-
-export function updateUserApiKeyQuota(
-  userId: number,
-  apiKeyHash: string,
-  payload: ApiKeyQuotaPayload,
-): Promise<UserApiKeySummary> {
-  return apiClient.put<UserApiKeySummary>(
-    `/users/${userId}/api-keys/${apiKeyHash}/quota`,
-    payload,
-  )
 }
 
 export interface UnboundApiKeySummary {

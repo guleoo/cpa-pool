@@ -2,7 +2,7 @@ import { apiClient } from '@/shared/api/apiClient'
 
 export type PoolResourceKind = 'credential' | 'provider'
 export type PlanBudgetMode = 'window_forecast' | 'fixed'
-export type PlanCycleMode = 'one_time' | 'fixed_cycle' | 'follow_resource'
+export type PlanCycleMode = 'one_time' | 'fixed_cycle' | 'follow_resource' | 'never_expires'
 export type PlanAllocationMode = 'percent' | 'fixed'
 
 export interface ProviderCapabilities {
@@ -54,6 +54,7 @@ export interface PoolResourceView {
   allocated_share_percent: number
   available_share_percent: number
   windows: PoolResourceWindow[]
+  window_budget_usd?: Record<string, number>
   last_synced_at: string
   updated_at: string
 }
@@ -226,6 +227,14 @@ export function createPlan(payload: PlanSavePayload): Promise<PlanRow> {
 
 export function updatePlan(planId: number, payload: PlanSavePayload): Promise<PlanRow> {
   return apiClient.put<PlanRow>(`/plans/${planId}`, payload)
+}
+
+export function setPlanEnabled(planId: number, enabled: boolean): Promise<PlanRow> {
+  return apiClient.patch<PlanRow>(`/plans/${planId}`, { enabled })
+}
+
+export function resetPlan(planId: number, restartCycle: boolean): Promise<PlanRow> {
+  return apiClient.post<PlanRow>(`/plans/${planId}/reset`, { restart_cycle: restartCycle })
 }
 
 export function deletePlan(planId: number): Promise<void> {

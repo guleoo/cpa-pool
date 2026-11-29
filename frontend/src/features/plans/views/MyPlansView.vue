@@ -27,7 +27,7 @@ import {
 } from 'lucide-vue-next'
 
 import { getCurrentUserPlans } from '@/features/users/api/usersApi'
-import ProviderIcon from '@/shared/components/ProviderIcon.vue'
+import { planCycleLabel } from '../model/planCycleLabel'
 import { useI18n } from '@/shared/i18n'
 import type {
   CurrentUserPlansResponse,
@@ -117,26 +117,6 @@ function windowLabel(wk: string): string {
     default:
       return wk
   }
-}
-
-function cycleModeLabel(plan: UserPlanBrief): string {
-  if (plan.cycle_mode === 'one_time') return t('单次时间段', 'One-time')
-  if (plan.cycle_mode === 'follow_resource') return t('跟随资源周期', 'Follow Resource')
-  if (plan.budget_mode === 'window_forecast') {
-    if (plan.window_key === '5h') return t('固定 5h 循环', 'Fixed 5h')
-    if (plan.window_key === 'daily') return t('固定 24h 循环', 'Fixed 24h')
-    if (plan.window_key === 'weekly') return t('固定 7天 循环', 'Fixed 7d')
-    if (plan.window_key === 'monthly') return t('固定月循环', 'Fixed Monthly')
-  }
-  const dur = plan.cycle_duration_seconds ?? 0
-  if (dur > 0) {
-    const hrs = Math.round(dur / 3600)
-    if (hrs % 24 === 0 && hrs >= 24) {
-      return t(`每 ${hrs / 24} 天循环`, `Every ${hrs / 24}d`)
-    }
-    return t(`每 ${hrs} 小时循环`, `Every ${hrs}h`)
-  }
-  return t('固定循环', 'Fixed Cycle')
 }
 
 function poolBasisLabel(basis: string): string {
@@ -356,22 +336,14 @@ onBeforeUnmount(() => {
         >
           <div class="card-head">
             <div class="card-title-row">
-              <ProviderIcon :provider="plan.resource_provider || 'openai'" :size="22" />
+              <Layers3 :size="22" aria-hidden="true" />
               <div class="card-title-copy">
                 <h2 class="card-title">{{ plan.plan_name }}</h2>
-                <div class="card-resource-line">
-                  <span>{{ plan.resource_kind === 'credential' ? t('凭证', 'Credential') : t('AI 供应商', 'AI Provider') }}</span>
-                  <span class="dot-sep">·</span>
-                  <span>{{ plan.resource_label || plan.resource_provider }}</span>
-                </div>
               </div>
             </div>
             <NSpace :size="6" class="card-badges">
               <NTag size="small" :bordered="false" :type="statusBadge(plan).type">
                 {{ statusBadge(plan).label }}
-              </NTag>
-              <NTag v-if="plan.resource_status === 'missing'" size="small" :bordered="false" type="error">
-                {{ t('资源离线', 'Offline') }}
               </NTag>
               <NTag size="small" :bordered="false" type="info">
                 {{
@@ -399,7 +371,7 @@ onBeforeUnmount(() => {
             <NProgress
               type="line"
               :percentage="Math.min(100, Math.round(plan.consumed_percent))"
-              :status="plan.exhausted || plan.remaining_usd <= 0 ? 'error' : plan.consumed_percent >= 80 ? 'warning' : 'success'"
+              :status="plan.consumed_percent >= 90 ? 'error' : plan.consumed_percent >= 70 ? 'warning' : 'success'"
               :show-indicator="false"
               :height="8"
               :border-radius="999"
@@ -412,7 +384,7 @@ onBeforeUnmount(() => {
                 <CalendarClock :size="13" />
                 {{ t('窗口与周期', 'Window & Cycle') }}
               </span>
-              <strong class="meta-value">{{ windowLabel(plan.window_key) }} · {{ cycleModeLabel(plan) }}</strong>
+              <strong class="meta-value">{{ windowLabel(plan.window_key) }} · {{ planCycleLabel(plan, t) }}</strong>
               <small v-if="plan.current_cycle_start_at && plan.current_cycle_end_at" class="meta-sub">
                 {{ formatDateTime(plan.current_cycle_start_at) }} ~ {{ formatDateTime(plan.current_cycle_end_at) }}
               </small>
@@ -548,18 +520,9 @@ onBeforeUnmount(() => {
   line-height: 1.25;
 }
 
-.card-resource-line {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  margin-top: 3px;
-  color: var(--cpa-text-muted);
-  font-size: 12px;
-}
 
-.dot-sep {
-  opacity: 0.6;
-}
+
+
 
 .card-badges {
   flex-shrink: 0;

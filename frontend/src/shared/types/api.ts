@@ -292,6 +292,7 @@ export interface UsageRecordListItem {
   pricing_mode: PricingMode
   id: number
   plan_id?: string | null
+  plan_name?: string | null
   timestamp: string
   api_key_description: string | null
   user_id: number | null
@@ -482,7 +483,7 @@ export interface UserPlanBrief {
   resource_status?: 'active' | 'disabled' | 'missing'
   budget_mode: 'window_forecast' | 'fixed'
   window_key: string
-  cycle_mode: 'one_time' | 'fixed_cycle' | 'follow_resource'
+  cycle_mode: 'one_time' | 'fixed_cycle' | 'follow_resource' | 'never_expires'
   cycle_duration_seconds?: number
   allocation_mode: 'percent' | 'fixed'
   share_percent: number
@@ -545,6 +546,16 @@ export interface AvailableModelPrice {
   cache_read_usd_per_million: number
   cache_creation_usd_per_million: number
   billing_unit: 'token'
+  long_context_threshold_tokens: number | null
+  fast_enabled: boolean
+  long_context_input_usd_per_million: number | null
+  long_context_output_usd_per_million: number | null
+  long_context_cache_read_usd_per_million: number | null
+  long_context_cache_creation_usd_per_million: number | null
+  fast_input_usd_per_million: number | null
+  fast_output_usd_per_million: number | null
+  fast_cache_read_usd_per_million: number | null
+  fast_cache_creation_usd_per_million: number | null
 }
 
 export interface AvailableModel {

@@ -52,6 +52,10 @@ func TestAccountInspectionDisableRecoverOwnershipAndHTTP(t *testing.T) {
 			Disabled: false, UpdatedAt: "2026-11-26T00:00:00Z",
 			FiveUsed: 99, WeekUsed: 10, FiveReset: now + 3600, WeekReset: now + 86400,
 		},
+		{
+			ID: "id-5", AuthIndex: "idx-5", Name: "codex-weekly-only.json", Email: "weekly@example.com",
+			UpdatedAt: "2026-11-26T00:00:00Z", WeekUsed: 92, WeekReset: now + 86400,
+		},
 	}
 	findByIndex := func(idx string) *mockAuth {
 		for _, a := range auths {
@@ -101,20 +105,23 @@ func TestAccountInspectionDisableRecoverOwnershipAndHTTP(t *testing.T) {
 				http.NotFound(w, r)
 				return
 			}
-			payload, _ := json.Marshal(map[string]any{
-				"rate_limit": map[string]any{
-					"primary_window": map[string]any{
-						"used_percent":         target.FiveUsed,
-						"reset_at":             target.FiveReset,
-						"limit_window_seconds": 18000,
-					},
-					"secondary_window": map[string]any{
-						"used_percent":         target.WeekUsed,
-						"reset_at":             target.WeekReset,
-						"limit_window_seconds": 604800,
-					},
+			limits := map[string]any{
+				"primary_window": map[string]any{
+					"used_percent":         target.FiveUsed,
+					"reset_at":             target.FiveReset,
+					"limit_window_seconds": 18000,
 				},
-			})
+				"secondary_window": map[string]any{
+					"used_percent":         target.WeekUsed,
+					"reset_at":             target.WeekReset,
+					"limit_window_seconds": 604800,
+				},
+			}
+			if target.AuthIndex == "idx-5" {
+				limits["primary_window"] = limits["secondary_window"]
+				delete(limits, "secondary_window")
+			}
+			payload, _ := json.Marshal(map[string]any{"rate_limit": limits})
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"status_code": 200,
 				"body":        string(payload),
@@ -212,6 +219,12 @@ func TestAccountInspectionDisableRecoverOwnershipAndHTTP(t *testing.T) {
 	}
 	if rowMap["idx-3"].Status != "未确认" {
 		t.Fatalf("idx-3 status = %q, want 未确认", rowMap["idx-3"].Status)
+	}
+
+	partial := rowMap["idx-5"]
+	if partial.Weekly == nil || *partial.Weekly != 8 || partial.WeeklyReset != now+86400 ||
+		partial.FiveHour != nil || partial.Owned || partial.Disabled {
+		t.Fatalf("weekly-only credentials should display the observed quota and retain their status: %+v", partial)
 	}
 
 	// Verify Codex official windows were also shared with pool_resource_windows.

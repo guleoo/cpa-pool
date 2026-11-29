@@ -89,8 +89,6 @@ const apiKeyValue = ref('')
 const apiKeyDescription = ref('VSCode')
 const apiKeyLimit = ref<number | null>(null)
 const originalApiKeyLimit = ref<number | null>(null)
-const generatedApiKey = ref<string | null>(null)
-const generatedApiKeyHash = ref<string | null>(null)
 const visibleApiKeyHashes = ref<Set<string>>(new Set())
 
 const requestLoadingText = computed(() => t('加载中', 'Loading'))
@@ -140,13 +138,12 @@ const apiKeyMetrics = computed<ApiKeyMetricCard[]>(() => {
   const failedToday = summary?.failed_records ?? 0
   const todayCost = summary?.estimated_cost_usd ?? 0
   const todayTokens = summary?.total_tokens ?? 0
-  const plans = plansState.value
   return [
     {
       key: 'keys',
       label: t('API 密钥', 'API keys'),
       value: formatInteger(apiKeys.value.length),
-      footnote: t('通用密钥，畅享所有计划', 'Universal keys for all plans'),
+      footnote: t('每人最多 20 个密钥', 'Up to 20 keys per user'),
       tone: 'teal',
       icon: KeyRound,
     },
@@ -174,18 +171,10 @@ const apiKeyMetrics = computed<ApiKeyMetricCard[]>(() => {
       tone: 'green',
       icon: CircleDollarSign,
     },
-    {
-      key: 'quota',
-      label: t('计划可用余额', 'Plan balance'),
-      value: planBalanceValueText(plans),
-      footnote: planBalanceFootnote(plans),
-      tone: plans && plans.eligible_plan_count === 0 ? 'purple' : 'green',
-      icon: CircleDollarSign,
-    },
   ]
 })
 
-const canCreateApiKey = computed(() => true)
+const canCreateApiKey = computed(() => !isLoading.value && apiKeys.value.length < 20)
 
 const requestBaseURL = computed(() => modelRequestGuide.value?.openai_base_url ?? requestLoadingText.value)
 const requestEndpointMeta = computed(
@@ -308,29 +297,6 @@ function quoteForCurl(value: string): string {
   return "'" + value.replace(/'/g, "'\"'\"'") + "'"
 }
 
-function planBalanceValueText(state: CurrentUserPlansResponse | null): string {
-  if (!state) {
-    return t('加载中', 'Loading')
-  }
-  if (state.plans.length === 0) {
-    return t('未分配计划', 'No plans')
-  }
-  return formatUsd(state.total_remaining_usd)
-}
-
-function planBalanceFootnote(state: CurrentUserPlansResponse | null): string {
-  if (!state) {
-    return t('计划加载中', 'Loading plans')
-  }
-  if (state.plans.length === 0) {
-    return t('联系管理员分配计划后可用', 'Ask an admin to assign a plan')
-  }
-  return t(
-    `可用计划 ${state.eligible_plan_count}/${state.active_plan_count} · 总额 ${formatUsd(state.total_allocated_usd)}`,
-    `${state.eligible_plan_count}/${state.active_plan_count} eligible · Total ${formatUsd(state.total_allocated_usd)}`,
-  )
-}
-
 function modelOptionLabel(model: AvailableModel): string {
   return model.id
 }
@@ -406,18 +372,6 @@ async function copyApiKey(row: UserApiKeySummary) {
       return
     }
     await copyToClipboard(row.api_key)
-    message.success(t('API 密钥已复制', 'API key copied'))
-  } catch (error) {
-    message.error(errorText(error, '复制失败', 'Copy failed'))
-  }
-}
-
-async function copyGeneratedApiKey() {
-  if (!generatedApiKey.value) {
-    return
-  }
-  try {
-    await copyToClipboard(generatedApiKey.value)
     message.success(t('API 密钥已复制', 'API key copied'))
   } catch (error) {
     message.error(errorText(error, '复制失败', 'Copy failed'))
@@ -523,7 +477,7 @@ async function runRequestTest() {
 
 function openCreateDialog() {
   if (!canCreateApiKey.value) {
-    message.error(t('当前账号额度已用尽，API KEY 已暂停', 'This account has exhausted its quota, so API keys are paused'))
+    message.error(t('每个用户最多可持有 20 个 API 密钥', 'Each user can have up to 20 API keys'))
     return
   }
   editingApiKeyHash.value = null
@@ -531,14 +485,7 @@ function openCreateDialog() {
   apiKeyDescription.value = 'VSCode'
   apiKeyLimit.value = null
   originalApiKeyLimit.value = null
-  generatedApiKey.value = null
-  generatedApiKeyHash.value = null
   editorVisible.value = true
-}
-
-function closeGeneratedApiKey() {
-  generatedApiKey.value = null
-  generatedApiKeyHash.value = null
 }
 
 function editApiKey(row: UserApiKeySummary) {
@@ -547,8 +494,6 @@ function editApiKey(row: UserApiKeySummary) {
   apiKeyDescription.value = row.description
   apiKeyLimit.value = row.quota.limit_usd
   originalApiKeyLimit.value = row.quota.limit_usd
-  generatedApiKey.value = null
-  generatedApiKeyHash.value = null
   editorVisible.value = true
 }
 
@@ -610,12 +555,11 @@ async function saveApiKey() {
       message.success(t('API 密钥已更新', 'API key updated'))
     } else {
       if (!canCreateApiKey.value) {
-        message.error(t('当前账号额度已用尽，API KEY 已暂停', 'This account has exhausted its quota, so API keys are paused'))
+        message.error(t('每个用户最多可持有 20 个 API 密钥', 'Each user can have up to 20 API keys'))
         return
       }
       const created = await createApiKey({ ...payload, limit_usd: apiKeyLimit.value })
-      generatedApiKey.value = created.api_key ?? null
-      generatedApiKeyHash.value = created.api_key_hash
+      apiKeys.value = [created, ...apiKeys.value]
       invalidateAvailableModels()
       message.success(t('API 密钥已创建', 'API key created'))
     }
@@ -646,10 +590,6 @@ function confirmDelete(row: UserApiKeySummary) {
       if (editingApiKeyHash.value === row.api_key_hash) {
         editorVisible.value = false
         editingApiKeyHash.value = null
-      }
-      if (generatedApiKeyHash.value === row.api_key_hash) {
-        generatedApiKey.value = null
-        generatedApiKeyHash.value = null
       }
       await refresh()
     },
@@ -775,46 +715,9 @@ onMounted(refresh)
 
     <section class="panel api-key-panel-shell">
       <div class="panel-inner api-key-panel">
-        <NAlert type="warning" :bordered="false" :title="t('请求链路说明', 'Request path note')">
-          {{ t('Agent 发起的模型请求直接发送到 CPA，CPA-Pool 不代理或中转请求；创建的每个 API 密钥都不单独绑定计划，而是自动共享当前账号已分配的所有活跃计划并由 CPA 路由插件隔离调度。未绑定用户的密钥默认拒绝放行，请妥善保管密钥。', 'Model requests from agents are sent directly to CPA; CPA-Pool does not proxy or relay requests. Every API key created here is not bound to a single plan—it shares all active plans assigned to your account and is routed by the CPA router plugin. Unbound keys are rejected by default.') }}
-        </NAlert>
-
-        <NAlert v-if="plansState && plansState.active_plan_count === 0" type="warning" :bordered="false" :title="t('暂未分配活跃计划', 'No active plans assigned')">
-          {{ t('当前账号尚未分配任何活跃计划，创建的 API 密钥在管理员分配计划前无法路由模型请求。', 'This account has no active plans yet. API keys cannot route requests until an admin assigns a plan.') }}
-        </NAlert>
-        <NAlert v-else-if="plansState && plansState.eligible_plan_count === 0" type="error" :bordered="false" :title="t('计划额度已用尽', 'Plan quota exhausted')">
+        <NAlert v-if="plansState && plansState.active_plan_count > 0 && plansState.eligible_plan_count === 0" type="error" :bordered="false" :title="t('计划额度已用尽', 'Plan quota exhausted')">
           {{ t('当前账号所有计划额度已用尽，等待周期重置或管理员调整额度后自动恢复。', 'All assigned plans are exhausted. Access resumes automatically after cycle reset or quota update.') }}
         </NAlert>
-
-        <div v-if="plansState && plansState.plans.length > 0" class="user-plans-strip">
-          <div
-            v-for="plan in plansState.plans"
-            :key="plan.plan_id"
-            class="user-plan-chip"
-            :class="{ 'is-exhausted': plan.exhausted || !plan.active_now }"
-          >
-            <div class="user-plan-chip-head">
-              <strong>{{ plan.plan_name }}</strong>
-              <span>{{ plan.resource_label }}</span>
-            </div>
-            <div class="user-plan-chip-meta">
-              <span>{{ t('剩余', 'Remaining') }} {{ formatUsd(plan.remaining_usd) }} / {{ formatUsd(plan.allocated_usd) }}</span>
-              <span v-if="plan.allocation_mode === 'percent'">{{ plan.share_percent.toFixed(1) }}%</span>
-              <span v-else>{{ t('固定', 'Fixed') }}</span>
-            </div>
-          </div>
-        </div>
-
-        <div v-if="generatedApiKey" class="generated-key-box">
-          <div class="generated-key-main">
-            <div class="generated-key-title">{{ t('新创建的密钥', 'Newly created key') }}</div>
-            <div class="generated-key-value">{{ generatedApiKey }}</div>
-          </div>
-          <NSpace>
-            <NButton secondary @click="copyGeneratedApiKey">{{ t('复制', 'Copy') }}</NButton>
-            <NButton tertiary @click="closeGeneratedApiKey">{{ t('关闭', 'Close') }}</NButton>
-          </NSpace>
-        </div>
 
         <NDataTable
           class="api-key-table"
@@ -1031,7 +934,7 @@ onMounted(refresh)
 }
 
 .api-key-metrics {
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 .api-key-panel-shell,
@@ -1042,35 +945,6 @@ onMounted(refresh)
 
 .api-key-table :deep(.n-data-table-wrapper) {
   overflow: hidden;
-}
-
-.generated-key-box {
-  display: flex;
-  justify-content: space-between;
-  gap: 16px;
-  min-width: 0;
-  padding: 16px;
-  border: 1px solid var(--cpa-border);
-  border-radius: var(--cpa-radius);
-  background:
-    linear-gradient(135deg, rgb(0 154 168 / 10%), rgb(29 141 255 / 7%)),
-    var(--cpa-primary-wash);
-  box-shadow: var(--cpa-shadow-hairline);
-}
-
-.generated-key-main {
-  min-width: 0;
-}
-
-.generated-key-title {
-  margin-bottom: 4px;
-  font-weight: 700;
-}
-
-.generated-key-value {
-  overflow-wrap: anywhere;
-  font-family: Consolas, 'SFMono-Regular', 'Microsoft YaHei UI', monospace;
-  font-size: 13px;
 }
 
 .key-change-notice {
@@ -1311,59 +1185,9 @@ onMounted(refresh)
   outline-offset: 2px;
 }
 
-.user-plans-strip {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 10px;
-}
-
-.user-plan-chip {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--cpa-border, rgba(128, 128, 128, 0.2));
-  background: var(--cpa-surface-muted, rgba(128, 128, 128, 0.06));
-}
-
-.user-plan-chip.is-exhausted {
-  opacity: 0.72;
-  border-color: rgba(208, 48, 80, 0.35);
-}
-
-.user-plan-chip-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-}
-
-.user-plan-chip-head span {
-  font-size: 12px;
-  color: var(--cpa-text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.user-plan-chip-meta {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--cpa-text-muted);
-}
-
 @media (max-width: 900px) {
   .api-key-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .generated-key-box {
-    flex-direction: column;
   }
 
   .request-guide-row {

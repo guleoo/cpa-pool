@@ -9,7 +9,7 @@ const props = defineProps<{ rows: ProviderRow[]; kind: ProviderKind | 'all'; sea
 const emit = defineEmits<{ 'update:kind': [ProviderKind | 'all']; 'update:search': [string]; 'update:selectedModels': [string[]]; 'update:sort': [string]; 'update:descending': [boolean]; add: [ProviderKind]; health: [] }>()
 const { t } = useI18n()
 const modelOpen = ref(false)
-const tabs = computed(() => [{ id: 'all' as const, label: t('全部', 'All'), count: props.rows.length }, ...providerKinds.map(id => ({ id, label: providerLabels[id], count: props.rows.filter(row => row.kind === id).length }))])
+const tabs = computed(() => [{ id: 'all' as const, label: t('全部', 'All'), count: props.rows.length }, ...providerKinds.map(id => ({ id, label: providerLabels[id], count: props.rows.filter(row => row.kind === id).length })).filter(tab => tab.count > 0)])
 const sortOptions = computed(() => [{ key: 'priority', label: t('优先级', 'Priority') }, { key: 'name', label: t('标识', 'Identity') }, { key: 'recent', label: t('最近请求', 'Recent requests') }])
 function toggleModel(name: string) { emit('update:selectedModels', props.selectedModels.includes(name) ? props.selectedModels.filter(x => x !== name) : [...props.selectedModels, name]) }
 function tabKey(event: KeyboardEvent, index: number) {

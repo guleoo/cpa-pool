@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 )
 
-func TestAPIKeyQuotaZeroCreationAndOwnerAdminQuotaRoutes(t *testing.T) {
+func TestAPIKeyQuotaZeroCreationAndOwnerOnlyQuotaRoute(t *testing.T) {
 	remote := &apiKeyTestCPA{keys: []string{"unrelated"}}
 	a := newCustomAPIKeyTestApp(t, remote)
 	handler := a.Routes()
@@ -30,13 +32,19 @@ func TestAPIKeyQuotaZeroCreationAndOwnerAdminQuotaRoutes(t *testing.T) {
 	if !slices.Contains(keys, "zero-quota-key") {
 		t.Fatalf("increased quota did not activate key: %v", keys)
 	}
-	requestJSONForPricingTest(t, handler, http.MethodPut, fmt.Sprintf("/api/users/1/api-keys/%s/quota", key.APIKeyHash), map[string]any{"limit_usd": 0}, cookies, &key)
-	if !key.Quota.Exhausted {
-		t.Fatalf("admin quota update=%+v", key.Quota)
+	req := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/users/1/api-keys/%s/quota", key.APIKeyHash), strings.NewReader(`{"limit_usd":0}`))
+	for _, cookie := range cookies {
+		req.AddCookie(cookie)
 	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("removed admin quota endpoint returned %d: %s", w.Code, w.Body.String())
+	}
+	requestJSONForPricingTest(t, handler, http.MethodPut, "/api/api-keys/"+key.APIKeyHash+"/quota", map[string]any{"limit_usd": 0}, cookies, &key)
 	keys, _ = remote.snapshot()
-	if slices.Contains(keys, "zero-quota-key") {
-		t.Fatalf("admin zero quota left key enabled: %v", keys)
+	if !key.Quota.Exhausted || slices.Contains(keys, "zero-quota-key") {
+		t.Fatalf("owner zero quota did not pause key: %+v, keys=%v", key.Quota, keys)
 	}
 	var listed []UserApiKeySummary
 	requestJSONForPricingTest(t, handler, http.MethodGet, "/api/api-keys", nil, cookies, &listed)
@@ -179,4 +187,50 @@ func TestEnableUserAndModelQueriesSkipExhaustedKeys(t *testing.T) {
 	}
 	_, err = a.testCurrentUserModelRequest(ctx, user, modelRequestTestPayload{APIKeyHash: exhausted.APIKeyHash, Model: "any"})
 	requireAPIKeyErrorStatus(t, err, http.StatusConflict)
+}
+
+func TestAPIKeyCapacityAcrossCreateAndBind(t *testing.T) {
+	ctx := context.Background()
+	native := "unbound-at-capacity"
+	remote := &apiKeyTestCPA{keys: []string{native}}
+	a := newCustomAPIKeyTestApp(t, remote)
+	owner := &AuthUser{ID: seedQuotaTestUser(t, a, "at-capacity"), Username: "at-capacity"}
+	for i := range 19 {
+		seedQuotaTestAPIKey(t, a, owner.ID, fmt.Sprintf("existing-key-%d", i))
+	}
+	payload := apiKeyPayload{APIKey: "last-allowed-key", Description: stringPtr("Last key")}
+	last, err := a.createAPIKeyForUser(ctx, owner.ID, owner.Username, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload.APIKey = "blocked-create-key"
+	_, err = a.createAPIKeyForUser(ctx, owner.ID, owner.Username, payload)
+	requireAPIKeyErrorStatus(t, err, http.StatusConflict)
+
+	keyToBind := "blocked-bind-key"
+	_, err = a.bindUserAPIKey(ctx, owner.ID, userAPIKeyBindPayload{APIKey: &keyToBind, Description: "blocked"})
+	requireAPIKeyErrorStatus(t, err, http.StatusConflict)
+	claim := unboundAPIKeyBindPayload{UserID: owner.ID, Description: "Existing CPA key"}
+	err = a.bindUnboundAPIKey(ctx, hashAPIKey(native), claim)
+	requireAPIKeyErrorStatus(t, err, http.StatusConflict)
+	keys, _ := remote.snapshot()
+	if !slices.Contains(keys, native) || slices.Contains(keys, payload.APIKey) {
+		t.Fatalf("rejected ownership changes altered CPA keys: %v", keys)
+	}
+
+	seedQuotaTestAPIKey(t, a, owner.ID, "legacy-extra-key")
+	if _, err := a.updateCurrentUserAPIKey(ctx, owner, last.APIKeyHash, apiKeyPayload{Description: stringPtr("Edited above the cap")}); err != nil {
+		t.Fatalf("existing key edit above cap: %v", err)
+	}
+	if err := a.deleteCurrentUserAPIKey(ctx, owner, last.APIKeyHash); err != nil {
+		t.Fatal(err)
+	}
+	err = a.bindUnboundAPIKey(ctx, hashAPIKey(native), claim)
+	requireAPIKeyErrorStatus(t, err, http.StatusConflict)
+	if err := a.deleteCurrentUserAPIKey(ctx, owner, hashAPIKey("legacy-extra-key")); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.bindUnboundAPIKey(ctx, hashAPIKey(native), claim); err != nil {
+		t.Fatalf("bind at 19 keys: %v", err)
+	}
 }

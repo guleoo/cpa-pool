@@ -5,11 +5,9 @@ import {
   NAlert,
   NButton,
   NDataTable,
-  NEmpty,
   NForm,
   NFormItem,
   NInput,
-  NInputNumber,
   NModal,
   NPopconfirm,
   NSpace,
@@ -18,7 +16,7 @@ import {
   useMessage,
   type DataTableColumns,
 } from 'naive-ui'
-import { CircleDollarSign, KeyRound, ShieldCheck, UserRound } from 'lucide-vue-next'
+import { CircleDollarSign, ShieldCheck, UserRound } from 'lucide-vue-next'
 
 import {
   createUser,
@@ -26,12 +24,10 @@ import {
   enableUser,
   listUsers,
   updateUser,
-  updateUserApiKeyQuota,
 } from '@/features/users/api/usersApi'
 import UnboundApiKeysModal from '../components/UnboundApiKeysModal.vue'
 import { useI18n } from '@/shared/i18n'
-import ApiKeyQuotaSummary from '@/features/api-keys/components/ApiKeyQuotaSummary.vue'
-import type { UserApiKeySummary, UserSummary } from '@/shared/types/api'
+import type { UserSummary } from '@/shared/types/api'
 import { formatCompact, formatDateTime, formatInteger, formatUsd } from '@/shared/utils/format'
 
 const message = useMessage()
@@ -46,11 +42,6 @@ const userAccount = ref('')
 const userPassword = ref('')
 const isUserAdmin = ref(false)
 const userNickname = ref('')
-const keyQuotaVisible = ref(false)
-const keyQuotaUserId = ref<number | null>(null)
-const keyQuotaDrafts = ref<Record<string, number | null>>({})
-const savingKeyHash = ref<string | null>(null)
-const keyQuotaUser = computed(() => users.value.find((user) => user.id === keyQuotaUserId.value) ?? null)
 const isEditingFirstUser = computed(() => editingUserId.value === 1)
 
 interface UserMetricCard {
@@ -65,7 +56,6 @@ interface UserMetricCard {
 const userMetrics = computed<UserMetricCard[]>(() => {
   const activeUsers = users.value.filter((user) => user.disabled_at === null).length
   const adminUsers = users.value.filter((user) => user.is_admin).length
-  const boundKeys = users.value.reduce((total, user) => total + user.key_count, 0)
   const todayCost = users.value.reduce((total, user) => total + user.today_estimated_cost_usd, 0)
   return [
     {
@@ -83,14 +73,6 @@ const userMetrics = computed<UserMetricCard[]>(() => {
       footnote: t('拥有管理权限', 'Have admin access'),
       tone: 'purple',
       icon: ShieldCheck,
-    },
-    {
-      key: 'keys',
-      label: t('绑定 Key', 'Bound keys'),
-      value: formatInteger(boundKeys),
-      footnote: t('当前用户集合', 'Current users'),
-      tone: 'blue',
-      icon: KeyRound,
     },
     {
       key: 'cost',
@@ -235,31 +217,6 @@ async function saveUser() {
   }
 }
 
-function openKeyQuotas(user: UserSummary) {
-  keyQuotaUserId.value = user.id
-  keyQuotaDrafts.value = Object.fromEntries((user.api_keys ?? []).map((key) => [key.api_key_hash, key.quota.limit_usd]))
-  keyQuotaVisible.value = true
-}
-
-async function saveKeyQuota(key: UserApiKeySummary) {
-  const user = keyQuotaUser.value
-  if (!user || savingKeyHash.value) return
-  const limit = keyQuotaDrafts.value[key.api_key_hash] ?? null
-  if (limit === key.quota.limit_usd && !key.quota.sync_error) return
-  savingKeyHash.value = key.api_key_hash
-  try {
-    const updated = await updateUserApiKeyQuota(user.id, key.api_key_hash, { limit_usd: limit })
-    const index = user.api_keys.findIndex((item) => item.api_key_hash === key.api_key_hash)
-    if (index >= 0) user.api_keys[index] = updated
-    keyQuotaDrafts.value[updated.api_key_hash] = updated.quota.limit_usd
-    message.success(t('密钥限额已保存', 'Key limit saved'))
-  } catch (error) {
-    message.error(errorText(error, '保存密钥限额失败', 'Failed to save key limit'))
-  } finally {
-    savingKeyHash.value = null
-  }
-}
-
 const columns = computed<DataTableColumns<UserSummary>>(() => [
   {
     title: t('用户昵称', 'User nickname'),
@@ -293,40 +250,6 @@ const columns = computed<DataTableColumns<UserSummary>>(() => [
         },
         { default: () => (isUserDisabled(row) ? t('已禁用', 'Disabled') : t('启用中', 'Enabled')) },
       ),
-  },
-  {
-    title: t('所属计划', 'Plans'),
-    key: 'plans',
-    width: 240,
-    render: (row) => {
-      const plans = row.plans ?? []
-      if (plans.length === 0) {
-        return h('span', { class: 'metric-muted' }, t('未加入计划', 'No plans'))
-      }
-      return h(
-        'div',
-        { class: 'metric-stack' },
-        plans.map((p) =>
-          h(
-            NTag,
-            {
-              size: 'small',
-              bordered: false,
-              type: !p.active_now ? 'default' : p.exhausted ? 'error' : 'success',
-            },
-            {
-              default: () => `${p.plan_name} · ${t('余', 'Rem')} ${formatUsd(p.remaining_usd)}`,
-            },
-          ),
-        ),
-      )
-    },
-  },
-  {
-    title: t('API KEY 数量', 'API keys'),
-    key: 'key_count',
-    width: 95,
-    render: (row) => t(`${formatInteger(row.key_count)} 个`, `${formatInteger(row.key_count)} keys`),
   },
   {
     title: t('今日请求', 'Today requests'),
@@ -408,11 +331,6 @@ const columns = computed<DataTableColumns<UserSummary>>(() => [
               { size: 'small', quaternary: true, onClick: () => editUser(row) },
               { default: () => t('编辑', 'Edit') },
             ),
-            h(
-              NButton,
-              { size: 'small', quaternary: true, onClick: () => openKeyQuotas(row) },
-              { default: () => t('密钥限额', 'Key limits') },
-            ),
             row.id === 1
               ? null
               : isUserDisabled(row)
@@ -488,52 +406,9 @@ onMounted(refresh)
         :data="users"
         :pagination="{ pageSize: 12 }"
         table-layout="fixed"
-        :scroll-x="2090"
+        :scroll-x="1700"
       />
     </section>
-
-    <NModal
-      v-model:show="keyQuotaVisible"
-      preset="card"
-      :mask-closable="false"
-      :closable="savingKeyHash === null"
-      :title="t('密钥限额', 'Key limits') + ' · ' + (keyQuotaUser ? userLabel(keyQuotaUser) : '')"
-      :style="{ width: 'min(720px, calc(100vw - 32px))' }"
-    >
-      <p class="key-limit-help">{{ t('从首次设置限额开始累计。0 暂停此密钥；清空为不限。取消限额、调整金额或更换密钥均保留累计用量。', 'Usage accumulates from the first limit. Zero pauses this key; clear for unlimited. Removing or changing the limit, or replacing the key, preserves tracked usage.') }}</p>
-      <NEmpty v-if="!keyQuotaUser?.api_keys?.length" :description="t('暂无密钥', 'No API keys')" />
-      <div v-else class="key-quota-list">
-        <section v-for="key in keyQuotaUser.api_keys" :key="key.api_key_hash" class="key-quota-item">
-          <div class="key-quota-info">
-            <strong>{{ key.description || t('未命名', 'Unnamed') }}</strong>
-            <ApiKeyQuotaSummary :quota="key.quota" />
-          </div>
-          <div class="key-quota-controls">
-            <NInputNumber
-              :value="keyQuotaDrafts[key.api_key_hash] ?? null"
-              :min="0"
-              :precision="8"
-              clearable
-              :disabled="savingKeyHash !== null"
-              :placeholder="t('不限', 'Unlimited')"
-              :aria-label="t('固定累计限额 USD', 'Cumulative limit USD')"
-              @update:value="(value) => keyQuotaDrafts[key.api_key_hash] = value"
-            />
-            <NButton
-              type="primary"
-              :loading="savingKeyHash === key.api_key_hash"
-              :disabled="savingKeyHash !== null || ((keyQuotaDrafts[key.api_key_hash] ?? null) === key.quota.limit_usd && !key.quota.sync_error)"
-              @click="saveKeyQuota(key)"
-            >
-              {{ t('保存', 'Save') }}
-            </NButton>
-          </div>
-        </section>
-      </div>
-      <template #footer>
-        <NButton :disabled="savingKeyHash !== null" @click="keyQuotaVisible = false">{{ t('关闭', 'Close') }}</NButton>
-      </template>
-    </NModal>
 
     <NModal
       v-model:show="editorVisible"
@@ -592,15 +467,8 @@ onMounted(refresh)
 </template>
 
 <style scoped>
-.key-limit-help { margin: 0 0 14px; color: var(--cpa-text-muted); font-size: 12px; }
-.key-quota-list { display: grid; gap: 12px; max-height: 60vh; overflow: auto; }
-.key-quota-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; border: 1px solid var(--cpa-border); border-radius: var(--cpa-radius); }
-.key-quota-info { display: grid; gap: 8px; min-width: 0; }
-.key-quota-controls { display: flex; gap: 8px; align-items: center; }
-.key-quota-controls :deep(.n-input-number) { width: 180px; }
-
 .user-metrics {
-  grid-template-columns: repeat(4, minmax(150px, 1fr));
+  grid-template-columns: repeat(3, minmax(150px, 1fr));
 }
 
 .user-editor-actions {
