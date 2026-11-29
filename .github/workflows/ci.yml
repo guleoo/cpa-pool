@@ -1,7 +1,9 @@
 name: CI
 
 on:
+  # Branches only: tag pushes are verified by the release workflow.
   push:
+    branches: ["**"]
   pull_request:
 
 concurrency:
