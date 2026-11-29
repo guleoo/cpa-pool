@@ -437,9 +437,6 @@ func (a *App) loadPoolResourceWindowsMap(ctx context.Context) (map[string]map[st
 func (a *App) observePoolResourceWindows(ctx context.Context, res pool.PoolResource, windows []pool.ObservedWindow, curCosts, prevCosts map[string]float64, observed time.Time) error {
 	return a.Plans().ObservePoolResourceWindows(ctx, res, windows, curCosts, prevCosts, observed)
 }
-func (a *App) observeCredentialWindowForecast(ctx context.Context, item credentialItem, windows []map[string]any, observed time.Time) {
-	a.Plans().ObserveCredentialWindowForecast(ctx, item, windows, observed)
-}
 func (a *App) createPlan(ctx context.Context, payload planSavePayload) (PlanRow, error) {
 	return a.Plans().CreatePlan(ctx, payload)
 }

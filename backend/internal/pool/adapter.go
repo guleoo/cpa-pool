@@ -3,6 +3,7 @@ package pool
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -25,6 +26,12 @@ type ProviderAdapter interface {
 // standardized quota window observations (remaining %, period, reset_at).
 type WindowObserver interface {
 	ObserveWindows(ctx context.Context, gw CPAGateway, res PoolResource) ([]ObservedWindow, error)
+}
+
+// QuotaObserver is the preferred extension implemented by providers that return
+// both standardized quota windows and the raw upstream JSON payload in a single call.
+type QuotaObserver interface {
+	ObserveQuota(ctx context.Context, gw CPAGateway, res PoolResource) (QuotaObservation, error)
 }
 
 // QuotaResetter is an optional extension implemented by providers that support
@@ -116,28 +123,55 @@ func (r *AdapterRegistry) BuildRouteTarget(res PoolResource, planID int, planNam
 	return r.For(res.Provider).BuildRouteTarget(res, planID, planName, remainingUSD)
 }
 
-// ObserveWindows tries CPA's native plugin quota endpoint first when available,
-// then falls back to the provider adapter's WindowObserver implementation.
-func (r *AdapterRegistry) ObserveWindows(ctx context.Context, gw CPAGateway, res PoolResource) ([]ObservedWindow, error) {
+// ObserveQuota is the single unified entry point for reading quota windows across
+// all credential providers. It tries CPA's native plugin quota endpoint first when
+// available, then falls back to the provider adapter's QuotaObserver/WindowObserver.
+func (r *AdapterRegistry) ObserveQuota(ctx context.Context, gw CPAGateway, res PoolResource) (QuotaObservation, error) {
 	if res.Kind != KindCredential || strings.TrimSpace(res.RouteAuthIndex) == "" {
-		return nil, nil
+		return QuotaObservation{}, nil
 	}
 	if gw != nil {
 		if body, handled, err := gw.FetchPluginQuota(ctx, res.RouteAuthIndex, res.RouteProvider); handled {
 			if err != nil {
-				return nil, err
+				return QuotaObservation{}, err
 			}
 			if windows := parseCPAPluginQuotaWindows(body); len(windows) > 0 {
-				return windows, nil
+				return QuotaObservation{Windows: windows, RawBody: body, Source: "plugin"}, nil
 			}
 		}
 	}
 	adapter := r.For(res.Provider)
-	obs, ok := adapter.(WindowObserver)
-	if !ok {
-		return nil, nil
+	if obs, ok := adapter.(QuotaObserver); ok {
+		out, err := obs.ObserveQuota(ctx, gw, res)
+		if err != nil {
+			return QuotaObservation{}, err
+		}
+		if out.Source == "" {
+			out.Source = "adapter"
+		}
+		return out, nil
 	}
-	return obs.ObserveWindows(ctx, gw, res)
+	if obs, ok := adapter.(WindowObserver); ok {
+		windows, err := obs.ObserveWindows(ctx, gw, res)
+		if err != nil {
+			return QuotaObservation{}, err
+		}
+		return QuotaObservation{Windows: windows, Source: "adapter"}, nil
+	}
+	return QuotaObservation{}, ErrQuotaUnsupported
+}
+
+// ObserveWindows tries CPA's native plugin quota endpoint first when available,
+// then falls back to the provider adapter's QuotaObserver/WindowObserver implementation.
+func (r *AdapterRegistry) ObserveWindows(ctx context.Context, gw CPAGateway, res PoolResource) ([]ObservedWindow, error) {
+	obs, err := r.ObserveQuota(ctx, gw, res)
+	if err != nil {
+		if errors.Is(err, ErrQuotaUnsupported) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return obs.Windows, nil
 }
 
 func (r *AdapterRegistry) ResetQuota(ctx context.Context, gw CPAGateway, res PoolResource, opts map[string]any) (QuotaResetResult, error) {
@@ -268,7 +302,9 @@ func baseCredentialNormalize(provider string, caps ProviderCapabilities, raw Raw
 		if proj := mapText(raw.Raw, "project_id", "project"); proj != "" {
 			meta["project_id"] = proj
 		}
-		if acctID := mapText(raw.Raw, "chatgpt_account_id", "chatgptAccountId", "account_id", "accountId"); acctID != "" {
+		if acctID, conflict := extractCodexAccountID(raw.Raw); conflict {
+			meta["account_id_conflict"] = true
+		} else if acctID != "" {
 			meta["account_id"] = acctID
 		}
 	}

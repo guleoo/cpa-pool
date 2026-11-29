@@ -4,11 +4,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 )
+
+var ErrQuotaUnsupported = errors.New("provider does not support quota observation")
 
 const (
 	KindCredential = "credential"
@@ -64,6 +68,9 @@ type PoolResource struct {
 type ObservedWindow struct {
 	WindowKey        string         `json:"window_key"`
 	WindowLabel      string         `json:"window_label"`
+	ProviderWindowID string         `json:"provider_window_id,omitempty"`
+	WindowMode       string         `json:"window_mode,omitempty"`
+	ModelScope       map[string]any `json:"model_scope,omitempty"`
 	RemainingPercent float64        `json:"remaining_percent"`
 	UsedPercent      float64        `json:"used_percent"`
 	PeriodSeconds    int64          `json:"period_seconds"`
@@ -71,6 +78,12 @@ type ObservedWindow struct {
 	CycleEndMS       int64          `json:"cycle_end_ms"`
 	ResetAtMS        int64          `json:"reset_at_ms"`
 	Raw              map[string]any `json:"raw,omitempty"`
+}
+
+type QuotaObservation struct {
+	Windows []ObservedWindow `json:"windows"`
+	RawBody []byte           `json:"-"`
+	Source  string           `json:"source,omitempty"`
 }
 
 type UsageIdentity struct {
@@ -225,33 +238,6 @@ func ClassifyWindowKey(periodSeconds int64, name, providerWindowID string) strin
 	return ""
 }
 
-func EstimateWindowForecastUSD(usedPercent, currentCost, previousCost float64) (totalUSD float64, basis string) {
-	if currentCost > 0 && !math.IsNaN(usedPercent) && !math.IsInf(usedPercent, 0) && usedPercent > 0 && usedPercent <= 100 {
-		multiplier := 100.0 / usedPercent
-		forecast := math.Round(currentCost*multiplier*100) / 100
-		if forecast < currentCost {
-			forecast = currentCost
-		}
-		if !math.IsNaN(forecast) && !math.IsInf(forecast, 0) {
-			return RoundUSD(forecast, 4), "quota"
-		}
-	}
-	if previousCost > 0 && !math.IsNaN(previousCost) && !math.IsInf(previousCost, 0) {
-		return RoundUSD(previousCost, 4), "previous"
-	}
-	return 0, ""
-}
-
-func ForecastRemainingUSD(totalUSD, remainingPercent float64) float64 {
-	if totalUSD <= 0 || remainingPercent <= 0 {
-		return 0
-	}
-	if remainingPercent > 100 {
-		remainingPercent = 100
-	}
-	return RoundUSD(totalUSD*(remainingPercent/100.0), 4)
-}
-
 func RoundUSD(v float64, decimals int) float64 {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0
@@ -368,6 +354,12 @@ func parseTimeMS(v any) int64 {
 		s := strings.TrimSpace(x)
 		if s == "" {
 			return 0
+		}
+		if n, err := strconv.ParseFloat(s, 64); err == nil && n > 0 && !math.IsNaN(n) && !math.IsInf(n, 0) {
+			if n < 1e12 {
+				n *= 1000
+			}
+			return int64(n)
 		}
 		for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05"} {
 			if t, err := time.Parse(layout, s); err == nil {

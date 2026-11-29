@@ -309,26 +309,23 @@ func TestPlanDynamicForecastRolloverBillingAndRouterRules(t *testing.T) {
 
 	// Observe Codex 5h window forecast: used 25% with $5 current cost => forecast total = $20!
 	reset1 := time.Now().Add(3 * time.Hour).Truncate(time.Second)
-	a.observeCredentialWindowForecast(ctx, credentialItem{
-		ID:        "codex-a.json",
-		Name:      "codex-a.json",
-		AuthIndex: "auth-codex-a",
-		Provider:  "codex",
-		Account:   "a@example.com",
-	}, []map[string]any{{
-		"provider_window_id": "five_hour",
-		"name":               "5h",
-		"period_seconds":     planFiveHourPeriodSeconds,
-		"remaining_percent":  75.0,
-		"reset_at":           apiDateTime(reset1),
-		"window_usage": map[string]any{
-			"current": map[string]any{
-				"estimated_cost_usd": 5.0,
-				"from":               apiDateTime(reset1.Add(-5 * time.Hour)),
-				"to":                 apiDateTime(reset1),
-			},
-		},
-	}}, time.Now())
+	codexRes, ok, err := a.loadPoolResourceByKey(ctx, codexKey)
+	if err != nil || !ok {
+		t.Fatalf("loadPoolResourceByKey(%s): ok=%v err=%v", codexKey, ok, err)
+	}
+	if err := a.observePoolResourceWindows(ctx, codexRes, []pool.ObservedWindow{{
+		WindowKey:        pool.Window5h,
+		WindowLabel:      "5h",
+		ProviderWindowID: "five_hour",
+		PeriodSeconds:    planFiveHourPeriodSeconds,
+		RemainingPercent: 75.0,
+		UsedPercent:      25.0,
+		CycleStartMS:     reset1.Add(-5 * time.Hour).UnixMilli(),
+		CycleEndMS:       reset1.UnixMilli(),
+		ResetAtMS:        reset1.UnixMilli(),
+	}}, map[string]float64{pool.Window5h: 5.0}, map[string]float64{}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := a.reconcileAllPlans(ctx, false, "forecast update"); err != nil {
 		t.Fatal(err)
@@ -337,11 +334,13 @@ func TestPlanDynamicForecastRolloverBillingAndRouterRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if math.Abs(pCodexAfter.EffectivePoolUSD-20.0) > 0.01 {
-		t.Fatalf("pCodexAfter EffectivePoolUSD = %.2f, want 20.00", pCodexAfter.EffectivePoolUSD)
+	// Capacity = 100*$5/(25+0.5) = $19.61 (25% is a whole-number reading, true value in [25,26));
+	// 3% safety buffer => $19.02 pool, alice 50% => $9.51.
+	if math.Abs(pCodexAfter.EffectivePoolUSD-19.02) > 0.01 {
+		t.Fatalf("pCodexAfter EffectivePoolUSD = %.2f, want 19.02", pCodexAfter.EffectivePoolUSD)
 	}
-	if math.Abs(pCodexAfter.Members[0].AllocatedUSD-10.0) > 0.01 {
-		t.Fatalf("alice codex allocated = %.2f, want 10.00", pCodexAfter.Members[0].AllocatedUSD)
+	if math.Abs(pCodexAfter.Members[0].AllocatedUSD-9.51) > 0.01 {
+		t.Fatalf("alice codex allocated = %.2f, want 9.51", pCodexAfter.Members[0].AllocatedUSD)
 	}
 
 	// Alice spends $3.00 on Custom Provider X -> exhausted; Codex-A stays active.
@@ -369,26 +368,19 @@ func TestPlanDynamicForecastRolloverBillingAndRouterRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.observeCredentialWindowForecast(ctx, credentialItem{
-		ID:        "codex-a.json",
-		Name:      "codex-a.json",
-		AuthIndex: "auth-codex-a",
-		Provider:  "codex",
-		Account:   "a@example.com",
-	}, []map[string]any{{
-		"provider_window_id": "five_hour",
-		"name":               "5h",
-		"period_seconds":     planFiveHourPeriodSeconds,
-		"remaining_percent":  55.0,
-		"reset_at":           apiDateTime(reset1.Add(10 * time.Second)),
-		"window_usage": map[string]any{
-			"current": map[string]any{
-				"estimated_cost_usd": 9.0,
-				"from":               apiDateTime(reset1.Add(-5 * time.Hour)),
-				"to":                 apiDateTime(reset1.Add(10 * time.Second)),
-			},
-		},
-	}}, time.Now())
+	if err := a.observePoolResourceWindows(ctx, codexRes, []pool.ObservedWindow{{
+		WindowKey:        pool.Window5h,
+		WindowLabel:      "5h",
+		ProviderWindowID: "five_hour",
+		PeriodSeconds:    planFiveHourPeriodSeconds,
+		RemainingPercent: 55.0,
+		UsedPercent:      45.0,
+		CycleStartMS:     reset1.Add(-5 * time.Hour).UnixMilli(),
+		CycleEndMS:       reset1.Add(10 * time.Second).UnixMilli(),
+		ResetAtMS:        reset1.Add(10 * time.Second).UnixMilli(),
+	}}, map[string]float64{pool.Window5h: 9.0}, map[string]float64{}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := a.reconcileAllPlans(ctx, false, "jitter check"); err != nil {
 		t.Fatal(err)
 	}
@@ -399,23 +391,19 @@ func TestPlanDynamicForecastRolloverBillingAndRouterRules(t *testing.T) {
 
 	// Real 5h window rollover (+5h) -> must reset used_usd back to 0!
 	reset2 := reset1.Add(5 * time.Hour)
-	a.observeCredentialWindowForecast(ctx, credentialItem{
-		ID:        "codex-a.json",
-		Name:      "codex-a.json",
-		AuthIndex: "auth-codex-a",
-		Provider:  "codex",
-		Account:   "a@example.com",
-	}, []map[string]any{{
-		"provider_window_id": "five_hour",
-		"name":               "5h",
-		"period_seconds":     planFiveHourPeriodSeconds,
-		"remaining_percent":  100.0,
-		"reset_at":           apiDateTime(reset2),
-		"window_usage": map[string]any{
-			"current":  map[string]any{"estimated_cost_usd": 0.0},
-			"previous": map[string]any{"estimated_cost_usd": 20.0},
-		},
-	}}, time.Now())
+	if err := a.observePoolResourceWindows(ctx, codexRes, []pool.ObservedWindow{{
+		WindowKey:        pool.Window5h,
+		WindowLabel:      "5h",
+		ProviderWindowID: "five_hour",
+		PeriodSeconds:    planFiveHourPeriodSeconds,
+		RemainingPercent: 100.0,
+		UsedPercent:      0.0,
+		CycleStartMS:     reset2.Add(-5 * time.Hour).UnixMilli(),
+		CycleEndMS:       reset2.UnixMilli(),
+		ResetAtMS:        reset2.UnixMilli(),
+	}}, map[string]float64{pool.Window5h: 0.0}, map[string]float64{pool.Window5h: 20.0}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := a.reconcileAllPlans(ctx, false, "rollover"); err != nil {
 		t.Fatal(err)
 	}
@@ -709,8 +697,8 @@ func TestPoolMultiProviderSyncPlansAndInspectionWithFakeGateway(t *testing.T) {
 	if err != nil {
 		t.Fatalf("createPlan claude: %v", err)
 	}
-	// Claude weekly forecast = $10 / 10% = $100; 98% share = $98; 50% member = $49!
-	if math.Abs(pClaude.EffectivePoolUSD-98.0) > 0.01 || math.Abs(pClaude.Members[0].AllocatedUSD-49.0) > 0.01 {
+	// Claude weekly capacity = 100*$10/10.5 = $95.24; minus 3% buffer = $92.38; 98% share = $90.53; 50% member = $45.27.
+	if math.Abs(pClaude.EffectivePoolUSD-90.53) > 0.01 || math.Abs(pClaude.Members[0].AllocatedUSD-45.27) > 0.01 {
 		t.Fatalf("unexpected claude forecast pool/alloc: pool=%.2f alloc=%.2f", pClaude.EffectivePoolUSD, pClaude.Members[0].AllocatedUSD)
 	}
 
@@ -760,3 +748,193 @@ func TestPoolMultiProviderSyncPlansAndInspectionWithFakeGateway(t *testing.T) {
 		t.Fatalf("openrouter plan used = %.2f, want 2.00", orAfter.Members[0].UsedUSD)
 	}
 }
+
+func TestUnifiedObserveWindowsAutoComputesForecastCosts(t *testing.T) {
+	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
+	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true, StartBackground: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	ctx := context.Background()
+
+	now := time.Now().Truncate(time.Second)
+	resetAt := now.Add(3 * time.Hour)
+	cycleStart := resetAt.Add(-5 * time.Hour)
+	seedQuotaTestPrice(t, a, "claude", "claude-sonnet-4", 1.0)
+	seedQuotaTestPrice(t, a, "devin", "devin-model", 1.0)
+
+	// 1. ObservePoolResourceWindows with nil cost maps (inspection / PlanRunner path)
+	// must automatically compute current/previous cycle costs from local usage_records.
+	claudeRes := a.adapters().NormalizeCredential(pool.RawAuthFile{
+		ID:        "claude-auto.json",
+		Name:      "claude-auto.json",
+		AuthIndex: "idx-claude-auto",
+		Provider:  "claude",
+		Account:   "claude-auto@example.com",
+	})
+	if err := a.ensurePoolResourceExists(ctx, claudeRes); err != nil {
+		t.Fatal(err)
+	}
+	// Seed coverage record before cycleStart + $3.00 usage inside the active 5h cycle.
+	for _, entry := range []struct {
+		id     string
+		when   time.Time
+		tokens int
+	}{
+		{"cl-cov", cycleStart.Add(-10 * time.Hour), 0},
+		{"cl-cur", cycleStart.Add(30 * time.Minute), 3_000_000},
+	} {
+		if _, err := a.db.Exec(`INSERT INTO usage_records(created_at,timestamp,auth_index,source_account,provider,model,input_tokens,total_tokens,failed,dedupe_key) VALUES(?,?,?,?,?,?,?,?,0,?)`,
+			dbTime(entry.when), dbTime(entry.when), "idx-claude-auto", "claude-auto.json", "claude", "claude-sonnet-4", entry.tokens, entry.tokens, entry.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.observePoolResourceWindows(ctx, claudeRes, []pool.ObservedWindow{{
+		WindowKey:        pool.Window5h,
+		WindowLabel:      "five_hour",
+		ProviderWindowID: "five_hour",
+		PeriodSeconds:    pool.FiveHourPeriodSeconds,
+		RemainingPercent: 70.0,
+		UsedPercent:      30.0,
+		CycleStartMS:     cycleStart.UnixMilli(),
+		CycleEndMS:       resetAt.UnixMilli(),
+		ResetAtMS:        resetAt.UnixMilli(),
+	}}, nil, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	byRes, _, err := a.loadPoolResourceWindowsMap(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	win, ok := byRes[claudeRes.ResourceKey][pool.Window5h]
+	if !ok {
+		t.Fatalf("missing claude 5h window in %+v", byRes)
+	}
+	// Capacity = 100*$3/30.5 = $9.84; remaining = 9.84*(1-30.5%) - 3% buffer = $6.54.
+	if math.Abs(win.CurrentCostUSD-3.0) > 0.01 || math.Abs(win.ForecastTotalUSD-9.84) > 0.01 || math.Abs(win.ForecastRemainingUSD-6.54) > 0.01 || win.ForecastBasis != "quota" {
+		t.Fatalf("unexpected auto-costed forecast window: %+v", win)
+	}
+
+	// 2. End-to-end Credentials.Quota for Devin via FakeCPAGateway flows through
+	// ObserveQuota -> DevinAdapter -> ObservedWindowUsage -> pool_resource_windows.
+	dailyReset := now.Add(12 * time.Hour)
+	dailyStart := dailyReset.Add(-24 * time.Hour)
+	for _, entry := range []struct {
+		id     string
+		when   time.Time
+		tokens int
+	}{
+		{"dv-cov", dailyStart.Add(-30 * time.Hour), 0},
+		{"dv-cur", dailyStart.Add(2 * time.Hour), 4_000_000},
+	} {
+		if _, err := a.db.Exec(`INSERT INTO usage_records(created_at,timestamp,auth_index,source_account,provider,model,input_tokens,total_tokens,failed,dedupe_key) VALUES(?,?,?,?,?,?,?,?,0,?)`,
+			dbTime(entry.when), dbTime(entry.when), "idx-devin-1", "devin.json", "devin", "devin-model", entry.tokens, entry.tokens, entry.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gw := pool.NewFakeCPAGateway()
+	gw.ProxyAPICallFn = func(_ context.Context, req pool.ProxyAPICallRequest) (pool.ProxyAPICallResponse, error) {
+		return pool.ProxyAPICallResponse{
+			StatusCode: http.StatusOK,
+			Body: []byte(fmt.Sprintf(`{"userStatus":{"planStatus":{"dailyQuotaRemainingPercent":60,"dailyQuotaResetAtUnix":%d}}}`, dailyReset.Unix())),
+		}, nil
+	}
+	a.SetPoolGateway(gw)
+	devinItem := credentialItem{ID: "devin.json", Name: "devin.json", AuthIndex: "idx-devin-1", Provider: "devin", Account: "devin@example.com"}
+	if _, err := a.Credentials().Quota(ctx, devinItem); err != nil {
+		t.Fatalf("devin Quota: %v", err)
+	}
+	byRes, _, err = a.loadPoolResourceWindowsMap(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	devinWin, ok := byRes["cred:devin:idx-devin-1"][pool.WindowDaily]
+	if !ok {
+		t.Fatalf("missing devin daily window in %+v", byRes)
+	}
+	// Capacity = 100*$4/40.5 = $9.88; remaining = 9.88*(1-40.5%) - 3% buffer = $5.58.
+	if math.Abs(devinWin.CurrentCostUSD-4.0) > 0.01 || math.Abs(devinWin.ForecastTotalUSD-9.88) > 0.01 || math.Abs(devinWin.ForecastRemainingUSD-5.58) > 0.01 || devinWin.ForecastBasis != "quota" {
+		t.Fatalf("unexpected devin forecast window: %+v", devinWin)
+	}
+}
+
+func TestWindowForecastScopedDeltasAndPolicyReset(t *testing.T) {
+	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
+	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true, StartBackground: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	ctx := context.Background()
+	seedQuotaTestPrice(t, a, "claude", "claude-sonnet-4", 1.0)
+
+	res := a.adapters().NormalizeCredential(pool.RawAuthFile{
+		ID: "claude-scope.json", Name: "claude-scope.json", AuthIndex: "idx-claude-scope",
+		Provider: "claude", Account: "scope@example.com",
+	})
+	if err := a.ensurePoolResourceExists(ctx, res); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Second)
+	resetAt := now.Add(4 * time.Hour)
+	weeklyReset := now.Add(3 * 24 * time.Hour)
+	windows := func(used5h float64) []pool.ObservedWindow {
+		return []pool.ObservedWindow{
+			{WindowKey: pool.Window5h, WindowLabel: "five_hour", PeriodSeconds: pool.FiveHourPeriodSeconds,
+				RemainingPercent: 100 - used5h, UsedPercent: used5h, ResetAtMS: resetAt.UnixMilli(),
+				ModelScope: map[string]any{"kind": "all", "complete": true}},
+			{WindowKey: "weekly:opus", WindowLabel: "seven_day_opus", PeriodSeconds: pool.WeeklyPeriodSeconds,
+				RemainingPercent: 80, UsedPercent: 20, ResetAtMS: weeklyReset.UnixMilli(),
+				ModelScope: map[string]any{"kind": "family", "key": "opus", "complete": true}},
+		}
+	}
+	load := func() map[string]PoolResourceWindow {
+		byRes, _, err := a.loadPoolResourceWindowsMap(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return byRes[res.ResourceKey]
+	}
+
+	// $10.25 at 20% (true 20.5%) => capacity $50, remaining 50*(1-20.5%) - 3% = $38.25.
+	if err := a.observePoolResourceWindows(ctx, res, windows(20), map[string]float64{pool.Window5h: 10.25, "weekly:opus": 20.25}, map[string]float64{}, now); err != nil {
+		t.Fatal(err)
+	}
+	w := load()
+	if !near2(w[pool.Window5h].ForecastTotalUSD, 50) || !near2(w[pool.Window5h].ForecastRemainingUSD, 38.25) {
+		t.Fatalf("5h after observe: %+v", w[pool.Window5h])
+	}
+	opusBefore := w["weekly:opus"]
+
+	// A $1 Sonnet request counts toward 5h only, never toward the Opus window.
+	if _, created, err := a.saveUsageMessage(ctx, []byte(`{"provider":"claude","auth_index":"idx-claude-scope","model":"claude-sonnet-4","request_id":"scope-1","input_tokens":1000000,"total_tokens":1000000}`)); err != nil || !created {
+		t.Fatalf("saveUsageMessage: created=%v err=%v", created, err)
+	}
+	w = load()
+	if !near2(w[pool.Window5h].CurrentCostUSD, 11.25) || !near2(w[pool.Window5h].ForecastRemainingUSD, 37.25) || !near2(w[pool.Window5h].ForecastTotalUSD, 50) {
+		t.Fatalf("5h after request: %+v (capacity must stay fixed, remaining drop by $1)", w[pool.Window5h])
+	}
+	if w["weekly:opus"].CurrentCostUSD != opusBefore.CurrentCostUSD || w["weekly:opus"].ForecastRemainingUSD != opusBefore.ForecastRemainingUSD {
+		t.Fatalf("opus window charged for a sonnet request: before %+v after %+v", opusBefore, w["weekly:opus"])
+	}
+
+	// Provider resets usage to 2% mid-cycle (same reset time): warm-up keeps the capacity frozen.
+	if err := a.observePoolResourceWindows(ctx, res, windows(2), map[string]float64{pool.Window5h: 12.25, "weekly:opus": 20.25}, map[string]float64{}, now.Add(10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	w = load()
+	if w[pool.Window5h].ForecastBasis != "warmup" || !near2(w[pool.Window5h].ForecastTotalUSD, 50) {
+		t.Fatalf("5h after policy reset: %+v, want warmup with frozen capacity", w[pool.Window5h])
+	}
+
+	// Cost lookup failing for an observation must not wipe the estimate.
+	if err := a.observePoolResourceWindows(ctx, res, windows(2), map[string]float64{}, map[string]float64{}, now.Add(20*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got := load()[pool.Window5h]; !near2(got.ForecastTotalUSD, 50) || !near2(got.CurrentCostUSD, 12.25) {
+		t.Fatalf("5h after cost lookup failure: %+v", got)
+	}
+}
+
+func near2(a, b float64) bool { return math.Abs(a-b) <= 0.01 }

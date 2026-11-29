@@ -95,6 +95,10 @@ func TestCredentialsQuotaUsesStoredIdentityAndParsesPercent(t *testing.T) {
 			json.NewEncoder(w).Encode(map[string]any{"files": []any{item}})
 			return
 		}
+		if r.URL.Path == "/v0/management/quota/fetch" {
+			http.NotFound(w, r)
+			return
+		}
 		if r.URL.Path != "/v0/management/api-call" {
 			t.Error("wrong route", r.URL.Path)
 		}

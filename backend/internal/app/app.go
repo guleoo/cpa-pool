@@ -175,8 +175,8 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 		EnsurePoolResourceExists: func(c context.Context, res pool.PoolResource) error {
 			return app.plansSvc.EnsurePoolResourceExists(c, res)
 		},
-		ObserveCredentialWindowForecast: func(c context.Context, item credentials.Item, windows []map[string]any, observed time.Time) {
-			app.plansSvc.ObserveCredentialWindowForecast(c, item, windows, observed)
+		ObservePoolResourceWindows: func(c context.Context, res pool.PoolResource, windows []pool.ObservedWindow, curCosts, prevCosts map[string]float64, observed time.Time) error {
+			return app.plansSvc.ObservePoolResourceWindows(c, res, windows, curCosts, prevCosts, observed)
 		},
 	})
 	app.usageSvc = usage.NewService(rt, usage.Deps{

@@ -15,9 +15,9 @@ import (
 )
 
 type Deps struct {
-	Pricing                         *pricing.Service
-	EnsurePoolResourceExists        func(ctx context.Context, res pool.PoolResource) error
-	ObserveCredentialWindowForecast func(ctx context.Context, item credentialItem, windows []map[string]any, observed time.Time)
+	Pricing                    *pricing.Service
+	EnsurePoolResourceExists   func(ctx context.Context, res pool.PoolResource) error
+	ObservePoolResourceWindows func(ctx context.Context, res pool.PoolResource, windows []pool.ObservedWindow, curCosts, prevCosts map[string]float64, observed time.Time) error
 }
 
 type Service struct {
@@ -41,9 +41,9 @@ func (s *Service) ensurePoolResourceExists(ctx context.Context, res pool.PoolRes
 	return nil
 }
 
-func (s *Service) observeCredentialWindowForecast(ctx context.Context, item credentialItem, windows []map[string]any, observed time.Time) {
-	if s.deps.ObserveCredentialWindowForecast != nil {
-		s.deps.ObserveCredentialWindowForecast(ctx, item, windows, observed)
+func (s *Service) observePoolResourceWindows(ctx context.Context, res pool.PoolResource, windows []pool.ObservedWindow, curCosts, prevCosts map[string]float64, observed time.Time) {
+	if s.deps.ObservePoolResourceWindows != nil && len(windows) > 0 {
+		_ = s.deps.ObservePoolResourceWindows(ctx, res, windows, curCosts, prevCosts, observed)
 	}
 }
 

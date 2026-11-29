@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"cpa-pool/backend/internal/app/core"
-	"cpa-pool/backend/internal/app/credentials"
 	"cpa-pool/backend/internal/app/pricing"
 	"cpa-pool/backend/internal/pool"
 )
@@ -98,21 +97,21 @@ func computePlanEffectivePool(plan planRecord, windowsByRes map[string]map[strin
 			r := w.RemainingPercent
 			remPercent = &r
 			if w.ForecastTotalUSD > 0 {
-				windowUSD = w.ForecastTotalUSD
+				windowUSD = budgetCapacityUSD(w)
 				basis = core.NonBlank(w.ForecastBasis, "quota")
 			}
 		} else if w, ok := resWindows[PlanWindowWeekly]; ok {
 			r := w.RemainingPercent
 			remPercent = &r
 			if w.ForecastTotalUSD > 0 {
-				windowUSD = core.MathRound(w.ForecastTotalUSD*(30.0/7.0), 4)
+				windowUSD = core.MathRound(budgetCapacityUSD(w)*(30.0/7.0), 4)
 				basis = "weekly_extrapolated"
 			}
 		} else if w, ok := resWindows[PlanWindowDaily]; ok {
 			r := w.RemainingPercent
 			remPercent = &r
 			if w.ForecastTotalUSD > 0 {
-				windowUSD = core.MathRound(w.ForecastTotalUSD*30.0, 4)
+				windowUSD = core.MathRound(budgetCapacityUSD(w)*30.0, 4)
 				basis = "daily_extrapolated"
 			}
 		}
@@ -121,7 +120,7 @@ func computePlanEffectivePool(plan planRecord, windowsByRes map[string]map[strin
 			r := w.RemainingPercent
 			remPercent = &r
 			if w.ForecastTotalUSD > 0 {
-				windowUSD = w.ForecastTotalUSD
+				windowUSD = budgetCapacityUSD(w)
 				basis = core.NonBlank(w.ForecastBasis, "quota")
 			}
 		}
@@ -133,6 +132,12 @@ func computePlanEffectivePool(plan planRecord, windowsByRes map[string]map[strin
 	}
 	poolUSD = core.MathRound(windowUSD*(share/100.0), 4)
 	return windowUSD, poolUSD, basis, remPercent
+}
+
+// budgetCapacityUSD is the estimated window capacity minus the safety buffer
+// that is never handed out to plan members.
+func budgetCapacityUSD(w PoolResourceWindow) float64 {
+	return core.MathRound(w.ForecastTotalUSD*(1-pool.ForecastBufferFraction), 4)
 }
 
 func defaultPeriodSecondsForWindow(windowKey string) int64 {
@@ -405,21 +410,10 @@ func (svc *Service) refreshResourceWindowsIfNeeded(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	items, _ := svc.deps.Credentials.Inventory(ctx)
-	itemByKey := map[string]credentials.Item{}
-	for _, it := range items {
-		nr := svc.deps.Credentials.NormalizeItemToPool(it)
-		itemByKey[nr.ResourceKey] = it
-	}
 	for key := range neededKeys {
 		res, ok := resByKey[key]
 		if !ok || res.Kind != pool.KindCredential || res.Status == pool.StatusDisabled || res.Status == pool.StatusMissing {
 			continue
-		}
-		if it, hasItem := itemByKey[key]; hasItem && !it.Disabled {
-			if _, err := svc.deps.Credentials.Quota(ctx, it); err == nil {
-				continue
-			}
 		}
 		if obsWindows, obsErr := svc.rt.Adapters().ObserveWindows(ctx, svc.rt.Gateway(), res); obsErr == nil && len(obsWindows) > 0 {
 			_ = svc.observePoolResourceWindows(ctx, res, obsWindows, nil, nil, time.Now())

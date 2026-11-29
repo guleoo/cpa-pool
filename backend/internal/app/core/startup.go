@@ -334,6 +334,7 @@ func RequireSchemaShape(ctx context.Context, db *sql.DB) error {
 		{"pool_resources", "capabilities_json"},
 		{"pool_resource_windows", "window_key"},
 		{"pool_resource_windows", "forecast_total_usd"},
+		{"pool_resource_windows", "forecast_state_json"},
 		{"plans", "plan_id"},
 		{"plans", "resource_key"},
 		{"plans", "budget_mode"},

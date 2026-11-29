@@ -3,6 +3,7 @@ package plans
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"math"
 	"net/http"
 	"sort"
@@ -382,7 +383,10 @@ func (svc *Service) loadPoolResourceWindowsForKeys(ctx context.Context, keys []s
 	return byResource, nil
 }
 
-// observePoolResourceWindows persists 1:N normalized quota windows for any PoolResource.
+// observePoolResourceWindows is the single unified persistence & forecast entry point
+// for 1:N normalized quota windows on any PoolResource. When curCosts and prevCosts
+// are omitted (nil), current and previous cycle USD costs are automatically computed
+// from retained local usage records using each ObservedWindow's cycle boundaries.
 func (svc *Service) observePoolResourceWindows(
 	ctx context.Context,
 	res pool.PoolResource,
@@ -400,6 +404,44 @@ func (svc *Service) observePoolResourceWindows(
 	if err := svc.ensurePoolResourceExists(ctx, res); err != nil {
 		return err
 	}
+	normalized := make([]pool.ObservedWindow, 0, len(windows))
+	seen := make(map[string]bool, len(windows))
+	for _, w := range windows {
+		wKey := strings.TrimSpace(w.WindowKey)
+		if wKey == "" || seen[wKey] {
+			continue
+		}
+		seen[wKey] = true
+		if w.PeriodSeconds <= 0 {
+			switch wKey {
+			case pool.Window5h:
+				w.PeriodSeconds = pool.FiveHourPeriodSeconds
+			case pool.WindowDaily:
+				w.PeriodSeconds = pool.DailyPeriodSeconds
+			case pool.WindowWeekly:
+				w.PeriodSeconds = pool.WeeklyPeriodSeconds
+			}
+		}
+		if w.ResetAtMS > 0 && w.PeriodSeconds > 0 {
+			if w.CycleEndMS <= 0 {
+				w.CycleEndMS = w.ResetAtMS
+			}
+			if w.CycleStartMS <= 0 {
+				w.CycleStartMS = w.ResetAtMS - w.PeriodSeconds*1000
+			}
+		}
+		w.WindowKey = wKey
+		normalized = append(normalized, w)
+	}
+	if len(normalized) == 0 {
+		return nil
+	}
+	if curCosts == nil && prevCosts == nil && res.Kind == pool.KindCredential && svc.deps.Credentials != nil {
+		if c, p, err := svc.deps.Credentials.ObservedWindowCosts(ctx, res, normalized, observed); err == nil {
+			curCosts = c
+			prevCosts = p
+		}
+	}
 	obsStr := core.DBTime(observed)
 	nowStr := core.DBTime(time.Now())
 
@@ -414,11 +456,8 @@ func (svc *Service) observePoolResourceWindows(
 		}
 	}()
 
-	for _, w := range windows {
-		wKey := strings.TrimSpace(w.WindowKey)
-		if wKey == "" {
-			continue
-		}
+	for _, w := range normalized {
+		wKey := w.WindowKey
 		rem := w.RemainingPercent
 		if rem < 0 {
 			rem = 0
@@ -427,18 +466,74 @@ func (svc *Service) observePoolResourceWindows(
 			rem = 100
 		}
 		used := core.MathRound(100-rem, 4)
-		curCost := curCosts[wKey]
-		prevCost := prevCosts[wKey]
-		totalUSD, basis := pool.EstimateWindowForecastUSD(used, curCost, prevCost)
-		remUSD := pool.ForecastRemainingUSD(totalUSD, rem)
+
+		var prev struct {
+			found         bool
+			resetAtMS     int64
+			stateJSON     string
+			cur, prevCost float64
+			total, remUSD float64
+			basis         string
+		}
+		err := tx.QueryRowContext(ctx, `
+			SELECT reset_at_ms, forecast_state_json, current_cost_usd, previous_cost_usd,
+			       forecast_total_usd, forecast_remaining_usd, forecast_basis
+			FROM pool_resource_windows WHERE resource_key = ? AND window_key = ?
+		`, res.ResourceKey, wKey).Scan(&prev.resetAtMS, &prev.stateJSON, &prev.cur, &prev.prevCost, &prev.total, &prev.remUSD, &prev.basis)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		prev.found = err == nil
+
+		state := pool.NewWindowForecastState()
+		if prev.found && strings.TrimSpace(prev.stateJSON) != "" {
+			_ = json.Unmarshal([]byte(prev.stateJSON), &state)
+		}
+		newCycle := !prev.found || !pool.SameForecastCycle(prev.resetAtMS, w.ResetAtMS, w.PeriodSeconds)
+
+		curCost, hasCost := curCosts[wKey]
+		prevCost, hasPrev := prevCosts[wKey]
+		var totalUSD, remUSD float64
+		var basis string
+		if hasCost {
+			next, fc := pool.ObserveWindowForecast(state, curCost, used, newCycle)
+			state = next
+			totalUSD, remUSD = fc.CapacityUSD, fc.RemainingUSD
+			switch fc.Status {
+			case pool.ForecastStatusReady:
+				basis = "quota"
+			case pool.ForecastStatusWarmup:
+				basis = "warmup"
+			}
+		} else {
+			// Local cost unknown for this observation: keep the previous estimate
+			// (or drop it if the provider started a new cycle).
+			curCost = prev.cur
+			if newCycle {
+				state = pool.NewWindowForecastState()
+				curCost = 0
+			} else {
+				totalUSD, remUSD, basis = prev.total, prev.remUSD, prev.basis
+			}
+		}
+		if !hasPrev {
+			prevCost = prev.prevCost
+		}
+		stateJSON, _ := json.Marshal(state)
+		scopeJSON := ""
+		if len(w.ModelScope) > 0 {
+			if raw, err := json.Marshal(w.ModelScope); err == nil {
+				scopeJSON = string(raw)
+			}
+		}
 		label := core.NonBlank(strings.TrimSpace(w.WindowLabel), wKey)
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO pool_resource_windows (
 				resource_key, window_key, window_label, remaining_percent, used_percent,
 				period_seconds, cycle_start_ms, cycle_end_ms, reset_at_ms,
 				current_cost_usd, previous_cost_usd, forecast_total_usd, forecast_remaining_usd, forecast_basis,
-				observed_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				forecast_state_json, model_scope_json, observed_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(resource_key, window_key) DO UPDATE SET
 				window_label = excluded.window_label,
 				remaining_percent = excluded.remaining_percent,
@@ -452,13 +547,15 @@ func (svc *Service) observePoolResourceWindows(
 				forecast_total_usd = excluded.forecast_total_usd,
 				forecast_remaining_usd = excluded.forecast_remaining_usd,
 				forecast_basis = excluded.forecast_basis,
+				forecast_state_json = excluded.forecast_state_json,
+				model_scope_json = excluded.model_scope_json,
 				observed_at = excluded.observed_at,
 				updated_at = excluded.updated_at
 		`,
 			res.ResourceKey, wKey, label, rem, used,
 			w.PeriodSeconds, w.CycleStartMS, w.CycleEndMS, w.ResetAtMS,
 			core.MathRound(curCost, 6), core.MathRound(prevCost, 6), totalUSD, remUSD, basis,
-			obsStr, nowStr,
+			string(stateJSON), scopeJSON, obsStr, nowStr,
 		); err != nil {
 			return err
 		}
@@ -473,152 +570,15 @@ func (svc *Service) observePoolResourceWindows(
 	return nil
 }
 
-// observeCredentialWindowForecast converts raw quota windows from any provider into
-// standardized PoolResource + pool_resource_windows rows (1 resource : N windows).
-func (svc *Service) observeCredentialWindowForecast(ctx context.Context, item credentials.Item, windows []map[string]any, observed time.Time) {
-	if strings.TrimSpace(item.AuthIndex) == "" || len(windows) == 0 {
-		return
-	}
-	res := svc.deps.Credentials.NormalizeItemToPool(item)
-	if strings.TrimSpace(res.ResourceKey) == "" {
-		return
-	}
-	byKey := map[string]pool.ObservedWindow{}
-	curCosts := map[string]float64{}
-	prevCosts := map[string]float64{}
-	order := []string{}
-
-	for _, win := range windows {
-		rem, ok := planMapFloat64(win["remaining_percent"])
-		if !ok {
-			continue
-		}
-		period := planMapInt64(win["period_seconds"])
-		wName := credentials.Text(win["name"])
-		pwID := credentials.Text(win["provider_window_id"])
-		wKey := pool.ClassifyWindowKey(period, wName, pwID)
-		if wKey == "" {
-			continue
-		}
-		if _, dup := byKey[wKey]; dup {
-			continue
-		}
-		if rem < 0 {
-			rem = 0
-		}
-		if rem > 100 {
-			rem = 100
-		}
-		if period <= 0 {
-			switch wKey {
-			case pool.Window5h:
-				period = pool.FiveHourPeriodSeconds
-			case pool.WindowDaily:
-				period = pool.DailyPeriodSeconds
-			case pool.WindowWeekly:
-				period = pool.WeeklyPeriodSeconds
-			}
-		}
-		resetAtMS := int64(0)
-		if resetText := strings.TrimSpace(credentials.Text(win["reset_at"])); resetText != "" {
-			if parsed, ok := core.ParseDBTime(resetText); ok {
-				resetAtMS = parsed.UnixMilli()
-			} else if rawNum, err := parseUnixFlexibleMS(resetText); err == nil {
-				resetAtMS = rawNum
-			}
-		} else if rawMS := planMapInt64(win["reset_at"]); rawMS > 0 {
-			if rawMS < 10_000_000_000 {
-				resetAtMS = rawMS * 1000
-			} else {
-				resetAtMS = rawMS
-			}
-		}
-		var cycleStart, cycleEnd int64
-		var curCost, prevCost float64
-		if wu, ok := win["window_usage"].(map[string]any); ok {
-			if curMap, ok := wu["current"].(map[string]any); ok {
-				if v, ok := planMapFloat64(curMap["estimated_cost_usd"]); ok {
-					curCost = v
-				}
-				if s := strings.TrimSpace(credentials.Text(curMap["from"])); s != "" {
-					if t, ok := core.ParseDBTime(s); ok {
-						cycleStart = t.UnixMilli()
-					}
-				}
-				if s := strings.TrimSpace(credentials.Text(curMap["to"])); s != "" {
-					if t, ok := core.ParseDBTime(s); ok {
-						cycleEnd = t.UnixMilli()
-					}
-				}
-			}
-			if prevMap, ok := wu["previous"].(map[string]any); ok {
-				if v, ok := planMapFloat64(prevMap["estimated_cost_usd"]); ok {
-					prevCost = v
-				}
-			}
-		}
-		if resetAtMS > 0 && period > 0 {
-			if cycleEnd <= 0 {
-				cycleEnd = resetAtMS
-			}
-			if cycleStart <= 0 {
-				cycleStart = resetAtMS - period*1000
-			}
-		}
-		order = append(order, wKey)
-		byKey[wKey] = pool.ObservedWindow{
-			WindowKey:        wKey,
-			WindowLabel:      core.NonBlank(strings.TrimSpace(wName), wKey),
-			RemainingPercent: rem,
-			UsedPercent:      core.MathRound(100-rem, 4),
-			PeriodSeconds:    period,
-			CycleStartMS:     cycleStart,
-			CycleEndMS:       cycleEnd,
-			ResetAtMS:        resetAtMS,
-		}
-		curCosts[wKey] = curCost
-		prevCosts[wKey] = prevCost
-	}
-	if len(order) == 0 {
-		return
-	}
-	obsList := make([]pool.ObservedWindow, 0, len(order))
-	for _, k := range order {
-		obsList = append(obsList, byKey[k])
-	}
-	_ = svc.observePoolResourceWindows(ctx, res, obsList, curCosts, prevCosts, observed)
-}
-
-func parseUnixFlexibleMS(raw string) (int64, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return 0, sql.ErrNoRows
-	}
-	var n int64
-	for i := 0; i < len(raw); i++ {
-		if raw[i] < '0' || raw[i] > '9' {
-			return 0, sql.ErrNoRows
-		}
-		n = n*10 + int64(raw[i]-'0')
-	}
-	if n <= 0 {
-		return 0, sql.ErrNoRows
-	}
-	if n < 10_000_000_000 {
-		return n * 1000, nil
-	}
-	return n, nil
-}
-
 type poolWindowDelta struct {
 	resourceKey string
 	windowKey   string
-	nextCur     float64
-	totalUSD    float64
-	remUSD      float64
-	basis       string
+	cost        float64
 }
 
+// computePoolWindowDeltas finds the windows a new usage record counts toward.
+// Capacity is frozen between observations: a request only adds to the window's
+// cost and subtracts from its remaining budget (see pool.ObserveWindowForecast).
 func (svc *Service) computePoolWindowDeltas(ctx context.Context, record core.UsageRecord, cachedPrices *map[[2]string]pricing.ModelPrice) []poolWindowDelta {
 	authIndex := ""
 	if record.AuthIndex != nil {
@@ -635,8 +595,7 @@ func (svc *Service) computePoolWindowDeltas(ctx context.Context, record core.Usa
 	candidateKey := pool.ResourceKeyForCredential(normProv, authIndex, "", "")
 
 	rows, err := svc.rt.ReadConn().QueryContext(ctx, `
-		SELECT w.resource_key, w.window_key, w.remaining_percent, w.used_percent,
-		       w.cycle_start_ms, w.cycle_end_ms, w.current_cost_usd, w.previous_cost_usd
+		SELECT w.resource_key, w.window_key, w.cycle_start_ms, w.cycle_end_ms, w.model_scope_json
 		FROM pool_resource_windows w
 		JOIN pool_resources r ON r.resource_key = w.resource_key
 		WHERE w.resource_key = ? OR (r.kind = 'credential' AND r.route_auth_index = ?)
@@ -647,16 +606,15 @@ func (svc *Service) computePoolWindowDeltas(ctx context.Context, record core.Usa
 	type winSnap struct {
 		resourceKey string
 		windowKey   string
-		rem, used   float64
 		startMS     int64
 		endMS       int64
-		cur, prev   float64
+		scopeJSON   string
 	}
 	var snaps []winSnap
 	seen := map[[2]string]struct{}{}
 	for rows.Next() {
 		var s winSnap
-		if err := rows.Scan(&s.resourceKey, &s.windowKey, &s.rem, &s.used, &s.startMS, &s.endMS, &s.cur, &s.prev); err == nil {
+		if err := rows.Scan(&s.resourceKey, &s.windowKey, &s.startMS, &s.endMS, &s.scopeJSON); err == nil {
 			pair := [2]string{s.resourceKey, s.windowKey}
 			if _, dup := seen[pair]; !dup {
 				seen[pair] = struct{}{}
@@ -685,41 +643,47 @@ func (svc *Service) computePoolWindowDeltas(ctx context.Context, record core.Usa
 		if s.endMS > 0 && tsMS >= s.endMS {
 			continue
 		}
-		nextCur := core.MathRound(s.cur+cost, 6)
-		totalUSD, basis := pool.EstimateWindowForecastUSD(s.used, nextCur, s.prev)
-		remUSD := pool.ForecastRemainingUSD(totalUSD, s.rem)
-		if totalUSD > 0 {
-			estRem := core.MathRound(math.Max(0, totalUSD-nextCur), 4)
-			if estRem < remUSD {
-				remUSD = estRem
-			}
+		if !windowScopeCounts(s.scopeJSON, record) {
+			continue
 		}
-		deltas = append(deltas, poolWindowDelta{
-			resourceKey: s.resourceKey,
-			windowKey:   s.windowKey,
-			nextCur:     nextCur,
-			totalUSD:    totalUSD,
-			remUSD:      remUSD,
-			basis:       basis,
-		})
+		deltas = append(deltas, poolWindowDelta{resourceKey: s.resourceKey, windowKey: s.windowKey, cost: core.MathRound(cost, 6)})
 	}
 	return deltas
 }
 
+// windowScopeCounts reports whether a record's spend counts toward a window with
+// the given model scope, using the same rules as the observation-time cost sums.
+func windowScopeCounts(scopeJSON string, record core.UsageRecord) bool {
+	if strings.TrimSpace(scopeJSON) == "" {
+		return true
+	}
+	var scope map[string]any
+	if json.Unmarshal([]byte(scopeJSON), &scope) != nil || len(scope) == 0 {
+		return true
+	}
+	if kind, _ := scope["kind"].(string); kind == "" || kind == "all" {
+		return true
+	}
+	matched, _ := credentials.WindowScopeMatches(scope, record)
+	return matched
+}
+
+// applyPoolWindowDeltasTx applies relative updates so concurrent requests never
+// overwrite each other's spend.
 func (svc *Service) applyPoolWindowDeltasTx(ctx context.Context, tx *sql.Tx, deltas []poolWindowDelta, nowStr string) {
+	const q = `
+		UPDATE pool_resource_windows
+		SET current_cost_usd = current_cost_usd + ?,
+		    forecast_remaining_usd = CASE WHEN forecast_total_usd > 0
+		        THEN MAX(0, forecast_remaining_usd - ?) ELSE forecast_remaining_usd END,
+		    updated_at = ?
+		WHERE resource_key = ? AND window_key = ?
+	`
 	for _, d := range deltas {
 		if tx != nil {
-			_, _ = tx.ExecContext(ctx, `
-				UPDATE pool_resource_windows
-				SET current_cost_usd = ?, forecast_total_usd = ?, forecast_remaining_usd = ?, forecast_basis = ?, updated_at = ?
-				WHERE resource_key = ? AND window_key = ?
-			`, d.nextCur, d.totalUSD, d.remUSD, d.basis, nowStr, d.resourceKey, d.windowKey)
+			_, _ = tx.ExecContext(ctx, q, d.cost, d.cost, nowStr, d.resourceKey, d.windowKey)
 		} else {
-			_, _ = svc.rt.DB.ExecContext(ctx, `
-				UPDATE pool_resource_windows
-				SET current_cost_usd = ?, forecast_total_usd = ?, forecast_remaining_usd = ?, forecast_basis = ?, updated_at = ?
-				WHERE resource_key = ? AND window_key = ?
-			`, d.nextCur, d.totalUSD, d.remUSD, d.basis, nowStr, d.resourceKey, d.windowKey)
+			_, _ = svc.rt.DB.ExecContext(ctx, q, d.cost, d.cost, nowStr, d.resourceKey, d.windowKey)
 		}
 	}
 }
