@@ -288,3 +288,49 @@ func TestAllCredentialProvidersObserveQuotaViaGateway(t *testing.T) {
 		t.Fatalf("plugin obs=%+v err=%v", pluginObs, err)
 	}
 }
+
+func TestAPIKeyProviderRouteTargetAndUsageMatchPreserveProviderKind(t *testing.T) {
+	reg := pool.NewDefaultRegistry()
+	for _, tc := range []struct {
+		section  string
+		wantProv string
+	}{
+		{"claude-api-key", "claude"},
+		{"codex-api-key", "codex"},
+		{"xai-api-key", "xai"},
+		{"meta-api-key", "meta"},
+		{"gemini-api-key", "gemini"},
+	} {
+		res := reg.NormalizeProvider(tc.section, map[string]any{
+			"api-key":    "sk-provider-secret",
+			"base-url":   "https://api.example.com",
+			"auth-index": "idx-" + tc.wantProv,
+		})
+		if res.Kind != pool.KindProvider || res.Provider != tc.wantProv {
+			t.Fatalf("%s normalize=%+v", tc.section, res)
+		}
+		rt := reg.BuildRouteTarget(res, 1, "Plan", 10)
+		if rt.ResourceKind != pool.KindProvider || rt.Provider != tc.wantProv || rt.AuthIndex != "idx-"+tc.wantProv {
+			t.Fatalf("%s BuildRouteTarget=%+v, want ResourceKind=provider", tc.section, rt)
+		}
+		if !reg.MatchUsage(res, pool.UsageIdentity{Provider: tc.wantProv, AuthIndex: "idx-" + tc.wantProv}) {
+			t.Fatalf("%s MatchUsage failed for exact auth_index", tc.section)
+		}
+		if reg.MatchUsage(res, pool.UsageIdentity{Provider: tc.wantProv, AuthIndex: "other-idx"}) {
+			t.Fatalf("%s MatchUsage falsely matched different auth_index", tc.section)
+		}
+
+		// Also verify API-key provider without auth_index preserves KindProvider and matches provider usage.
+		unscoped := reg.NormalizeProvider(tc.section, map[string]any{
+			"api-key":  "sk-unscoped",
+			"base-url": "https://api.example.com",
+		})
+		unscopedRT := reg.BuildRouteTarget(unscoped, 2, "Unscoped", 5)
+		if unscopedRT.ResourceKind != pool.KindProvider || unscopedRT.Provider != tc.wantProv || unscopedRT.AuthIndex != "" {
+			t.Fatalf("%s unscoped BuildRouteTarget=%+v", tc.section, unscopedRT)
+		}
+		if !reg.MatchUsage(unscoped, pool.UsageIdentity{Provider: tc.wantProv}) {
+			t.Fatalf("%s unscoped MatchUsage failed", tc.section)
+		}
+	}
+}

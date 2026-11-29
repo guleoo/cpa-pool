@@ -260,13 +260,17 @@ func compileSnapshot(snap RouterRulesSnapshot, synced bool) *compiledSnapshot {
 							m = &credMatcher{}
 							cr.credsByProvider[provKey] = m
 						}
-						if id := strings.ToLower(strings.TrimSpace(t.CredentialID)); id != "" {
+						id := strings.ToLower(strings.TrimSpace(t.CredentialID))
+						name := strings.ToLower(strings.TrimSpace(t.CredentialName))
+						idx := strings.ToLower(strings.TrimSpace(t.AuthIndex))
+						if id != "" {
 							if m.ids == nil {
 								m.ids = map[string]struct{}{}
 							}
 							m.ids[id] = struct{}{}
 						}
-						if name := strings.ToLower(strings.TrimSpace(t.CredentialName)); name != "" {
+						// Only index file name when CredentialID does not distinguish a virtual/shared-file entry.
+						if name != "" && (id == "" || id == name) {
 							if m.ids == nil {
 								m.ids = map[string]struct{}{}
 							}
@@ -276,7 +280,7 @@ func compileSnapshot(snap RouterRulesSnapshot, synced bool) *compiledSnapshot {
 							m.ids[name] = struct{}{}
 							m.names[name] = struct{}{}
 						}
-						if idx := strings.ToLower(strings.TrimSpace(t.AuthIndex)); idx != "" {
+						if idx != "" {
 							if m.ids == nil {
 								m.ids = map[string]struct{}{}
 							}
@@ -293,27 +297,16 @@ func compileSnapshot(snap RouterRulesSnapshot, synced bool) *compiledSnapshot {
 					}
 				} else {
 					// Provider-level resource (OpenAI-compatible or API-key provider section).
-					if cr.providers == nil {
-						cr.providers = map[string]struct{}{}
-					}
-					if prov := strings.ToLower(strings.TrimSpace(t.Provider)); prov != "" {
-						cr.providers[prov] = struct{}{}
-						if norm := normalizeProviderAlias(prov); norm != "" {
-							cr.providers[norm] = struct{}{}
-						}
-					}
-					if name := strings.ToLower(strings.TrimSpace(t.CompatName)); name != "" {
-						cr.providers[name] = struct{}{}
-						cr.providers["openai-compatible-"+name] = struct{}{}
-						if cr.compatNames == nil {
-							cr.compatNames = map[string]struct{}{}
-						}
-						cr.compatNames[name] = struct{}{}
-					}
-					// If an API-key provider also has a specific auth_index, index it for credential-style candidates too.
-					if idx := strings.ToLower(strings.TrimSpace(t.AuthIndex)); idx != "" {
-						provKey := normalizeProviderAlias(t.Provider)
-						if provKey != "" {
+					idx := strings.ToLower(strings.TrimSpace(t.AuthIndex))
+					if idx != "" {
+						// Scoped API-key provider: match ONLY this exact auth_index under its provider,
+						// never wildcard the whole provider namespace.
+						rawProv := strings.ToLower(strings.TrimSpace(t.Provider))
+						normProv := normalizeProviderAlias(rawProv)
+						addProviderIdx := func(provKey string) {
+							if provKey == "" {
+								return
+							}
 							if cr.credsByProvider == nil {
 								cr.credsByProvider = map[string]*credMatcher{}
 							}
@@ -331,6 +324,28 @@ func compileSnapshot(snap RouterRulesSnapshot, synced bool) *compiledSnapshot {
 							m.ids[idx] = struct{}{}
 							m.authIndices[idx] = struct{}{}
 						}
+						addProviderIdx(normProv)
+						if rawProv != "" && rawProv != normProv {
+							addProviderIdx(rawProv)
+						}
+						continue
+					}
+					if cr.providers == nil {
+						cr.providers = map[string]struct{}{}
+					}
+					if prov := strings.ToLower(strings.TrimSpace(t.Provider)); prov != "" {
+						cr.providers[prov] = struct{}{}
+						if norm := normalizeProviderAlias(prov); norm != "" {
+							cr.providers[norm] = struct{}{}
+						}
+					}
+					if name := strings.ToLower(strings.TrimSpace(t.CompatName)); name != "" {
+						cr.providers[name] = struct{}{}
+						cr.providers["openai-compatible-"+name] = struct{}{}
+						if cr.compatNames == nil {
+							cr.compatNames = map[string]struct{}{}
+						}
+						cr.compatNames[name] = struct{}{}
 					}
 				}
 			}
@@ -345,38 +360,71 @@ func compileSnapshot(snap RouterRulesSnapshot, synced bool) *compiledSnapshot {
 	}
 }
 
+func candidateAttr(c SchedulerAuthCandidate, keys ...string) string {
+	for _, k := range keys {
+		if c.Attributes != nil {
+			if v := strings.TrimSpace(c.Attributes[k]); v != "" {
+				return strings.ToLower(v)
+			}
+		}
+		if c.Metadata != nil {
+			if raw, ok := c.Metadata[k]; ok && raw != nil {
+				if s, ok := raw.(string); ok {
+					if v := strings.TrimSpace(s); v != "" {
+						return strings.ToLower(v)
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func candidateUnavailable(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "disabled", "unavailable", "cooldown", "cooling", "error", "suspended", "exhausted", "invalid", "revoked":
+		return true
+	default:
+		return false
+	}
+}
+
 func candidateMatchesCompiledRule(c SchedulerAuthCandidate, rule compiledKeyRule) bool {
+	if candidateUnavailable(c.Status) {
+		return false
+	}
 	cProvider := strings.ToLower(strings.TrimSpace(c.Provider))
 	normProvider := normalizeProviderAlias(cProvider)
 
-	// 1. Check credential-level allowlist for this candidate's provider (supports Codex, Claude, Antigravity, Kimi, etc.).
+	// 1. Check credential-level / auth_index-scoped allowlist for this candidate's provider.
 	if len(rule.credsByProvider) > 0 {
 		m := rule.credsByProvider[cProvider]
 		if m == nil && normProvider != cProvider {
 			m = rule.credsByProvider[normProvider]
 		}
 		if m != nil {
-			if cID := strings.ToLower(strings.TrimSpace(c.ID)); cID != "" {
-				if _, ok := m.ids[cID]; ok {
+			candAuthIdx := candidateAttr(c, "auth_index", "authIndex")
+			if candAuthIdx != "" && len(m.authIndices) > 0 {
+				// Strict auth_index isolation: if the candidate advertises an auth_index
+				// and the rule carries auth_index allowlists, require an exact auth_index match
+				// and never fall back to shared file_name/source/ID.
+				if _, ok := m.authIndices[candAuthIdx]; ok {
 					return true
 				}
-			}
-			if c.Attributes != nil {
+			} else {
+				if cID := strings.ToLower(strings.TrimSpace(c.ID)); cID != "" {
+					if _, ok := m.ids[cID]; ok {
+						return true
+					}
+				}
 				if len(m.names) > 0 {
-					if fn := strings.ToLower(strings.TrimSpace(c.Attributes["file_name"])); fn != "" {
+					if fn := candidateAttr(c, "file_name", "fileName"); fn != "" {
 						if _, ok := m.names[fn]; ok {
 							return true
 						}
 					}
-					if src := strings.ToLower(strings.TrimSpace(c.Attributes["source"])); src != "" {
+					if src := candidateAttr(c, "source"); src != "" {
 						if _, ok := m.names[src]; ok {
-							return true
-						}
-					}
-				}
-				if len(m.authIndices) > 0 {
-					if idx := strings.ToLower(strings.TrimSpace(c.Attributes["auth_index"])); idx != "" {
-						if _, ok := m.authIndices[idx]; ok {
 							return true
 						}
 					}
@@ -385,7 +433,7 @@ func candidateMatchesCompiledRule(c SchedulerAuthCandidate, rule compiledKeyRule
 		}
 	}
 
-	// 2. Check provider-level allowlist (OpenAI-compatible providers & API-key providers).
+	// 2. Check provider-level allowlist (OpenAI-compatible providers & unscoped API-key providers).
 	if len(rule.providers) > 0 {
 		if _, ok := rule.providers[cProvider]; ok {
 			return true
@@ -396,8 +444,8 @@ func candidateMatchesCompiledRule(c SchedulerAuthCandidate, rule compiledKeyRule
 			}
 		}
 	}
-	if len(rule.compatNames) > 0 && c.Attributes != nil {
-		if cn := strings.ToLower(strings.TrimSpace(c.Attributes["compat_name"])); cn != "" {
+	if len(rule.compatNames) > 0 {
+		if cn := candidateAttr(c, "compat_name", "compatName"); cn != "" {
 			if _, ok := rule.compatNames[cn]; ok {
 				return true
 			}
@@ -437,6 +485,12 @@ func (e *RouterEngine) Configure(cfg PluginConfig) {
 	if !cp.Enabled || cp.RulesURL == "" {
 		return
 	}
+	// Warm up synchronously with a short deadline so rules are hot immediately
+	// after plugin registration, eliminating the cold-start rejection window.
+	warmCtx, warmCancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	_ = e.PullOnce(warmCtx)
+	warmCancel()
+
 	ctx, cancel := context.WithCancel(context.Background())
 	e.mu.Lock()
 	e.cancel = cancel
@@ -456,20 +510,34 @@ func (e *RouterEngine) Stop() {
 	}
 }
 
+func (e *RouterEngine) isSyncedOnce() bool {
+	e.mu.Lock()
+	synced := e.status.SyncedOnce
+	e.mu.Unlock()
+	return synced
+}
+
 func (e *RouterEngine) pollLoop(ctx context.Context, cfg PluginConfig) {
 	defer e.wg.Done()
-	_ = e.PullOnce(ctx)
 	interval := time.Duration(cfg.PollIntervalSeconds) * time.Second
 	if interval < 3*time.Second {
 		interval = 3 * time.Second
 	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	retryInterval := 2 * time.Second
+	if interval < retryInterval {
+		retryInterval = interval
+	}
 	for {
+		wait := interval
+		if !e.isSyncedOnce() {
+			wait = retryInterval
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
+		case <-timer.C:
 			_ = e.PullOnce(ctx)
 		}
 	}
@@ -492,6 +560,9 @@ func (e *RouterEngine) applySnapshotWithSource(snap RouterRulesSnapshot, etag st
 	e.status.LastSyncError = ""
 	if etag != "" {
 		e.status.ETag = etag
+	} else if !fromPull {
+		// Push without an explicit ETag invalidates any older pull ETag.
+		e.status.ETag = ""
 	}
 	e.status.SyncedOnce = true
 	e.mu.Unlock()
@@ -565,6 +636,20 @@ func computeCallerScope(apiKey string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func headerFirstValue(headers map[string][]string, name string) string {
+	for k, vals := range headers {
+		if !strings.EqualFold(strings.TrimSpace(k), name) {
+			continue
+		}
+		for _, raw := range vals {
+			if v := strings.TrimSpace(raw); v != "" {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
 func resolveCallerScope(explicit string, metadata map[string]any, headers map[string][]string) string {
 	if s := strings.TrimSpace(explicit); s != "" {
 		return s
@@ -574,24 +659,18 @@ func resolveCallerScope(explicit string, metadata map[string]any, headers map[st
 			return strings.TrimSpace(raw)
 		}
 	}
-	for k, vals := range headers {
-		if len(vals) == 0 {
-			continue
+	// Deterministic precedence when falling back to HTTP headers.
+	if v := headerFirstValue(headers, "authorization"); v != "" {
+		if strings.HasPrefix(strings.ToLower(v), "bearer ") {
+			return computeCallerScope(strings.TrimSpace(v[7:]))
 		}
-		lk := strings.ToLower(strings.TrimSpace(k))
-		v := strings.TrimSpace(vals[0])
-		if v == "" {
-			continue
-		}
-		switch lk {
-		case "authorization":
-			if strings.HasPrefix(strings.ToLower(v), "bearer ") {
-				return computeCallerScope(strings.TrimSpace(v[7:]))
-			}
-			return computeCallerScope(v)
-		case "x-api-key", "x-goog-api-key":
-			return computeCallerScope(v)
-		}
+		return computeCallerScope(v)
+	}
+	if v := headerFirstValue(headers, "x-api-key"); v != "" {
+		return computeCallerScope(v)
+	}
+	if v := headerFirstValue(headers, "x-goog-api-key"); v != "" {
+		return computeCallerScope(v)
 	}
 	return ""
 }
@@ -787,7 +866,9 @@ func (e *RouterEngine) HandleManagement(req ManagementRequest) ManagementRespons
 					Body:       []byte(`{"error":"invalid rules snapshot payload"}`),
 				}
 			}
-			ignoredStale = !e.applySnapshotWithSource(snap, "", false)
+			pushETag := headerFirstValue(req.Headers, "x-router-etag")
+			forceApply := strings.EqualFold(headerFirstValue(req.Headers, "x-router-force"), "true")
+			ignoredStale = !e.applySnapshotWithSource(snap, pushETag, forceApply)
 		} else {
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 			err := e.PullOnce(ctx)
