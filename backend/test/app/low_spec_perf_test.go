@@ -318,6 +318,7 @@ func TestCollectorSpoolAndConcurrentFrontendPerformance(t *testing.T) {
 	}
 	enabledPlan := true
 	if _, err := app.createPlan(ctx, planSavePayload{
+		PlanID:               "perf-codex-plan",
 		Name:                 "Perf Codex Plan",
 		Enabled:              &enabledPlan,
 		ResourceKey:          resKey,

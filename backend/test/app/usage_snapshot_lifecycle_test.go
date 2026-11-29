@@ -204,6 +204,7 @@ func TestSnapshotLifecycleCoveredPurgePreservesFrozenCostAndBilling(t *testing.T
 	resKey := seedTestOpenAICompatResource(t, a, "openai")
 	enabledPlan := true
 	lifePlan, err := a.createPlan(ctx, planSavePayload{
+		PlanID:               "lifecycle-plan",
 		Name:                 "Lifecycle Plan",
 		Enabled:              &enabledPlan,
 		ResourceKey:          resKey,
@@ -285,6 +286,7 @@ func TestSnapshotLifecyclePendingBillingSurvivesCoveredPurge(t *testing.T) {
 	resKey := seedTestOpenAICompatResource(t, a, "openai")
 	enabledPlan := true
 	pendPlan, err := a.createPlan(ctx, planSavePayload{
+		PlanID:               "pending-plan",
 		Name:                 "Pending Plan",
 		Enabled:              &enabledPlan,
 		ResourceKey:          resKey,

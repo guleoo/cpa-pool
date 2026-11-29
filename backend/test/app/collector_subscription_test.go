@@ -43,6 +43,7 @@ func TestCollectorPendingRecoversSQLFailuresAndIdempotentCharges(t *testing.T) {
 	resKey := seedTestOpenAICompatResource(t, a, "openai")
 	enabledPlan := true
 	spoolPlan, err := a.createPlan(ctx, planSavePayload{
+		PlanID:               "spool-plan",
 		Name:                 "Spool Plan",
 		Enabled:              &enabledPlan,
 		ResourceKey:          resKey,

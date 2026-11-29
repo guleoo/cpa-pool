@@ -153,6 +153,7 @@ func TestUsageSnapshotsFreezeCostAndPreserveBilling(t *testing.T) {
 	resKey := seedTestOpenAICompatResource(t, a, "openai")
 	enabledPlan := true
 	snapPlan, err := a.createPlan(ctx, planSavePayload{
+		PlanID:               "snapshot-plan",
 		Name:                 "Snapshot Plan",
 		Enabled:              &enabledPlan,
 		ResourceKey:          resKey,
@@ -240,6 +241,7 @@ func TestUsageSnapshotBatchRollbackAndPendingBilling(t *testing.T) {
 	resKey := seedTestOpenAICompatResource(t, a, "openai")
 	enabledPlan := true
 	if _, err := a.createPlan(ctx, planSavePayload{
+		PlanID:               "pending-billing-plan",
 		Name:                 "Pending Billing Plan",
 		Enabled:              &enabledPlan,
 		ResourceKey:          resKey,

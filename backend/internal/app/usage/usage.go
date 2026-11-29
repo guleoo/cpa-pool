@@ -36,6 +36,7 @@ type UsageFilters struct {
 	Model             *string
 	SourceKey         *string
 	Endpoint          *string
+	PlanID            *string
 	Failed            *bool
 	RequestID         *string
 }
@@ -180,6 +181,7 @@ func parseUsageFilters(r *http.Request) (UsageFilters, error) {
 	filters.Model = stringPtrFromQuery(query.Get("model"))
 	filters.SourceKey = stringPtrFromQuery(query.Get("source_key"))
 	filters.Endpoint = stringPtrFromQuery(query.Get("endpoint"))
+	filters.PlanID = stringPtrFromQuery(query.Get("plan_id"))
 	filters.RequestID = stringPtrFromQuery(query.Get("request_id"))
 	if value := strings.TrimSpace(query.Get("failed")); value != "" {
 		parsed, err := strconv.ParseBool(value)
@@ -501,6 +503,7 @@ func (s *Service) usageOptionsResponse(ctx context.Context, user *core.AuthUser,
 	modelSet := map[string]bool{}
 	endpointSet := map[string]bool{}
 	descSet := map[string]bool{}
+	planIDSet := map[string]bool{}
 	type sourceOption struct {
 		Key   string
 		Label string
@@ -514,13 +517,13 @@ func (s *Service) usageOptionsResponse(ctx context.Context, user *core.AuthUser,
 	}
 
 	// Single scan over retained usage_records (no raw_json touched).
-	rows, err := s.rt.ReadConn().QueryContext(ctx, `SELECT usage_username, provider, model, endpoint, api_key_description, source, auth, auth_type FROM usage_records `+where, args...)
+	rows, err := s.rt.ReadConn().QueryContext(ctx, `SELECT usage_username, provider, model, endpoint, api_key_description, plan_id, source, auth, auth_type FROM usage_records `+where, args...)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
-		var username, provider, model, endpoint, desc, source, auth, authType sql.NullString
-		if err := rows.Scan(&username, &provider, &model, &endpoint, &desc, &source, &auth, &authType); err != nil {
+		var username, provider, model, endpoint, desc, planID, source, auth, authType sql.NullString
+		if err := rows.Scan(&username, &provider, &model, &endpoint, &desc, &planID, &source, &auth, &authType); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -531,6 +534,7 @@ func (s *Service) usageOptionsResponse(ctx context.Context, user *core.AuthUser,
 		addNonEmpty(modelSet, model)
 		addNonEmpty(endpointSet, endpoint)
 		addNonEmpty(descSet, desc)
+		addNonEmpty(planIDSet, planID)
 		if scope.IsAdmin && source.Valid {
 			sourceValue := strings.TrimSpace(source.String)
 			if sourceValue != "" {
@@ -561,13 +565,13 @@ func (s *Service) usageOptionsResponse(ctx context.Context, user *core.AuthUser,
 	// Single distinct scan over columnar usage_snapshots (zero JSON parsing).
 	if scoped.SourceKey == nil && scoped.RequestID == nil {
 		snapWhere, snapArgs := snapshotWhere(scoped)
-		snapRows, err := s.rt.ReadConn().QueryContext(ctx, `SELECT DISTINCT usage_username, provider, model, endpoint, api_key_description FROM usage_snapshots `+snapWhere+` AND requests > 0`, snapArgs...)
+		snapRows, err := s.rt.ReadConn().QueryContext(ctx, `SELECT DISTINCT usage_username, provider, model, endpoint, api_key_description, plan_id FROM usage_snapshots `+snapWhere+` AND requests > 0`, snapArgs...)
 		if err != nil {
 			return nil, err
 		}
 		for snapRows.Next() {
-			var username, provider, model, endpoint, desc sql.NullString
-			if err := snapRows.Scan(&username, &provider, &model, &endpoint, &desc); err != nil {
+			var username, provider, model, endpoint, desc, planID sql.NullString
+			if err := snapRows.Scan(&username, &provider, &model, &endpoint, &desc, &planID); err != nil {
 				snapRows.Close()
 				return nil, err
 			}
@@ -578,6 +582,7 @@ func (s *Service) usageOptionsResponse(ctx context.Context, user *core.AuthUser,
 			addNonEmpty(modelSet, model)
 			addNonEmpty(endpointSet, endpoint)
 			addNonEmpty(descSet, desc)
+			addNonEmpty(planIDSet, planID)
 		}
 		if err := snapRows.Err(); err != nil {
 			snapRows.Close()
@@ -613,6 +618,7 @@ func (s *Service) usageOptionsResponse(ctx context.Context, user *core.AuthUser,
 	models := sortedKeys(modelSet)
 	endpoints := sortedKeys(endpointSet)
 	descriptions := sortedKeys(descSet)
+	planIDs := sortedKeys(planIDSet)
 
 	sources := make([]map[string]string, 0, len(sourceMap))
 	if scope.IsAdmin && len(sourceMap) > 0 {
@@ -643,6 +649,7 @@ func (s *Service) usageOptionsResponse(ctx context.Context, user *core.AuthUser,
 		"users":                users,
 		"api_key_descriptions": descriptionItems,
 		"providers":            providers,
+		"plan_ids":             planIDs,
 		"models":               models,
 		"sources":              sources,
 		"endpoints":            endpoints,
@@ -711,7 +718,7 @@ func usageRecordUnpricedCount(record core.UsageRecord, unpriced bool) int {
 func usageRecordSelectSQL() string {
 	return `SELECT id, CAST(timestamp AS TEXT), usage_username, api_key_description, provider, model, reasoning_effort, endpoint, source,
  source_account, request_id, auth, auth_index, latency_ms, ttft_ms, failed, input_tokens, output_tokens, cached_tokens,
- cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, dedupe_key, api_key_hash,
+ cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, dedupe_key, api_key_hash, plan_id,
  service_tier, auth_type, requested_model, resolved_model, response_model, fail_status_code, fail_summary FROM usage_records`
 }
 
@@ -869,6 +876,10 @@ func usageWhere(filters UsageFilters) (string, []any) {
 		clauses = append(clauses, "endpoint = ?")
 		args = append(args, *filters.Endpoint)
 	}
+	if filters.PlanID != nil {
+		clauses = append(clauses, "plan_id = ?")
+		args = append(args, *filters.PlanID)
+	}
 	if filters.Failed != nil {
 		clauses = append(clauses, "failed = ?")
 		args = append(args, *filters.Failed)
@@ -892,7 +903,7 @@ func scanUsageRecords(rows *sql.Rows) ([]core.UsageRecord, error) {
 			&record.ID, &timestamp, &usageUsername, &description, &provider, &model, &reasoningEffort, &endpoint, &source,
 			&sourceAccount, &requestID, &auth, &authIndex, &latencyFloat, &ttftFloat, &record.Failed,
 			&record.InputTokens, &record.OutputTokens, &record.CachedTokens, &record.CacheReadTokens,
-			&record.CacheCreationTokens, &record.ReasoningTokens, &record.TotalTokens, &record.DedupeKey, &record.KeyHash,
+			&record.CacheCreationTokens, &record.ReasoningTokens, &record.TotalTokens, &record.DedupeKey, &record.KeyHash, &record.PlanID,
 			&serviceTier, &authType, &requestedModel, &resolvedModel, &responseModel, &failStatusCode, &failSummary,
 		); err != nil {
 			return nil, err
@@ -979,6 +990,7 @@ func listItemFromRecord(record core.UsageRecord, users map[string]userInfo, pric
 	auth := usageRecordAuth(record)
 	item := map[string]any{
 		"id":                    record.ID,
+		"plan_id":               stringPtrNonEmpty(record.PlanID),
 		"timestamp":             usageAPITime(record.Timestamp),
 		"api_key_description":   record.APIKeyDescription,
 		"user_id":               userID,
@@ -1485,6 +1497,10 @@ func (s *Service) saveUsageMessageWithPrices(ctx context.Context, raw []byte, ca
 	}
 	if err := s.deps.SettleUsageAfterInsertWithPrices(ctx, record, cachedPrices); err != nil {
 		return record, false, err
+	}
+	var settledPlanID string
+	if err := s.rt.DB.QueryRowContext(ctx, `SELECT plan_id FROM usage_records WHERE id = ?`, record.ID).Scan(&settledPlanID); err == nil {
+		record.PlanID = strings.TrimSpace(settledPlanID)
 	}
 	if err := s.snapshotLateUsage(ctx, record, nowTime); err != nil {
 		return record, false, err

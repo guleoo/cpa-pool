@@ -58,6 +58,7 @@ func TestAPIKeyQuotaAndPlanBalanceBothApplyWithoutDoubleCharging(t *testing.T) {
 	resKey := seedTestCodexResource(t, a, "idx-codex-1", "codex-1.json", "codex1@example.com")
 	enabled := true
 	plan, err := a.createPlan(ctx, planSavePayload{
+		PlanID:               "test-codex-plan",
 		Name:                 "Test Codex Plan",
 		Enabled:              &enabled,
 		ResourceKey:          resKey,

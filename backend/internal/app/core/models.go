@@ -23,6 +23,7 @@ type UsageRecord struct {
 	QuotaSettled   bool
 
 	KeyHash             string
+	PlanID              string
 	RecordCount         int
 	FrozenCostUSD       *float64
 	UnpricedCount       int
@@ -124,6 +125,7 @@ type UserRecord struct {
 
 type UserPlanBrief struct {
 	PlanID               int     `json:"plan_id"`
+	PlanCode             string  `json:"plan_code"`
 	PlanName             string  `json:"plan_name"`
 	Description          string  `json:"description"`
 	ResourceKey          string  `json:"resource_key"`

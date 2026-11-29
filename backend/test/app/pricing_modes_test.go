@@ -222,6 +222,7 @@ func TestPricingModesDetailRecomputesWhileChargesAndSnapshotsStayFrozen(t *testi
 	resKey := seedTestOpenAICompatResource(t, a, "openai")
 	enabledPlan := true
 	modePlan, err := a.createPlan(ctx, planSavePayload{
+		PlanID:               "pricing-modes-plan",
 		Name:                 "Pricing Modes Plan",
 		Enabled:              &enabledPlan,
 		ResourceKey:          resKey,

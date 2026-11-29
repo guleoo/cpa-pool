@@ -16,6 +16,7 @@ func TestImageTokenBillingFreezesAtArchiveAndDoesNotRecharge(t *testing.T) {
 	resKey := seedTestOpenAICompatResource(t, a, "openai")
 	enabledPlan := true
 	imgPlan, err := a.createPlan(ctx, planSavePayload{
+		PlanID:               "image-plan",
 		Name:                 "Image Plan",
 		Enabled:              &enabledPlan,
 		ResourceKey:          resKey,

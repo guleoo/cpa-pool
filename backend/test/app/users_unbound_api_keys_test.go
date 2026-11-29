@@ -395,6 +395,7 @@ func TestBindUnboundAPIKeyOnlyChangesFutureOwnersAndPreservesQuotaAndHistoricalC
 	resKey := seedTestOpenAICompatResource(t, a, "openai")
 	enabled := true
 	ownerPlan, err := a.createPlan(ctx, planSavePayload{
+		PlanID:               "target-plan",
 		Name:                 "Target Plan",
 		Enabled:              &enabled,
 		ResourceKey:          resKey,

@@ -103,6 +103,7 @@ func TestPlanValidationAndCouplingRules(t *testing.T) {
 	// 1. Codex monthly window CANNOT use follow_resource.
 	enabled := true
 	if _, err := a.createPlan(ctx, planSavePayload{
+		PlanID:               "invalid-monthly-follow",
 		Name:                 "Invalid Monthly Follow",
 		Enabled:              &enabled,
 		ResourceKey:          codexKey,
@@ -119,6 +120,7 @@ func TestPlanValidationAndCouplingRules(t *testing.T) {
 
 	// 2. Window forecast plan requires baseline_usd > 0.
 	if _, err := a.createPlan(ctx, planSavePayload{
+		PlanID:               "missing-baseline",
 		Name:                 "Missing Baseline",
 		Enabled:              &enabled,
 		ResourceKey:          codexKey,
@@ -135,6 +137,7 @@ func TestPlanValidationAndCouplingRules(t *testing.T) {
 
 	// 3. Valid Codex 5h plan with 98% share (no protection threshold needed) -> baseline fallback.
 	p1, err := a.createPlan(ctx, planSavePayload{
+		PlanID:               "codex-5h-main",
 		Name:                 "Codex 5h Main",
 		Enabled:              &enabled,
 		ResourceKey:          codexKey,
@@ -165,6 +168,7 @@ func TestPlanValidationAndCouplingRules(t *testing.T) {
 
 	// 4. Exceeding 100% total credential share across enabled plans on same resource must fail.
 	if _, err := a.createPlan(ctx, planSavePayload{
+		PlanID:               "codex-overflow",
 		Name:                 "Codex Overflow",
 		Enabled:              &enabled,
 		ResourceKey:          codexKey,
@@ -181,6 +185,7 @@ func TestPlanValidationAndCouplingRules(t *testing.T) {
 
 	// 5. Provider plan cannot use follow_resource or window_forecast.
 	if _, err := a.createPlan(ctx, planSavePayload{
+		PlanID:               "invalid-provider-follow",
 		Name:                 "Invalid Provider Follow",
 		Enabled:              &enabled,
 		ResourceKey:          orKey,
@@ -197,6 +202,7 @@ func TestPlanValidationAndCouplingRules(t *testing.T) {
 
 	// 6. Valid OpenAI-compatible provider plan (fixed balance mode, fixed 7d cycle).
 	p2, err := a.createPlan(ctx, planSavePayload{
+		PlanID:               "openrouter-backup",
 		Name:                 "OpenRouter Backup",
 		Enabled:              &enabled,
 		ResourceKey:          orKey,
@@ -250,6 +256,7 @@ func TestPlanDynamicForecastRolloverBillingAndRouterRules(t *testing.T) {
 
 	enabled := true
 	pCodex, err := a.createPlan(ctx, planSavePayload{
+		PlanID:               "codex-a-5h",
 		Name:                 "Codex-A 5h",
 		Enabled:              &enabled,
 		ResourceKey:          codexKey,
@@ -267,6 +274,7 @@ func TestPlanDynamicForecastRolloverBillingAndRouterRules(t *testing.T) {
 	}
 
 	pCustom, err := a.createPlan(ctx, planSavePayload{
+		PlanID:               "provider-x-weekly",
 		Name:                 "Provider-X Weekly",
 		Enabled:              &enabled,
 		ResourceKey:          myxKey,
@@ -491,6 +499,7 @@ func TestPlanReviewFixesCoverage(t *testing.T) {
 	pastStart := apiDateTime(now.Add(-48 * time.Hour))
 	pastEnd := apiDateTime(now.Add(-2 * time.Hour))
 	expiredPlan, err := a.createPlan(ctx, planSavePayload{
+		PlanID:               "expired-fixed-cycle",
 		Name:                 "Expired Fixed Cycle",
 		Enabled:              &enabled,
 		ResourceKey:          deepseekKey,
@@ -509,6 +518,7 @@ func TestPlanReviewFixesCoverage(t *testing.T) {
 		t.Fatalf("create expiredPlan: %v", err)
 	}
 	activePlan, err := a.createPlan(ctx, planSavePayload{
+		PlanID:               "active-fixed-cycle",
 		Name:                 "Active Fixed Cycle",
 		Enabled:              &enabled,
 		ResourceKey:          deepseekKey,
@@ -684,6 +694,7 @@ func TestPoolMultiProviderSyncPlansAndInspectionWithFakeGateway(t *testing.T) {
 
 	enabled := true
 	pClaude, err := a.createPlan(ctx, planSavePayload{
+		PlanID:               "claude-weekly-pool",
 		Name:                 "Claude Weekly Pool",
 		Enabled:              &enabled,
 		ResourceKey:          "cred:claude:idx-claude-1",
@@ -704,6 +715,7 @@ func TestPoolMultiProviderSyncPlansAndInspectionWithFakeGateway(t *testing.T) {
 	}
 
 	pOR, err := a.createPlan(ctx, planSavePayload{
+		PlanID:               "openrouter-fixed",
 		Name:                 "OpenRouter Fixed",
 		Enabled:              &enabled,
 		ResourceKey:          "provider:openai-compatible-openrouter",

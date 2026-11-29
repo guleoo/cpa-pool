@@ -122,6 +122,10 @@ func (svc *Service) CreatePlan(ctx context.Context, payload PlanSavePayload) (Pl
 	return svc.createPlan(ctx, payload)
 }
 
+func (svc *Service) UpdatePlan(ctx context.Context, planID int, payload PlanSavePayload) (PlanRow, error) {
+	return svc.updatePlan(ctx, planID, payload)
+}
+
 func (svc *Service) GetPlanRow(ctx context.Context, planID int) (PlanRow, error) {
 	return svc.getPlanRow(ctx, planID)
 }
