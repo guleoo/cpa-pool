@@ -3,9 +3,11 @@ package plans
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -115,8 +117,11 @@ func computePlanEffectivePool(plan planRecord, windowsByRes map[string]map[strin
 				basis = "daily_extrapolated"
 			}
 		}
-	} else if plan.WindowKey != "" && plan.WindowKey != PlanWindowNone {
+	}
+	var bound *PoolResourceWindow
+	if plan.WindowKey != PlanWindowMonthly && plan.WindowKey != "" && plan.WindowKey != PlanWindowNone {
 		if w, ok := resWindows[plan.WindowKey]; ok {
+			bound = &w
 			r := w.RemainingPercent
 			remPercent = &r
 			if w.ForecastTotalUSD > 0 {
@@ -124,14 +129,123 @@ func computePlanEffectivePool(plan planRecord, windowsByRes map[string]map[strin
 				basis = core.NonBlank(w.ForecastBasis, "quota")
 			}
 		}
+	} else if plan.WindowKey == PlanWindowMonthly {
+		if w, ok := resWindows[PlanWindowMonthly]; ok {
+			bound = &w
+		}
 	}
 
 	if windowUSD <= 0 {
 		windowUSD = core.MathRound(math.Max(0, plan.BaselineUSD), 4)
 		basis = "baseline"
 	}
+	if bound != nil {
+		if capped, by := capByOuterWindows(*bound, windowUSD, resWindows); by != "" {
+			windowUSD = capped
+			basis = "capped:" + by
+		}
+	}
 	poolUSD = core.MathRound(windowUSD*(share/100.0), 4)
 	return windowUSD, poolUSD, basis, remPercent
+}
+
+// capByOuterWindows limits the budget of a plan bound to window `bound` by the
+// resource's other quota windows. A provider enforces every window at once, so a
+// plan cannot spend more in `bound` than what it has already spent there plus
+// what each outer window still allows. Only windows that constrain the whole
+// bound window are considered:
+//   - the outer window covers at least the bound window's models (it applies to
+//     all models, or to the same model scope), and
+//   - it does not reset before the bound window does, so its remaining quota
+//     will not be refilled within the bound window's cycle.
+//
+// The remaining quota of an outer window is its forecast remaining USD (already
+// net of the safety buffer), or zero when it is exhausted without a forecast.
+// Windows with neither are skipped. It returns the capped budget and the key of
+// the binding window, or by == "" when no outer window lowers the budget.
+func capByOuterWindows(bound PoolResourceWindow, budget float64, resWindows map[string]PoolResourceWindow) (capped float64, by string) {
+	capped = budget
+	keys := make([]string, 0, len(resWindows))
+	for k := range resWindows {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys) // deterministic choice of `by` on ties
+	for _, k := range keys {
+		w := resWindows[k]
+		if k == bound.WindowKey || !windowScopeCovers(w.ModelScopeJSON, bound.ModelScopeJSON) || !windowOutlasts(w, bound) {
+			continue
+		}
+		var remaining float64
+		switch {
+		case w.ForecastTotalUSD > 0:
+			remaining = math.Max(0, w.ForecastRemainingUSD)
+		case w.RemainingPercent <= 0:
+			remaining = 0
+		default:
+			continue
+		}
+		limit := core.MathRound(math.Max(0, bound.CurrentCostUSD)+remaining, 4)
+		if limit < capped {
+			capped, by = limit, k
+		}
+	}
+	return capped, by
+}
+
+// windowScopeCovers reports whether a window with scope `outer` applies to every
+// request counted by a window with scope `inner`.
+func windowScopeCovers(outer, inner string) bool {
+	if windowScopeIsAll(outer) {
+		return true
+	}
+	if windowScopeIsAll(inner) {
+		return false
+	}
+	var a, b any
+	if json.Unmarshal([]byte(outer), &a) != nil || json.Unmarshal([]byte(inner), &b) != nil {
+		return false
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+func windowScopeIsAll(scopeJSON string) bool {
+	if strings.TrimSpace(scopeJSON) == "" {
+		return true
+	}
+	var scope map[string]any
+	if json.Unmarshal([]byte(scopeJSON), &scope) != nil || len(scope) == 0 {
+		return true
+	}
+	kind, _ := scope["kind"].(string)
+	return kind == "" || kind == "all"
+}
+
+// windowOutlasts reports whether window w resets no earlier than window bound,
+// using the observed reset times when both are known and the window periods
+// otherwise.
+func windowOutlasts(w, bound PoolResourceWindow) bool {
+	if w.ResetAtMS > 0 && bound.ResetAtMS > 0 {
+		return w.ResetAtMS+60_000 >= bound.ResetAtMS
+	}
+	wp, bp := windowPeriodSeconds(w), windowPeriodSeconds(bound)
+	return wp > 0 && bp > 0 && wp > bp
+}
+
+func windowPeriodSeconds(w PoolResourceWindow) int64 {
+	if w.PeriodSeconds > 0 {
+		return w.PeriodSeconds
+	}
+	switch strings.ToLower(strings.TrimSpace(w.WindowKey)) {
+	case PlanWindow5h:
+		return planFiveHourPeriodSeconds
+	case PlanWindowDaily:
+		return planDailyPeriodSeconds
+	case PlanWindowWeekly:
+		return planWeeklyPeriodSeconds
+	case PlanWindowMonthly:
+		return planMonthlyApproxPeriodSeconds
+	}
+	return 0
 }
 
 // budgetCapacityUSD is the estimated window capacity minus the safety buffer
