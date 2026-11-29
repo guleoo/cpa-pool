@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -454,14 +455,15 @@ func (m *Manager) PrintPoolStatus(ctx context.Context) error {
 	return nil
 }
 
-// UpdatePool updates the `cpa-pool` binary itself to a specific version or latest release (`lts`).
+// UpdatePool updates the `cpa-pool` binary itself to a specific version or latest release (`lts`),
+// runs the new binary's database migrations, and restarts the OS service if it was running.
 func (m *Manager) UpdatePool(ctx context.Context, opts UpdateOptions) error {
 	goos := m.targetOS()
 	goarch := m.targetArch()
 	exePath := m.executablePath()
 	curVer := NormalizeVersion(CurrentPoolVersion)
 
-	m.stepStart(1, 4, m.t("解析目标 cpa-pool 版本", "Resolving target cpa-pool version"))
+	m.stepStart(1, 5, m.t("解析目标 cpa-pool 版本", "Resolving target cpa-pool version"))
 	var targetVer string
 	var preloaded *githubRelease
 	switch strings.ToLower(strings.TrimSpace(opts.Mode)) {
@@ -491,7 +493,7 @@ func (m *Manager) UpdatePool(ctx context.Context, opts UpdateOptions) error {
 		return errors.New(m.tf("不支持的更新目标 %q（请使用 -v <x.x.x> 或 lts）", "unsupported update target %q (use -v <x.x.x> or lts)", opts.Mode))
 	}
 
-	m.stepStart(2, 4, m.t("检查当前版本与目录权限", "Checking current version and write permission"))
+	m.stepStart(2, 5, m.t("检查当前版本与目录权限", "Checking current version and write permission"))
 	if !opts.Force && curVer != "" && curVer == targetVer {
 		m.stepSkip(m.tf("已是 v%s，无需更新", "already on v%s", targetVer))
 		return nil
@@ -502,8 +504,8 @@ func (m *Manager) UpdatePool(ctx context.Context, opts UpdateOptions) error {
 	}
 	m.stepOK(fmt.Sprintf("v%s -> v%s, %s/%s", curVer, targetVer, goos, goarch))
 
-	m.stepStart(3, 4, m.tf("检查 %s 服务状态", "Checking %s service status", PoolServiceName))
-	addr, dataDir, _ := m.resolvePoolAddrAndDataDir("", "")
+	m.stepStart(3, 5, m.tf("检查 %s 服务状态", "Checking %s service status", PoolServiceName))
+	addr, dataDir, _ := m.resolvePoolAddrAndDataDir("", opts.Dir)
 	svc, svcErr := m.poolServiceManager(addr, dataDir)
 	wasRunning := false
 	if svcErr == nil {
@@ -521,11 +523,14 @@ func (m *Manager) UpdatePool(ctx context.Context, opts UpdateOptions) error {
 		m.stepOK(m.t("服务未运行", "service not running"))
 	}
 
-	m.stepStart(4, 4, m.tf("下载并替换 cpa-pool v%s", "Downloading and replacing cpa-pool v%s", targetVer))
+	m.stepStart(4, 5, m.tf("下载并替换 cpa-pool v%s", "Downloading and replacing cpa-pool v%s", targetVer))
 	downloadURLs := m.resolvePoolDownloadURLs(ctx, targetVer, goos, goarch, preloaded)
 	tmpDir, err := os.MkdirTemp(filepath.Dir(exePath), ".cpa-pool-update-*")
 	if err != nil {
 		m.stepFail(err.Error())
+		if wasRunning {
+			_ = svc.Start(ctx)
+		}
 		return err
 	}
 	defer os.RemoveAll(tmpDir)
@@ -559,7 +564,20 @@ func (m *Manager) UpdatePool(ctx context.Context, opts UpdateOptions) error {
 	if goos != "windows" {
 		if err := os.Chmod(extractedPath, 0o755); err != nil {
 			m.stepFail(err.Error())
+			if wasRunning {
+				_ = svc.Start(ctx)
+			}
 			return err
+		}
+	}
+
+	// Keep a copy of the previous binary inside tmpDir so we can roll back cleanly
+	// if running the new binary's database migrations fails.
+	backupPath := filepath.Join(tmpDir, PoolBinaryNameForOS(goos)+".prev")
+	hadBackup := false
+	if _, statErr := os.Stat(exePath); statErr == nil {
+		if cpErr := copyFile(exePath, backupPath, 0o755); cpErr == nil {
+			hadBackup = true
 		}
 	}
 
@@ -570,13 +588,53 @@ func (m *Manager) UpdatePool(ctx context.Context, opts UpdateOptions) error {
 		}
 		return fmt.Errorf(m.t("替换 cpa-pool 可执行文件失败: %w", "failed to replace cpa-pool binary: %w"), err)
 	}
+	m.stepOK(m.tf("已替换至 v%s", "replaced with v%s", targetVer))
+
+	m.stepStart(5, 5, m.t("迁移数据库表结构并恢复服务", "Migrating database schema and resuming service"))
+	migSummary := ""
+	shouldMigrate := !m.SkipAppDBSync || m.MigratePoolBinary != nil
+	if shouldMigrate {
+		migrateFn := m.MigratePoolBinary
+		if migrateFn == nil {
+			migrateFn = runBinaryMigrate
+		}
+		summary, migErr := migrateFn(ctx, exePath, dataDir)
+		if migErr != nil {
+			rolledBack := false
+			if hadBackup {
+				if rbErr := atomicReplaceFile(backupPath, exePath); rbErr == nil {
+					rolledBack = true
+				}
+			}
+			if wasRunning {
+				_ = svc.Start(ctx)
+			}
+			if rolledBack {
+				m.stepFail(m.tf("迁移失败，已回滚旧版本: %s", "migration failed, rolled back binary: %s", migErr.Error()))
+				return fmt.Errorf(m.t("新版本数据库迁移失败（已回滚旧二进制）: %w", "new binary database migration failed (rolled back): %w"), migErr)
+			}
+			m.stepFail(migErr.Error())
+			return fmt.Errorf(m.t("新版本数据库迁移失败: %w", "new binary database migration failed: %w"), migErr)
+		}
+		migSummary = summary
+	}
 
 	if wasRunning {
 		if err := svc.Start(ctx); err != nil {
-			m.stepFail(m.tf("替换成功但重启失败: %s", "replaced but failed to restart: %s", err.Error()))
+			m.stepFail(m.tf("重启服务失败: %s", "failed to restart service: %s", err.Error()))
 			return fmt.Errorf(m.t("更新后重启 %s 服务失败: %w", "failed to restart %s service after update: %w"), PoolServiceName, err)
 		}
-		m.stepOK(m.tf("已更新至 v%s 并重启服务", "updated to v%s and restarted service", targetVer))
+		readySuffix := m.t("已重启服务", "restarted service")
+		if m.waitPoolReady(ctx, addr, 6*time.Second) {
+			readySuffix = m.tf("服务就绪 http://%s", "service ready http://%s", probeAddrHostPort(addr))
+		}
+		if migSummary != "" {
+			m.stepOK(fmt.Sprintf("%s, %s", migSummary, readySuffix))
+		} else {
+			m.stepOK(m.tf("已更新至 v%s，%s", "updated to v%s, %s", targetVer, readySuffix))
+		}
+	} else if migSummary != "" {
+		m.stepOK(m.tf("已更新至 v%s (%s)", "updated to v%s (%s)", targetVer, migSummary))
 	} else {
 		m.stepOK(m.tf("已更新至 v%s", "updated to v%s", targetVer))
 	}
@@ -765,6 +823,36 @@ func extractPoolBinary(archivePath, archiveType, goos, tmpDir string) (string, e
 	}
 }
 
+func runBinaryMigrate(ctx context.Context, exePath, dataDir string) (string, error) {
+	cmd := exec.CommandContext(ctx, exePath, "migrate")
+	cmd.Dir = filepath.Dir(exePath)
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "CPA_POOL_DATA_DIR=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	if strings.TrimSpace(dataDir) != "" {
+		env = append(env, "CPA_POOL_DATA_DIR="+dataDir)
+	}
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	trimmed := strings.TrimSpace(string(out))
+	if err != nil {
+		if trimmed != "" {
+			return "", fmt.Errorf("%w: %s", err, trimmed)
+		}
+		return "", err
+	}
+	for _, tok := range strings.Fields(trimmed) {
+		if ver, ok := strings.CutPrefix(tok, "current_version="); ok && ver != "" {
+			return "schema v" + ver, nil
+		}
+	}
+	return "migrated", nil
+}
+
 func runQuietMigrate(ctx context.Context, dataDir string) (int64, error) {
 	prevDataDir, hadPrev := os.LookupEnv("CPA_POOL_DATA_DIR")
 	_ = os.Setenv("CPA_POOL_DATA_DIR", dataDir)
@@ -907,11 +995,11 @@ func (m *Manager) RunPoolUninstallCLI(ctx context.Context, args []string) error 
 func (m *Manager) RunPoolUpdateCLI(ctx context.Context, args []string) error {
 	if len(args) == 0 || hasLongHelp(args) || args[0] == "help" || args[0] == "-h" {
 		fmt.Fprint(m.out(), m.t(`用法:
-  cpa-pool update -v <x.x.x> [-f]   将 cpa-pool 更新至指定版本
-  cpa-pool update lts [-f]          将 cpa-pool 更新至最新稳定版
+  cpa-pool update -v <x.x.x> [-f] [-data-dir <目录>]   将 cpa-pool 更新至指定版本并迁移表结构
+  cpa-pool update lts [-f] [-data-dir <目录>]          将 cpa-pool 更新至最新稳定版并迁移表结构
 `, `Usage:
-  cpa-pool update -v <x.x.x> [-f]   Update cpa-pool to a specific version
-  cpa-pool update lts [-f]          Update cpa-pool to the latest release
+  cpa-pool update -v <x.x.x> [-f] [-data-dir <dir>]   Update cpa-pool to a specific version and migrate DB
+  cpa-pool update lts [-f] [-data-dir <dir>]          Update cpa-pool to the latest release and migrate DB
 `))
 		return nil
 	}
@@ -928,7 +1016,7 @@ func (m *Manager) RunPoolUpdateCLI(ctx context.Context, args []string) error {
 			opts.Mode = "lts"
 		case strings.HasPrefix(tok, "-"):
 			flagArgs = append(flagArgs, tok)
-			if (tok == "-v" || tok == "--version") && i+1 < len(args) {
+			if (tok == "-v" || tok == "--version" || tok == "-data-dir" || tok == "--data-dir") && i+1 < len(args) {
 				i++
 				flagArgs = append(flagArgs, args[i])
 			}
@@ -941,6 +1029,7 @@ func (m *Manager) RunPoolUpdateCLI(ctx context.Context, args []string) error {
 	fs.SetOutput(m.out())
 	fs.StringVar(&opts.Version, "v", "", "Target cpa-pool version (e.g. 0.2.0)")
 	fs.StringVar(&opts.Version, "version", "", "Target cpa-pool version (e.g. 0.2.0)")
+	fs.StringVar(&opts.Dir, "data-dir", "", "Data directory for database migration (default: CPA_POOL_DATA_DIR or service state)")
 	fs.BoolVar(&opts.Force, "f", false, "Force reinstall even if already on target version")
 	fs.BoolVar(&opts.Force, "force", false, "Force reinstall even if already on target version")
 	if err := fs.Parse(flagArgs); err != nil {
