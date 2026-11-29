@@ -4,6 +4,7 @@ package credentials
 import (
 	"cpa-pool/backend/internal/app/core"
 	"cpa-pool/backend/internal/app/pricing"
+	"cpa-pool/backend/internal/pool"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -433,4 +434,102 @@ func (s *Service) credentialWindowUsage(ctx context.Context, item credentialItem
 		windows[i]["previous_usage"] = pair[1]
 	}
 	return nil
+}
+
+// ObservedWindowUsage converts standardized pool.ObservedWindow items into UI-ready
+// window maps enriched with exact current/previous cycle usage and returns per-window
+// cost maps for unified pool_resource_windows forecasting.
+func (s *Service) ObservedWindowUsage(ctx context.Context, item credentialItem, observedWindows []pool.ObservedWindow, observed time.Time) (map[string]float64, map[string]float64, []map[string]any, error) {
+	if observed.IsZero() {
+		observed = time.Now()
+	}
+	details := make([]map[string]any, 0, len(observedWindows))
+	for _, w := range observedWindows {
+		label := strings.TrimSpace(w.WindowLabel)
+		if label == "" {
+			label = strings.TrimSpace(w.WindowKey)
+		}
+		providerWinID := strings.TrimSpace(w.ProviderWindowID)
+		if providerWinID == "" {
+			providerWinID = label
+		}
+		resetAt := ""
+		if w.ResetAtMS > 0 {
+			resetAt = core.APIDateTime(time.UnixMilli(w.ResetAtMS))
+		}
+		entry := map[string]any{
+			"name":               label,
+			"window_key":         w.WindowKey,
+			"provider_window_id": providerWinID,
+			"remaining_percent":  w.RemainingPercent,
+			"used_percent":       w.UsedPercent,
+			"period_seconds":     w.PeriodSeconds,
+			"reset_at":           resetAt,
+		}
+		if w.CycleStartMS > 0 {
+			entry["cycle_start_ms"] = w.CycleStartMS
+		}
+		if w.CycleEndMS > 0 {
+			entry["cycle_end_ms"] = w.CycleEndMS
+		}
+		if strings.TrimSpace(w.WindowMode) != "" {
+			entry["window_mode"] = strings.TrimSpace(w.WindowMode)
+		}
+		if len(w.ModelScope) > 0 {
+			entry["model_scope"] = w.ModelScope
+		}
+		details = append(details, entry)
+	}
+	if err := s.credentialWindowUsage(ctx, item, details, observed); err != nil {
+		return nil, nil, nil, err
+	}
+	curCosts := make(map[string]float64, len(observedWindows))
+	prevCosts := make(map[string]float64, len(observedWindows))
+	for i, w := range observedWindows {
+		wKey := strings.TrimSpace(w.WindowKey)
+		if wKey == "" {
+			continue
+		}
+		if cs, ok := details[i]["cycle_start_ms"].(int64); ok && cs > 0 && observedWindows[i].CycleStartMS <= 0 {
+			observedWindows[i].CycleStartMS = cs
+		}
+		if ce, ok := details[i]["cycle_end_ms"].(int64); ok && ce > 0 && observedWindows[i].CycleEndMS <= 0 {
+			observedWindows[i].CycleEndMS = ce
+		}
+		if _, exists := curCosts[wKey]; !exists {
+			if cur, ok := details[i]["current_usage"].(*credentialWindowRange); ok && cur != nil {
+				curCosts[wKey] = cur.Cost
+			}
+		}
+		if _, exists := prevCosts[wKey]; !exists {
+			if prev, ok := details[i]["previous_usage"].(*credentialWindowRange); ok && prev != nil {
+				prevCosts[wKey] = prev.Cost
+			}
+		}
+	}
+	return curCosts, prevCosts, details, nil
+}
+
+// ObservedWindowCosts calculates current and previous cycle USD costs for a
+// PoolResource's standardized ObservedWindows from retained local usage records.
+func (s *Service) ObservedWindowCosts(ctx context.Context, res pool.PoolResource, observedWindows []pool.ObservedWindow, observed time.Time) (map[string]float64, map[string]float64, error) {
+	if res.Kind != pool.KindCredential || len(observedWindows) == 0 {
+		return nil, nil, nil
+	}
+	item := credentialItem{
+		ID:        res.RouteCredentialID,
+		Name:      res.RouteCredentialName,
+		AuthIndex: res.RouteAuthIndex,
+		Provider:  res.Provider,
+		Account:   res.Account,
+	}
+	curCosts, prevCosts, _, err := s.ObservedWindowUsage(ctx, item, observedWindows, observed)
+	return curCosts, prevCosts, err
+}
+
+// WindowScopeMatches reports whether a usage record counts toward a window with
+// the given model scope. known is false when the record's model cannot be
+// determined or the scope kind is not recognized.
+func WindowScopeMatches(scope map[string]any, record core.UsageRecord) (matched, known bool) {
+	return credentialWindowMatches(scope, record)
 }

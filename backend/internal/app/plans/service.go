@@ -98,10 +98,6 @@ func (svc *Service) ObservePoolResourceWindows(ctx context.Context, res pool.Poo
 	return svc.observePoolResourceWindows(ctx, res, windows, curCosts, prevCosts, observed)
 }
 
-func (svc *Service) ObserveCredentialWindowForecast(ctx context.Context, item credentials.Item, windows []map[string]any, observed time.Time) {
-	svc.observeCredentialWindowForecast(ctx, item, windows, observed)
-}
-
 func (svc *Service) ApplyPlanChargeWithPrices(ctx context.Context, record core.UsageRecord, cachedPrices *map[[2]string]pricing.ModelPrice) error {
 	return svc.applyPlanChargeWithPrices(ctx, record, cachedPrices)
 }
@@ -120,6 +116,10 @@ func (svc *Service) CurrentUserPlansSummary(ctx context.Context, userID int) (Cu
 
 func (svc *Service) CreatePlan(ctx context.Context, payload PlanSavePayload) (PlanRow, error) {
 	return svc.createPlan(ctx, payload)
+}
+
+func (svc *Service) UpdatePlan(ctx context.Context, planID int, payload PlanSavePayload) (PlanRow, error) {
+	return svc.updatePlan(ctx, planID, payload)
 }
 
 func (svc *Service) GetPlanRow(ctx context.Context, planID int) (PlanRow, error) {

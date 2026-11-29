@@ -54,6 +54,7 @@ type PlanMemberRow struct {
 
 type PlanRow struct {
 	ID                     int             `json:"id"`
+	PlanID                 string          `json:"plan_id"`
 	Name                   string          `json:"name"`
 	Description            string          `json:"description"`
 	Enabled                bool            `json:"enabled"`
@@ -147,6 +148,7 @@ type planMemberInput struct {
 }
 
 type planSavePayload struct {
+	PlanID                string            `json:"plan_id"`
 	Name                  string            `json:"name"`
 	Description           string            `json:"description"`
 	Enabled               *bool             `json:"enabled"`
@@ -167,6 +169,7 @@ type planSavePayload struct {
 
 type planRecord struct {
 	ID                    int
+	PlanID                string
 	Name                  string
 	Description           string
 	Enabled               bool

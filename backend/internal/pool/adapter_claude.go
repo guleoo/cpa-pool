@@ -3,6 +3,7 @@ package pool
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -49,9 +50,9 @@ func (a *ClaudeAdapter) BuildRouteTarget(res PoolResource, planID int, planName 
 	return t
 }
 
-func (a *ClaudeAdapter) ObserveWindows(ctx context.Context, gw CPAGateway, res PoolResource) ([]ObservedWindow, error) {
+func (a *ClaudeAdapter) ObserveQuota(ctx context.Context, gw CPAGateway, res PoolResource) (QuotaObservation, error) {
 	if gw == nil || strings.TrimSpace(res.RouteAuthIndex) == "" {
-		return nil, nil
+		return QuotaObservation{}, nil
 	}
 	resp, err := gw.ProxyAPICall(ctx, ProxyAPICallRequest{
 		AuthIndex: res.RouteAuthIndex,
@@ -64,14 +65,14 @@ func (a *ClaudeAdapter) ObserveWindows(ctx context.Context, gw CPAGateway, res P
 		},
 	})
 	if err != nil {
-		return nil, err
+		return QuotaObservation{}, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("claude usage returned HTTP %d", resp.StatusCode)
+		return QuotaObservation{}, fmt.Errorf("额度查询失败（HTTP %d）", resp.StatusCode)
 	}
 	var raw map[string]any
 	if err := json.Unmarshal(resp.Body, &raw); err != nil {
-		return nil, err
+		return QuotaObservation{}, errors.New("额度响应不是 JSON")
 	}
 	var out []ObservedWindow
 	for _, spec := range []struct {
@@ -79,9 +80,14 @@ func (a *ClaudeAdapter) ObserveWindows(ctx context.Context, gw CPAGateway, res P
 		wKey      string
 		label     string
 		periodSec int64
+		scope     map[string]any
 	}{
-		{"five_hour", Window5h, "5h", FiveHourPeriodSeconds},
-		{"seven_day", WindowWeekly, "weekly", WeeklyPeriodSeconds},
+		{"five_hour", Window5h, "five_hour", FiveHourPeriodSeconds, map[string]any{"kind": "all", "complete": true}},
+		{"seven_day", WindowWeekly, "seven_day", WeeklyPeriodSeconds, map[string]any{"kind": "all", "complete": true}},
+		{"seven_day_sonnet", "weekly:sonnet", "seven_day_sonnet", WeeklyPeriodSeconds, map[string]any{"kind": "family", "key": "sonnet", "complete": true}},
+		{"seven_day_opus", "weekly:opus", "seven_day_opus", WeeklyPeriodSeconds, map[string]any{"kind": "family", "key": "opus", "complete": true}},
+		{"seven_day_oauth_apps", "weekly:oauth_apps", "seven_day_oauth_apps", WeeklyPeriodSeconds, map[string]any{"kind": "feature", "key": "seven_day_oauth_apps", "complete": false}},
+		{"seven_day_cowork", "weekly:cowork", "seven_day_cowork", WeeklyPeriodSeconds, map[string]any{"kind": "feature", "key": "seven_day_cowork", "complete": false}},
 	} {
 		win, ok := raw[spec.field].(map[string]any)
 		if !ok || win == nil {
@@ -91,12 +97,7 @@ func (a *ClaudeAdapter) ObserveWindows(ctx context.Context, gw CPAGateway, res P
 		if !okUtil {
 			continue
 		}
-		if util < 0 {
-			util = 0
-		}
-		if util > 100 {
-			util = 100
-		}
+		util = clampPercent(util)
 		resetMS := parseTimeMS(win["resets_at"])
 		cycleStart := int64(0)
 		if resetMS > 0 {
@@ -105,6 +106,8 @@ func (a *ClaudeAdapter) ObserveWindows(ctx context.Context, gw CPAGateway, res P
 		out = append(out, ObservedWindow{
 			WindowKey:        spec.wKey,
 			WindowLabel:      spec.label,
+			ProviderWindowID: spec.field,
+			ModelScope:       cloneScopeMap(spec.scope),
 			RemainingPercent: RoundUSD(100-util, 4),
 			UsedPercent:      RoundUSD(util, 4),
 			PeriodSeconds:    spec.periodSec,
@@ -114,5 +117,17 @@ func (a *ClaudeAdapter) ObserveWindows(ctx context.Context, gw CPAGateway, res P
 			Raw:              win,
 		})
 	}
-	return out, nil
+	return QuotaObservation{
+		Windows: out,
+		RawBody: resp.Body,
+		Source:  "adapter",
+	}, nil
+}
+
+func (a *ClaudeAdapter) ObserveWindows(ctx context.Context, gw CPAGateway, res PoolResource) ([]ObservedWindow, error) {
+	obs, err := a.ObserveQuota(ctx, gw, res)
+	if err != nil {
+		return nil, err
+	}
+	return obs.Windows, nil
 }

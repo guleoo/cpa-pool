@@ -108,7 +108,8 @@ func (s *Service) snapshotLateUsage(ctx context.Context, record core.UsageRecord
 	}
 	defer tx.Rollback()
 	var covered bool
-	if err := tx.QueryRowContext(ctx, `SELECT snapshot_covered FROM usage_records WHERE id=?`, record.ID).Scan(&covered); err != nil {
+	var dbPlanID string
+	if err := tx.QueryRowContext(ctx, `SELECT snapshot_covered, plan_id FROM usage_records WHERE id=?`, record.ID).Scan(&covered, &dbPlanID); err != nil {
 		if err == sql.ErrNoRows {
 			return nil
 		}
@@ -117,6 +118,7 @@ func (s *Service) snapshotLateUsage(ctx context.Context, record core.UsageRecord
 	if covered {
 		return nil
 	}
+	record.PlanID = strings.TrimSpace(dbPlanID)
 	key, err := snapshotRecordKey(record)
 	if err != nil {
 		return err
@@ -263,7 +265,7 @@ func snapshotRecordKey(r core.UsageRecord) (snapshotKey, error) {
 		}
 		keyHash = normalized.APIKeyHash
 	}
-	return snapshotKey{snapshotMidnight(r.Timestamp).Format("2006-01-02"), core.ValueOr(r.UsageUsername, ""), keyHash, core.ValueOr(r.Provider, ""), core.ValueOr(r.Model, ""), core.ValueOr(r.Endpoint, "")}, nil
+	return snapshotKey{snapshotMidnight(r.Timestamp).Format("2006-01-02"), core.ValueOr(r.UsageUsername, ""), keyHash, core.ValueOr(r.Provider, ""), core.ValueOr(r.Model, ""), core.ValueOr(r.Endpoint, ""), strings.TrimSpace(r.PlanID)}, nil
 }
 
 func snapshotRecordBucket(ctx context.Context, tx *sql.Tx, groups map[snapshotKey][]snapshotBucket, key snapshotKey, r core.UsageRecord, load, required bool) ([]snapshotBucket, int, error) {
@@ -274,8 +276,8 @@ func snapshotRecordBucket(ctx context.Context, tx *sql.Tx, groups map[snapshotKe
 			       cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens,
 			       cost_usd, unpriced_count, ttft_sum, ttft_count, first_at, last_at, charges_json
 			FROM usage_snapshots
-			WHERE day=? AND usage_username=? AND api_key_hash=? AND provider=? AND model=? AND endpoint=?
-		`, key.Day, key.User, key.Key, key.Provider, key.Model, key.Endpoint)
+			WHERE day=? AND usage_username=? AND api_key_hash=? AND provider=? AND model=? AND endpoint=? AND plan_id=?
+		`, key.Day, key.User, key.Key, key.Provider, key.Model, key.Endpoint, key.PlanID)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -354,13 +356,13 @@ func writeSnapshotGroups(ctx context.Context, tx *sql.Tx, groups map[snapshotKey
 	stmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO usage_snapshots (
 			day, usage_username, api_key_hash, provider, model, endpoint,
-			failed, api_key_description,
+			failed, api_key_description, plan_id,
 			requests, input_tokens, output_tokens, cached_tokens,
 			cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens,
 			cost_usd, unpriced_count, ttft_sum, ttft_count,
 			first_at, last_at, charges_json, updated_at
-		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(day, usage_username, api_key_hash, provider, model, endpoint, failed, api_key_description) DO UPDATE SET
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(day, usage_username, api_key_hash, provider, model, endpoint, failed, api_key_description, plan_id) DO UPDATE SET
 			requests = excluded.requests,
 			input_tokens = excluded.input_tokens,
 			output_tokens = excluded.output_tokens,
@@ -401,7 +403,7 @@ func writeSnapshotGroups(ctx context.Context, tx *sql.Tx, groups map[snapshotKey
 			}
 			if _, err := stmt.ExecContext(ctx,
 				key.Day, key.User, key.Key, key.Provider, key.Model, key.Endpoint,
-				b.Failed, b.Description,
+				b.Failed, b.Description, key.PlanID,
 				b.Requests, b.Input, b.Output, b.Cached,
 				b.CacheRead, b.CacheCreation, b.Reasoning, b.Total,
 				core.MathRound(b.Cost, 8), b.Unpriced, b.TTFTSum, b.TTFTCount,

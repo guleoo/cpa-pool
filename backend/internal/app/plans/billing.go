@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"cpa-pool/backend/internal/app/core"
-	"cpa-pool/backend/internal/app/credentials"
 	"cpa-pool/backend/internal/app/pricing"
 	"cpa-pool/backend/internal/pool"
 )
@@ -98,21 +97,21 @@ func computePlanEffectivePool(plan planRecord, windowsByRes map[string]map[strin
 			r := w.RemainingPercent
 			remPercent = &r
 			if w.ForecastTotalUSD > 0 {
-				windowUSD = w.ForecastTotalUSD
+				windowUSD = budgetCapacityUSD(w)
 				basis = core.NonBlank(w.ForecastBasis, "quota")
 			}
 		} else if w, ok := resWindows[PlanWindowWeekly]; ok {
 			r := w.RemainingPercent
 			remPercent = &r
 			if w.ForecastTotalUSD > 0 {
-				windowUSD = core.MathRound(w.ForecastTotalUSD*(30.0/7.0), 4)
+				windowUSD = core.MathRound(budgetCapacityUSD(w)*(30.0/7.0), 4)
 				basis = "weekly_extrapolated"
 			}
 		} else if w, ok := resWindows[PlanWindowDaily]; ok {
 			r := w.RemainingPercent
 			remPercent = &r
 			if w.ForecastTotalUSD > 0 {
-				windowUSD = core.MathRound(w.ForecastTotalUSD*30.0, 4)
+				windowUSD = core.MathRound(budgetCapacityUSD(w)*30.0, 4)
 				basis = "daily_extrapolated"
 			}
 		}
@@ -121,7 +120,7 @@ func computePlanEffectivePool(plan planRecord, windowsByRes map[string]map[strin
 			r := w.RemainingPercent
 			remPercent = &r
 			if w.ForecastTotalUSD > 0 {
-				windowUSD = w.ForecastTotalUSD
+				windowUSD = budgetCapacityUSD(w)
 				basis = core.NonBlank(w.ForecastBasis, "quota")
 			}
 		}
@@ -133,6 +132,12 @@ func computePlanEffectivePool(plan planRecord, windowsByRes map[string]map[strin
 	}
 	poolUSD = core.MathRound(windowUSD*(share/100.0), 4)
 	return windowUSD, poolUSD, basis, remPercent
+}
+
+// budgetCapacityUSD is the estimated window capacity minus the safety buffer
+// that is never handed out to plan members.
+func budgetCapacityUSD(w PoolResourceWindow) float64 {
+	return core.MathRound(w.ForecastTotalUSD*(1-pool.ForecastBufferFraction), 4)
 }
 
 func defaultPeriodSecondsForWindow(windowKey string) int64 {
@@ -271,7 +276,7 @@ func stepFixedCycle(anchor, target time.Time, durSec int64, isMonthly bool) (tim
 }
 
 const planSelectColumns = `
-	id, name, description, enabled,
+	id, plan_id, name, description, enabled,
 	resource_key, resource_kind, resource_provider, resource_label, resource_share_percent,
 	budget_mode, window_key, baseline_usd, cycle_mode, cycle_duration_seconds,
 	CAST(starts_at AS TEXT), CAST(ends_at AS TEXT),
@@ -285,7 +290,7 @@ func scanPlanRecord(scanner interface{ Scan(...any) error }) (planRecord, error)
 	var startsAt, endsAt, curStart, curEnd, lastRecalc sql.NullString
 	var createdAt, updatedAt string
 	if err := scanner.Scan(
-		&p.ID, &p.Name, &p.Description, &p.Enabled,
+		&p.ID, &p.PlanID, &p.Name, &p.Description, &p.Enabled,
 		&p.ResourceKey, &p.ResourceKind, &p.ResourceProvider, &p.ResourceLabel, &p.ResourceSharePercent,
 		&p.BudgetMode, &p.WindowKey, &p.BaselineUSD, &p.CycleMode, &p.CycleDurationSeconds,
 		&startsAt, &endsAt,
@@ -405,21 +410,10 @@ func (svc *Service) refreshResourceWindowsIfNeeded(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	items, _ := svc.deps.Credentials.Inventory(ctx)
-	itemByKey := map[string]credentials.Item{}
-	for _, it := range items {
-		nr := svc.deps.Credentials.NormalizeItemToPool(it)
-		itemByKey[nr.ResourceKey] = it
-	}
 	for key := range neededKeys {
 		res, ok := resByKey[key]
 		if !ok || res.Kind != pool.KindCredential || res.Status == pool.StatusDisabled || res.Status == pool.StatusMissing {
 			continue
-		}
-		if it, hasItem := itemByKey[key]; hasItem && !it.Disabled {
-			if _, err := svc.deps.Credentials.Quota(ctx, it); err == nil {
-				continue
-			}
 		}
 		if obsWindows, obsErr := svc.rt.Adapters().ObserveWindows(ctx, svc.rt.Gateway(), res); obsErr == nil && len(obsWindows) > 0 {
 			_ = svc.observePoolResourceWindows(ctx, res, obsWindows, nil, nil, time.Now())
@@ -700,7 +694,7 @@ func (svc *Service) applyPlanChargeInternal(ctx context.Context, record core.Usa
 	}
 
 	rows, err := svc.rt.ReadConn().QueryContext(ctx, `
-		SELECT p.id, p.name, p.description, p.enabled,
+		SELECT p.id, p.plan_id, p.name, p.description, p.enabled,
 		       p.resource_key, p.resource_kind, p.resource_provider, p.resource_label, p.resource_share_percent,
 		       p.budget_mode, p.window_key, p.baseline_usd, p.cycle_mode, p.cycle_duration_seconds,
 		       CAST(p.starts_at AS TEXT), CAST(p.ends_at AS TEXT),
@@ -731,7 +725,7 @@ func (svc *Service) applyPlanChargeInternal(ctx context.Context, record core.Usa
 		var startsAt, endsAt, curStart, curEnd, lastRecalc sql.NullString
 		var createdAt, updatedAt string
 		if err := rows.Scan(
-			&p.ID, &p.Name, &p.Description, &p.Enabled,
+			&p.ID, &p.PlanID, &p.Name, &p.Description, &p.Enabled,
 			&p.ResourceKey, &p.ResourceKind, &p.ResourceProvider, &p.ResourceLabel, &p.ResourceSharePercent,
 			&p.BudgetMode, &p.WindowKey, &p.BaselineUSD, &p.CycleMode, &p.CycleDurationSeconds,
 			&startsAt, &endsAt,
@@ -833,6 +827,9 @@ func (svc *Service) applyPlanChargeInternal(ctx context.Context, record core.Usa
 	var existing int
 	err = svc.rt.ReadConn().QueryRowContext(ctx, `SELECT id FROM plan_charges WHERE dedupe_key = ? AND plan_member_id = ?`, record.DedupeKey, matched.member.ID).Scan(&existing)
 	if err == nil {
+		if matched.plan.PlanID != "" {
+			_, _ = svc.rt.DB.ExecContext(ctx, `UPDATE usage_records SET plan_id = ? WHERE id = ? AND plan_id = ''`, matched.plan.PlanID, record.ID)
+		}
 		return commitNoPlanMatch()
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -891,7 +888,11 @@ func (svc *Service) applyPlanChargeInternal(ctx context.Context, record core.Usa
 		svc.insertPlanLogTx(ctx, tx, matched.plan.ID, matched.plan.Name, userID, username, "exhausted", &alloc, &alloc, &alloc, 0, matched.member.SharePercent, nextUsed, poolUSD, cycleKey, "计划当前周期余额已耗尽，自动暂停该计划路由权限", nowStr)
 	}
 	if markSettled {
-		if _, err := tx.ExecContext(ctx, `UPDATE usage_records SET quota_settled = 1 WHERE id = ?`, record.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE usage_records SET plan_id = ?, quota_settled = 1 WHERE id = ?`, matched.plan.PlanID, record.ID); err != nil {
+			return err
+		}
+	} else if matched.plan.PlanID != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE usage_records SET plan_id = ? WHERE id = ?`, matched.plan.PlanID, record.ID); err != nil {
 			return err
 		}
 	}

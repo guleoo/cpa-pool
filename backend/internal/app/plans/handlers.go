@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -15,6 +16,8 @@ import (
 	"cpa-pool/backend/internal/app/core"
 	"cpa-pool/backend/internal/pool"
 )
+
+var planIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 
 func buildPlanRow(
 	plan planRecord,
@@ -80,6 +83,7 @@ func buildPlanRow(
 	endStr := core.APIDateTime(cycleEnd)
 	return PlanRow{
 		ID:                     plan.ID,
+		PlanID:                 plan.PlanID,
 		Name:                   plan.Name,
 		Description:            plan.Description,
 		Enabled:                plan.Enabled,
@@ -255,6 +259,7 @@ func (svc *Service) loadUserPlansBriefMap(ctx context.Context) (map[int][]core.U
 		for _, m := range row.Members {
 			out[m.UserID] = append(out[m.UserID], core.UserPlanBrief{
 				PlanID:               row.ID,
+				PlanCode:             row.PlanID,
 				PlanName:             row.Name,
 				Description:          row.Description,
 				ResourceKey:          row.ResourceKey,
@@ -288,7 +293,7 @@ func (svc *Service) loadUserPlansBriefMap(ctx context.Context) (map[int][]core.U
 
 func (svc *Service) currentUserPlansSummary(ctx context.Context, userID int) (CurrentUserPlansResponse, error) {
 	rows, err := svc.rt.ReadConn().QueryContext(ctx, `
-		SELECT p.id, p.name, p.description, p.enabled,
+		SELECT p.id, p.plan_id, p.name, p.description, p.enabled,
 		       p.resource_key, p.resource_kind, p.resource_provider, p.resource_label, p.resource_share_percent,
 		       p.budget_mode, p.window_key, p.baseline_usd, p.cycle_mode, p.cycle_duration_seconds,
 		       CAST(p.starts_at AS TEXT), CAST(p.ends_at AS TEXT),
@@ -319,7 +324,7 @@ func (svc *Service) currentUserPlansSummary(ctx context.Context, userID int) (Cu
 		var startsAt, endsAt, curStart, curEnd, lastRecalc sql.NullString
 		var createdAt, updatedAt, mUpdatedAt string
 		if err := rows.Scan(
-			&p.ID, &p.Name, &p.Description, &p.Enabled,
+			&p.ID, &p.PlanID, &p.Name, &p.Description, &p.Enabled,
 			&p.ResourceKey, &p.ResourceKind, &p.ResourceProvider, &p.ResourceLabel, &p.ResourceSharePercent,
 			&p.BudgetMode, &p.WindowKey, &p.BaselineUSD, &p.CycleMode, &p.CycleDurationSeconds,
 			&startsAt, &endsAt,
@@ -369,6 +374,7 @@ func (svc *Service) currentUserPlansSummary(ctx context.Context, userID int) (Cu
 		m := row.Members[0]
 		item := core.UserPlanBrief{
 			PlanID:               row.ID,
+			PlanCode:             row.PlanID,
 			PlanName:             row.Name,
 			Description:          row.Description,
 			ResourceKey:          row.ResourceKey,
@@ -458,6 +464,19 @@ func parseOptionalPlanTime(raw *string) (*time.Time, error) {
 }
 
 func (svc *Service) validateAndNormalizePlanPayload(ctx context.Context, editingPlanID int, p planSavePayload) (planRecord, []planMemberInput, error) {
+	planID := strings.TrimSpace(p.PlanID)
+	if editingPlanID == 0 {
+		if planID == "" || len(planID) > 80 || !planIDPattern.MatchString(planID) {
+			return planRecord{}, nil, core.ValidationError("计划 ID 不能为空，且只能包含数字、字母、下划线和短横线，开头必须为数字或字母（最多 80 个字符）")
+		}
+		var dup bool
+		if err := svc.rt.ReadConn().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM plans WHERE plan_id = ?)`, planID).Scan(&dup); err != nil {
+			return planRecord{}, nil, err
+		}
+		if dup {
+			return planRecord{}, nil, core.ConflictError("计划 ID 已存在，请使用其他值")
+		}
+	}
 	name := strings.TrimSpace(p.Name)
 	if name == "" || len(name) > 160 {
 		return planRecord{}, nil, core.ValidationError("计划名称不能为空且不能超过 160 个字符")
@@ -598,6 +617,7 @@ func (svc *Service) validateAndNormalizePlanPayload(ctx context.Context, editing
 
 	rec := planRecord{
 		ID:                    editingPlanID,
+		PlanID:                planID,
 		Name:                  name,
 		Description:           strings.TrimSpace(p.Description),
 		Enabled:               enabled,
@@ -695,15 +715,15 @@ func (svc *Service) createPlan(ctx context.Context, payload planSavePayload) (Pl
 
 	res, err := tx.ExecContext(ctx, `
 		INSERT INTO plans (
-			name, description, enabled,
+			plan_id, name, description, enabled,
 			resource_key, resource_kind, resource_provider, resource_label, resource_share_percent,
 			budget_mode, window_key, baseline_usd, cycle_mode, cycle_duration_seconds,
 			starts_at, ends_at, current_cycle_key, current_cycle_start_at, current_cycle_end_at,
 			allocation_mode, recalc_interval_minutes, tolerance_usd,
 			last_recalc_at, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
-		rec.Name, rec.Description, rec.Enabled,
+		rec.PlanID, rec.Name, rec.Description, rec.Enabled,
 		rec.ResourceKey, rec.ResourceKind, rec.ResourceProvider, rec.ResourceLabel, rec.ResourceSharePercent,
 		rec.BudgetMode, rec.WindowKey, rec.BaselineUSD, rec.CycleMode, rec.CycleDurationSeconds,
 		core.DBTimePtr(rec.StartsAt), core.DBTimePtr(rec.EndsAt), cycleKey, core.DBTime(cycleStart), core.DBTime(cycleEnd),
@@ -712,6 +732,9 @@ func (svc *Service) createPlan(ctx context.Context, payload planSavePayload) (Pl
 	)
 	if err != nil {
 		svc.rt.UsageMu.Unlock()
+		if core.IsUniqueConstraintError(err) {
+			return PlanRow{}, core.ConflictError("计划 ID 已存在，请使用其他值")
+		}
 		return PlanRow{}, err
 	}
 	planID64, _ := res.LastInsertId()
@@ -758,11 +781,17 @@ func (svc *Service) updatePlan(ctx context.Context, planID int, payload planSave
 		return PlanRow{}, err
 	}
 
+	if incomingPlanID := strings.TrimSpace(payload.PlanID); incomingPlanID != "" && incomingPlanID != existing.PlanID {
+		svc.rt.UsageMu.Unlock()
+		return PlanRow{}, core.ValidationError("计划 ID 创建后不可修改")
+	}
+
 	rec, members, err := svc.validateAndNormalizePlanPayload(ctx, planID, payload)
 	if err != nil {
 		svc.rt.UsageMu.Unlock()
 		return PlanRow{}, err
 	}
+	rec.PlanID = existing.PlanID
 	windowsByRes, _, err := svc.loadPoolResourceWindowsMap(ctx)
 	if err != nil {
 		svc.rt.UsageMu.Unlock()

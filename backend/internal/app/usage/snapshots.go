@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// Each columnar row in usage_snapshots holds one (day, user, key_hash, provider, model, endpoint, failed, description) bucket.
+// Each columnar row in usage_snapshots holds one (day, user, key_hash, provider, model, endpoint, failed, description, plan_id) bucket.
 type snapshotBucket struct {
 	Failed                                                                      bool
 	Requests, Input, Output, Cached, CacheRead, CacheCreation, Reasoning, Total int
@@ -32,7 +32,7 @@ type snapshotCharge struct {
 	Amount, MonthlyDeducted, LifetimeDeducted float64
 }
 
-type snapshotKey struct{ Day, User, Key, Provider, Model, Endpoint string }
+type snapshotKey struct{ Day, User, Key, Provider, Model, Endpoint, PlanID string }
 
 func snapshotMidnight(now time.Time) time.Time {
 	now = now.In(core.TimeLocation)
@@ -296,6 +296,10 @@ func snapshotWhere(f UsageFilters) (string, []any) {
 		clauses = append(clauses, "endpoint=?")
 		args = append(args, *f.Endpoint)
 	}
+	if f.PlanID != nil {
+		clauses = append(clauses, "plan_id=?")
+		args = append(args, *f.PlanID)
+	}
 	if f.Failed != nil {
 		clauses = append(clauses, "failed=?")
 		args = append(args, *f.Failed)
@@ -308,7 +312,7 @@ func (s *Service) streamSnapshotUsageRecords(ctx context.Context, f UsageFilters
 		return nil
 	}
 	where, args := snapshotWhere(f)
-	query := `SELECT day, usage_username, api_key_hash, provider, model, endpoint, failed, api_key_description,
+	query := `SELECT day, usage_username, api_key_hash, provider, model, endpoint, failed, api_key_description, plan_id,
 		requests, input_tokens, output_tokens, cached_tokens, cache_read_tokens, cache_creation_tokens,
 		reasoning_tokens, total_tokens, cost_usd, unpriced_count, ttft_sum, ttft_count, first_at, last_at
 		FROM usage_snapshots ` + where + ` AND requests > 0`
@@ -323,7 +327,7 @@ func (s *Service) streamSnapshotUsageRecords(ctx context.Context, f UsageFilters
 		var desc, firstAtStr, lastAtStr string
 		var requests, input, output, cached, cacheRead, cacheCreation, reasoning, total, unpriced, ttftCount int
 		var cost, ttftSum float64
-		if err := rows.Scan(&key.Day, &key.User, &key.Key, &key.Provider, &key.Model, &key.Endpoint, &failed, &desc,
+		if err := rows.Scan(&key.Day, &key.User, &key.Key, &key.Provider, &key.Model, &key.Endpoint, &failed, &desc, &key.PlanID,
 			&requests, &input, &output, &cached, &cacheRead, &cacheCreation, &reasoning, &total,
 			&cost, &unpriced, &ttftSum, &ttftCount, &firstAtStr, &lastAtStr); err != nil {
 			return err
@@ -346,6 +350,7 @@ func (s *Service) streamSnapshotUsageRecords(ctx context.Context, f UsageFilters
 			UsageUsername:       stringPtrNonEmpty(key.User),
 			APIKeyDescription:   stringPtrNonEmpty(desc),
 			KeyHash:             key.Key,
+			PlanID:              key.PlanID,
 			Provider:            stringPtrNonEmpty(key.Provider),
 			Model:               stringPtrNonEmpty(key.Model),
 			Endpoint:            stringPtrNonEmpty(key.Endpoint),

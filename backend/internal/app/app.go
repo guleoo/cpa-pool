@@ -63,6 +63,23 @@ func (a *App) SetPoolGateway(gw pool.CPAGateway) {
 	a.runtime().SetPoolGateway(gw)
 }
 
+func NewWithRuntime(rt *core.Runtime) *App {
+	return &App{rt: rt}
+}
+
+func (a *App) Runtime() *core.Runtime          { return a.runtime() }
+func (a *App) Auth() *auth.Service             { return a.authSvc }
+func (a *App) Pricing() *pricing.Service       { return a.pricingSvc }
+func (a *App) Providers() *providers.Service   { return a.providersSvc }
+func (a *App) Credentials() *credentials.Service { return a.credentialsSvc }
+func (a *App) Usage() *usage.Service           { return a.usageSvc }
+func (a *App) Users() *users.Service           { return a.usersSvc }
+func (a *App) Plans() *plans.Service           { return a.plansSvc }
+func (a *App) Inspection() *inspection.Service { return a.inspectionSvc }
+func (a *App) HandleSPA(w http.ResponseWriter, r *http.Request) error {
+	return a.handleSPA(w, r)
+}
+
 func New() (*App, error) {
 	return NewWithOptions(context.Background(), NewOptions{
 		Migrate:         true,
@@ -158,8 +175,8 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 		EnsurePoolResourceExists: func(c context.Context, res pool.PoolResource) error {
 			return app.plansSvc.EnsurePoolResourceExists(c, res)
 		},
-		ObserveCredentialWindowForecast: func(c context.Context, item credentials.Item, windows []map[string]any, observed time.Time) {
-			app.plansSvc.ObserveCredentialWindowForecast(c, item, windows, observed)
+		ObservePoolResourceWindows: func(c context.Context, res pool.PoolResource, windows []pool.ObservedWindow, curCosts, prevCosts map[string]float64, observed time.Time) error {
+			return app.plansSvc.ObservePoolResourceWindows(c, res, windows, curCosts, prevCosts, observed)
 		},
 	})
 	app.usageSvc = usage.NewService(rt, usage.Deps{

@@ -87,6 +87,7 @@ export interface PlanMemberRow {
 
 export interface PlanRow {
   id: number
+  plan_id: string
   name: string
   description: string
   enabled: boolean
@@ -182,6 +183,7 @@ export interface PlanMemberInput {
 }
 
 export interface PlanSavePayload {
+  plan_id: string
   name: string
   description: string
   enabled: boolean

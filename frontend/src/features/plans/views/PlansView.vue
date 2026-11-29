@@ -26,14 +26,29 @@ import {
   type DataTableColumns,
 } from 'naive-ui'
 import {
+  CalendarRange,
+  Check,
   CircleDollarSign,
+  Clock,
+  FileText,
+  Hash,
   History,
+  KeyRound,
   Layers3,
+  Percent,
   PieChart,
   Plus,
   RefreshCw,
+  Repeat,
   Router,
+  Scale,
+  Server,
+  Tag,
+  Timer,
   Trash2,
+  TrendingUp,
+  Users,
+  Wallet,
 } from 'lucide-vue-next'
 
 import {
@@ -77,6 +92,7 @@ const logsDrawerVisible = ref(false)
 const logActionFilter = ref<string>('all')
 
 // Plan editor reactive form state (unified PoolResource)
+const formPlanId = ref('')
 const formName = ref('')
 const formDescription = ref('')
 const formEnabled = ref(true)
@@ -447,6 +463,7 @@ async function ensureResourcesLoaded() {
 async function openCreateModal() {
   editingPlanId.value = null
   await ensureResourcesLoaded()
+  formPlanId.value = ''
   formName.value = ''
   formDescription.value = ''
   formEnabled.value = true
@@ -477,6 +494,7 @@ async function openCreateModal() {
 async function openEditModal(plan: PlanRow) {
   editingPlanId.value = plan.id
   await ensureResourcesLoaded()
+  formPlanId.value = plan.plan_id
   formName.value = plan.name
   formDescription.value = plan.description
   formEnabled.value = plan.enabled
@@ -534,7 +552,21 @@ function handleSelectedUsersChange(ids: number[]) {
   }
 }
 
+const PLAN_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
+
 async function handleSavePlan() {
+  const planId = formPlanId.value.trim()
+  if (!editingPlanId.value) {
+    if (!planId || planId.length > 80 || !PLAN_ID_PATTERN.test(planId)) {
+      message.error(
+        t(
+          '计划 ID 不能为空，只能包含数字、字母、下划线和短横线，且必须以数字或字母开头（最多 80 位）',
+          'Plan ID is required, must start with a letter or digit, and use only letters, digits, underscores, or hyphens (max 80 chars)',
+        ),
+      )
+      return
+    }
+  }
   const name = formName.value.trim()
   if (!name) {
     message.error(t('请输入计划名称', 'Plan name is required'))
@@ -562,6 +594,7 @@ async function handleSavePlan() {
   }))
 
   const payload: PlanSavePayload = {
+    plan_id: planId,
     name,
     description: formDescription.value.trim(),
     enabled: formEnabled.value,
@@ -793,6 +826,9 @@ onBeforeUnmount(() => {
           <div class="plan-card-title-group">
             <h2 class="plan-card-title">{{ plan.name }}</h2>
             <NSpace :size="6" class="plan-tags">
+              <NTag v-if="plan.plan_id" size="small" :bordered="false" style="font-family: var(--font-mono, monospace)">
+                {{ plan.plan_id }}
+              </NTag>
               <NTag size="small" :bordered="false" :type="plan.active_now ? 'success' : plan.enabled ? 'warning' : 'default'">
                 {{ plan.active_now ? t('生效中', 'Active') : plan.enabled ? t('非周期内', 'Outside Cycle') : t('已停用', 'Disabled') }}
               </NTag>
@@ -933,27 +969,59 @@ onBeforeUnmount(() => {
     >
       <NForm label-placement="top" size="small">
         <div class="editor-grid-2">
+          <NFormItem
+            :label="t('计划 ID', 'Plan ID')"
+            :required="!editingPlanId"
+          >
+            <NInput
+              v-model:value="formPlanId"
+              :disabled="Boolean(editingPlanId)"
+              :maxlength="80"
+              :placeholder="t('如 codex_weekly-1（数字/字母开头，仅含数字字母_-）', 'e.g. codex_weekly-1 (starts with letter/digit, only A-Z a-z 0-9 _ -)')"
+            >
+              <template #prefix>
+                <Hash :size="14" class="field-icon" />
+              </template>
+            </NInput>
+          </NFormItem>
           <NFormItem :label="t('计划名称', 'Plan Name')" required>
-            <NInput v-model:value="formName" :placeholder="t('例如：Codex 主力周计划 / Claude Pro 池', 'e.g. Codex Weekly / Claude Pro Pool')" />
+            <NInput v-model:value="formName" :placeholder="t('例如：Codex 主力周计划 / Claude Pro 池', 'e.g. Codex Weekly / Claude Pro Pool')">
+              <template #prefix>
+                <Tag :size="14" class="field-icon" />
+              </template>
+            </NInput>
+          </NFormItem>
+        </div>
+
+        <div class="editor-grid-2">
+          <NFormItem :label="t('备注说明', 'Description')">
+            <NInput v-model:value="formDescription" :placeholder="t('可选说明', 'Optional notes')">
+              <template #prefix>
+                <FileText :size="14" class="field-icon" />
+              </template>
+            </NInput>
           </NFormItem>
           <NFormItem :label="t('启用状态', 'Enabled')">
             <NSwitch v-model:value="formEnabled" />
           </NFormItem>
         </div>
 
-        <NFormItem :label="t('备注说明', 'Description')">
-          <NInput v-model:value="formDescription" :placeholder="t('可选说明', 'Optional notes')" />
-        </NFormItem>
-
         <NFormItem :label="t('绑定资源池对象（凭证或 AI 供应商）', 'Bind Pool Resource (Credential or Provider)')" required>
           <div style="width: 100%; display: flex; flex-direction: column; gap: 8px">
             <NSpace justify="space-between" align="center">
               <NRadioGroup v-model:value="formResourceKindFilter" size="small">
-                <NRadioButton value="all">{{ t('全部资源', 'All') }}</NRadioButton>
-                <NRadioButton value="credential">{{ t('凭证', 'Credentials') }}</NRadioButton>
-                <NRadioButton value="provider">{{ t('AI 供应商', 'Providers') }}</NRadioButton>
+                <NRadioButton value="all">
+                  <span class="radio-opt"><Layers3 :size="13" />{{ t('全部资源', 'All') }}</span>
+                </NRadioButton>
+                <NRadioButton value="credential">
+                  <span class="radio-opt"><KeyRound :size="13" />{{ t('凭证', 'Credentials') }}</span>
+                </NRadioButton>
+                <NRadioButton value="provider">
+                  <span class="radio-opt"><Server :size="13" />{{ t('AI 供应商', 'Providers') }}</span>
+                </NRadioButton>
               </NRadioGroup>
               <NButton size="tiny" secondary :loading="syncingPool" @click="handleSyncPool">
+                <template #icon><RefreshCw :size="13" /></template>
                 {{ t('从 CPA 同步', 'Sync from CPA') }}
               </NButton>
             </NSpace>
@@ -970,9 +1038,11 @@ onBeforeUnmount(() => {
           <NFormItem :label="t('预算计算模式', 'Budget Mode')" required>
             <NRadioGroup v-model:value="formBudgetMode">
               <NRadioButton value="window_forecast" :disabled="!canUseWindowForecast">
-                {{ t('动态窗口推算', 'Window Forecast') }}
+                <span class="radio-opt"><TrendingUp :size="13" />{{ t('动态窗口推算', 'Window Forecast') }}</span>
               </NRadioButton>
-              <NRadioButton value="fixed">{{ t('固定总额', 'Fixed Budget') }}</NRadioButton>
+              <NRadioButton value="fixed">
+                <span class="radio-opt"><Wallet :size="13" />{{ t('固定总额', 'Fixed Budget') }}</span>
+              </NRadioButton>
             </NRadioGroup>
           </NFormItem>
           <NFormItem :label="t('计划持有资源占比 (%)', 'Resource Share (%)')" required>
@@ -983,7 +1053,12 @@ onBeforeUnmount(() => {
               :precision="2"
               :disabled="selectedResource?.kind === 'provider'"
               style="width: 100%"
-            />
+            >
+              <template #prefix>
+                <PieChart :size="14" class="field-icon" />
+              </template>
+              <template #suffix>%</template>
+            </NInputNumber>
           </NFormItem>
         </div>
 
@@ -1001,17 +1076,25 @@ onBeforeUnmount(() => {
               :min="formBudgetMode === 'window_forecast' ? 0.01 : 0"
               :precision="2"
               style="width: 100%"
-            />
+            >
+              <template #prefix>
+                <CircleDollarSign :size="14" class="field-icon" />
+              </template>
+            </NInputNumber>
           </NFormItem>
         </div>
 
         <NFormItem :label="t('计划周期模式', 'Cycle Mode')" required>
           <NRadioGroup v-model:value="formCycleMode">
             <NRadioButton value="follow_resource" :disabled="!canUseFollowResource">
-              {{ t('跟随资源官方周期', 'Follow Resource Window') }}
+              <span class="radio-opt"><RefreshCw :size="13" />{{ t('跟随资源官方周期', 'Follow Resource Window') }}</span>
             </NRadioButton>
-            <NRadioButton value="fixed_cycle">{{ fixedCycleLabel }}</NRadioButton>
-            <NRadioButton value="one_time">{{ t('单次时间段', 'One-time Range') }}</NRadioButton>
+            <NRadioButton value="fixed_cycle">
+              <span class="radio-opt"><Repeat :size="13" />{{ fixedCycleLabel }}</span>
+            </NRadioButton>
+            <NRadioButton value="one_time">
+              <span class="radio-opt"><CalendarRange :size="13" />{{ t('单次时间段', 'One-time Range') }}</span>
+            </NRadioButton>
           </NRadioGroup>
         </NFormItem>
 
@@ -1020,7 +1103,11 @@ onBeforeUnmount(() => {
           :label="t('固定循环时长（小时）', 'Fixed Cycle Duration (Hours)')"
         >
           <NSpace align="center">
-            <NInputNumber v-model:value="formCycleDurationHours" :min="1" :max="8760" style="width: 140px" />
+            <NInputNumber v-model:value="formCycleDurationHours" :min="1" :max="8760" style="width: 150px">
+              <template #prefix>
+                <Clock :size="14" class="field-icon" />
+              </template>
+            </NInputNumber>
             <NButton size="tiny" secondary @click="formCycleDurationHours = 5">5h</NButton>
             <NButton size="tiny" secondary @click="formCycleDurationHours = 24">24h</NButton>
             <NButton size="tiny" secondary @click="formCycleDurationHours = 168">7天</NButton>
@@ -1035,15 +1122,27 @@ onBeforeUnmount(() => {
         <div class="editor-grid-3">
           <NFormItem :label="t('成员分配模式（二选一）', 'Member Allocation Mode')" required>
             <NRadioGroup v-model:value="formAllocationMode">
-              <NRadioButton value="percent">{{ t('占比模式', 'Percent') }}</NRadioButton>
-              <NRadioButton value="fixed">{{ t('固定余额', 'Fixed') }}</NRadioButton>
+              <NRadioButton value="percent">
+                <span class="radio-opt"><Percent :size="13" />{{ t('占比模式', 'Percent') }}</span>
+              </NRadioButton>
+              <NRadioButton value="fixed">
+                <span class="radio-opt"><CircleDollarSign :size="13" />{{ t('固定余额', 'Fixed') }}</span>
+              </NRadioButton>
             </NRadioGroup>
           </NFormItem>
           <NFormItem :label="t('重算周期 (分钟)', 'Recalc Interval (min)')">
-            <NInputNumber v-model:value="formRecalcIntervalMinutes" :min="1" :max="1440" style="width: 100%" />
+            <NInputNumber v-model:value="formRecalcIntervalMinutes" :min="1" :max="1440" style="width: 100%">
+              <template #prefix>
+                <Timer :size="14" class="field-icon" />
+              </template>
+            </NInputNumber>
           </NFormItem>
           <NFormItem :label="t('动态余额容差 (USD)', 'Tolerance (USD)')">
-            <NInputNumber v-model:value="formToleranceUsd" :min="0" :precision="2" :disabled="formAllocationMode !== 'percent'" style="width: 100%" />
+            <NInputNumber v-model:value="formToleranceUsd" :min="0" :precision="2" :disabled="formAllocationMode !== 'percent'" style="width: 100%">
+              <template #prefix>
+                <Scale :size="14" class="field-icon" />
+              </template>
+            </NInputNumber>
           </NFormItem>
         </div>
 
@@ -1064,7 +1163,10 @@ onBeforeUnmount(() => {
           }}
         </NAlert>
 
-        <NFormItem :label="t('选择参与用户', 'Plan Members')">
+        <NFormItem>
+          <template #label>
+            <span class="form-label-icon"><Users :size="14" />{{ t('选择参与用户', 'Plan Members') }}</span>
+          </template>
           <div style="width: 100%">
             <NSpace style="margin-bottom: 8px" justify="space-between" align="center">
               <NSelect
@@ -1077,6 +1179,7 @@ onBeforeUnmount(() => {
                 @update:value="handleSelectedUsersChange"
               />
               <NButton v-if="formAllocationMode === 'percent' && formSelectedUserIds.length > 0" size="small" secondary @click="splitMembersEqually">
+                <template #icon><Scale :size="13" /></template>
                 {{ t('一键等分', 'Split Equally') }}
               </NButton>
             </NSpace>
@@ -1137,6 +1240,7 @@ onBeforeUnmount(() => {
         <div class="modal-footer-actions">
           <NButton secondary @click="editorVisible = false">{{ t('取消', 'Cancel') }}</NButton>
           <NButton type="primary" :loading="savingPlan" @click="handleSavePlan">
+            <template #icon><Check :size="14" /></template>
             {{ editingPlanId ? t('保存计划', 'Save Plan') : t('创建计划', 'Create Plan') }}
           </NButton>
         </div>
@@ -1312,6 +1416,19 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: 1.4fr 1fr 1fr;
   gap: 12px;
+}
+
+.field-icon {
+  color: var(--cpa-text-muted, var(--text-muted));
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+
+.radio-opt,
+.form-label-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .pool-preview-alert {

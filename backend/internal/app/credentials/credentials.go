@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -408,90 +409,43 @@ func (s *Service) importCredential(w http.ResponseWriter, r *http.Request) error
 }
 
 // Provider quota observations are read-only and never trigger keeper automation.
+// All providers flow through the unified pool.AdapterRegistry.ObserveQuota pipeline.
 func (s *Service) credentialQuota(ctx context.Context, item credentialItem) (any, error) {
 	if item.AuthIndex == "" {
 		return nil, core.ValidationError("此凭证缺少 auth_index，无法查询额度")
 	}
-	method := http.MethodGet
-	headers := map[string]string{"Authorization": "Bearer $TOKEN$", "Content-Type": "application/json"}
-	target := ""
-	data := ""
-	switch item.Provider {
-	case "codex", "openai":
-		target = "https://chatgpt.com/backend-api/wham/usage"
-		var headerErr error
-		headers, headerErr = credentialCodexHeaders(item, false)
-		if headerErr != nil {
-			return nil, headerErr
+	res := s.NormalizeItemToPool(item)
+	obs, err := s.rt.Adapters().ObserveQuota(ctx, s.rt.Gateway(), res)
+	if err != nil {
+		if errors.Is(err, pool.ErrQuotaUnsupported) {
+			return nil, core.ValidationError("此平台尚不提供额度查询")
 		}
-	case "claude":
-		target = "https://api.anthropic.com/api/oauth/usage"
-		headers["anthropic-beta"] = "oauth-2025-04-20"
-	case "devin":
-		target = "https://server.codeium.com/exa.seat_management_pb.SeatManagementService/GetUserStatus"
-		method = http.MethodPost
-		headers = map[string]string{"Content-Type": "application/json", "Connect-Protocol-Version": "1"}
-		data = `{"metadata":{"ideName":"chisel","ideVersion":"3000.10.21","apiKey":"$TOKEN$","locale":"en","os":"darwin","extensionVersion":"3000.10.21","clientName":"chisel"}}`
-	case "meta":
-		raw, downloadErr := s.rt.Gateway().DownloadAuthFile(ctx, item.Name)
-		if downloadErr != nil {
-			return nil, downloadErr
+		var appErr *core.AppError
+		if errors.As(err, &appErr) {
+			return nil, err
 		}
-		var auth map[string]any
-		if json.Unmarshal(raw, &auth) != nil {
-			return nil, core.ValidationError("认证文件格式无效")
-		}
-		token := credentialFirst(auth, "dca_token")
-		if token == "" {
-			return nil, core.ValidationError("此凭证缺少 dca_token")
-		}
-		target = "https://api.meta.ai/muse-code/key"
-		method = http.MethodPost
-		headers["Authorization"] = "Bearer " + token
-		headers["x-api-version"] = "1.0.0"
-		data = "{}"
-	case "kimi":
-		target = "https://api.kimi.com/coding/v1/usages"
-	case "xai", "grok":
-		target = "https://cli-chat-proxy.grok.com/v1/billing?format=credits"
-	case "antigravity":
-		target = "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary"
-		method = http.MethodPost
-		project := credentialFirst(item.Raw, "project_id", "project")
-		if project == "" {
-			return nil, core.ValidationError("此凭证缺少 project_id，无法查询额度")
-		}
-		encoded, _ := json.Marshal(map[string]string{"project": project})
-		data = string(encoded)
-	default:
-		return nil, core.ValidationError("此平台尚不提供额度查询")
+		return nil, core.ValidationError(err.Error())
 	}
-	proxyResp, err := s.rt.Gateway().ProxyAPICall(ctx, pool.ProxyAPICallRequest{
-		AuthIndex: item.AuthIndex,
-		Method:    method,
-		URL:       target,
-		Headers:   headers,
-		Data:      data,
-	})
+	observed := time.Now()
+	curCosts, prevCosts, windows, err := s.ObservedWindowUsage(ctx, item, obs.Windows, observed)
 	if err != nil {
 		return nil, err
 	}
-	if proxyResp.StatusCode < 200 || proxyResp.StatusCode >= 300 {
-		return nil, core.ValidationError(fmt.Sprintf("额度查询失败（HTTP %d）", proxyResp.StatusCode))
-	}
+	s.observePoolResourceWindows(ctx, res, obs.Windows, curCosts, prevCosts, observed)
 	var decoded any
-	if json.Unmarshal(proxyResp.Body, &decoded) != nil {
-		return nil, core.ValidationError("额度响应不是 JSON")
+	if len(obs.RawBody) > 0 {
+		_ = json.Unmarshal(obs.RawBody, &decoded)
 	}
-	windows := []map[string]any{}
-	credentialQuotaWindows(decoded, "", &windows)
-	observed := time.Now()
-	if err := s.credentialWindowUsage(ctx, item, windows, observed); err != nil {
-		return nil, err
-	}
-	s.observeCredentialWindowForecast(ctx, item, windows, observed)
 	plan, subscriptionUntil := credentialLiveSubscription(decoded, item.Provider)
-	return map[string]any{"plan_type": plan, "subscription_active_until": subscriptionUntil, "observed_at": core.APIDateTime(observed), "windows": windows, "available": len(windows) > 0, "credits_balance": credentialCreditsBalance(decoded, item.Provider), "reset_credits": s.credentialResetCredits(ctx, item, decoded)}, nil
+	return map[string]any{
+		"plan_type":                 plan,
+		"subscription_active_until": subscriptionUntil,
+		"observed_at":               core.APIDateTime(observed),
+		"windows":                   windows,
+		"available":                 len(windows) > 0,
+		"credits_balance":           credentialCreditsBalance(decoded, item.Provider),
+		"reset_credits":             s.credentialResetCredits(ctx, item, decoded),
+	}, nil
 }
 
 // independent rate_limit_reset_credits.available_count reset allowance.

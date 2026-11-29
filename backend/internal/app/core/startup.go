@@ -100,6 +100,8 @@ func ResolveRuntimePaths() (RuntimePaths, error) {
 	dataDir := EnvWithFallbacks("CPA_POOL_DATA_DIR", "CPA_HELPER_NEXT_DATA_DIR", "CPA_HELPER_DATA_DIR")
 	if dataDir == "" {
 		dataDir = filepath.Join(repoRoot, "data")
+	} else if absDataDir, err := filepath.Abs(dataDir); err == nil {
+		dataDir = absDataDir
 	}
 	dbDir := filepath.Join(dataDir, "db")
 	dbPath := filepath.Join(dbDir, DefaultDBFileName)
@@ -211,6 +213,9 @@ func OpenRuntimeDB(paths RuntimePaths, readOnly bool) (*sql.DB, error) {
 }
 
 func SQLiteDSN(dbPath string, readOnly bool) string {
+	if absPath, err := filepath.Abs(dbPath); err == nil {
+		dbPath = absPath
+	}
 	// Keep page cache modest (~4MB per connection) and disable mmap to stay well under 100MB RSS on low-spec hosts.
 	const commonPragmas = "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-4000)&_pragma=mmap_size(0)"
 	if readOnly {
@@ -303,6 +308,8 @@ func RequireSchemaShape(ctx context.Context, db *sql.DB) error {
 		{"usage_records", "quota_settled"},
 		{"usage_records", "service_tier"},
 		{"usage_records", "auth_type"},
+		{"usage_records", "plan_id"},
+		{"usage_snapshots", "plan_id"},
 		{"usage_snapshot_days", "details_complete"},
 		{"users", "username"},
 		{"usage_records", "dedupe_key"},
@@ -327,6 +334,8 @@ func RequireSchemaShape(ctx context.Context, db *sql.DB) error {
 		{"pool_resources", "capabilities_json"},
 		{"pool_resource_windows", "window_key"},
 		{"pool_resource_windows", "forecast_total_usd"},
+		{"pool_resource_windows", "forecast_state_json"},
+		{"plans", "plan_id"},
 		{"plans", "resource_key"},
 		{"plans", "budget_mode"},
 		{"plans", "window_key"},

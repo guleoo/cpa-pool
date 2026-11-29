@@ -1003,7 +1003,7 @@ onMounted(refresh)
     </n-card>
     <n-drawer
       :show="detailOpen"
-      width="min(1080px, 100vw)"
+      width="min(720px, 100vw)"
       :trap-focus="true"
       @update:show="requestDetailVisibility"
     >

@@ -247,6 +247,7 @@ export interface UsageOptionsResponse {
   users: RankingItem[]
   api_key_descriptions: RankingItem[]
   providers: string[]
+  plan_ids?: string[]
   models: string[]
   sources: UsageSourceOption[]
   endpoints: string[]
@@ -290,6 +291,7 @@ export interface UsageRecordListItem {
   service_tier: string | null
   pricing_mode: PricingMode
   id: number
+  plan_id?: string | null
   timestamp: string
   api_key_description: string | null
   user_id: number | null
@@ -470,6 +472,7 @@ export interface UserApiKeySummary {
 
 export interface UserPlanBrief {
   plan_id: number
+  plan_code?: string
   plan_name: string
   description?: string
   resource_key: string

@@ -3,10 +3,8 @@ package inspection
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
 	"net/http"
 	"path/filepath"
@@ -103,14 +101,6 @@ type inspectionSlot struct {
 	schedule           *InspectionSchedule
 	reportedGeneration uint64
 	lastActivityAt     int64
-}
-
-type codexOfficialWindows struct {
-	five       float64
-	week       float64
-	fiveReset  int64
-	weekReset  int64
-	rawPayload any
 }
 
 func defaultInspectionConfig() InspectionConfig {
@@ -212,104 +202,7 @@ func inspectionSameFile(a, b map[string]any) bool {
 	return filepath.Clean(pa) == filepath.Clean(pb)
 }
 
-func inspectionAccountID(m map[string]any) (string, error) {
-	values := map[string]struct{}{}
-	collect := func(obj map[string]any) {
-		for _, k := range []string{"chatgpt_account_id", "account_id"} {
-			if s := strings.TrimSpace(credentials.Text(obj[k])); s != "" {
-				values[s] = struct{}{}
-			}
-		}
-	}
-	collect(m)
-	if rawToken, ok := m["id_token"].(string); ok && strings.TrimSpace(rawToken) != "" {
-		parts := strings.Split(strings.TrimSpace(rawToken), ".")
-		if len(parts) >= 2 {
-			decoded, err := base64.RawURLEncoding.DecodeString(parts[1])
-			if err != nil {
-				decoded, err = base64.URLEncoding.DecodeString(parts[1])
-			}
-			if err != nil {
-				return "", errors.New("凭证工作区信息无效，保持状态")
-			}
-			var claims map[string]any
-			if json.Unmarshal(decoded, &claims) != nil || claims == nil {
-				return "", errors.New("凭证工作区信息无效，保持状态")
-			}
-			collect(claims)
-			if authObj, ok := claims["https://api.openai.com/auth"].(map[string]any); ok {
-				collect(authObj)
-			}
-		}
-	} else if claims, ok := m["id_token"].(map[string]any); ok {
-		collect(claims)
-		if authObj, ok := claims["https://api.openai.com/auth"].(map[string]any); ok {
-			collect(authObj)
-		}
-	}
-	if len(values) > 1 {
-		return "", errors.New("凭证工作区身份不明确，保持状态")
-	}
-	for v := range values {
-		return v, nil
-	}
-	return "", nil
-}
-
-func parseCodexOfficialWindows(raw []byte) (codexOfficialWindows, error) {
-	var payload map[string]any
-	if err := json.Unmarshal(raw, &payload); err != nil || payload == nil {
-		return codexOfficialWindows{}, errors.New("额度响应格式无效")
-	}
-	rl, ok := payload["rate_limit"].(map[string]any)
-	if !ok {
-		return codexOfficialWindows{}, errors.New("额度信息缺失，保持状态")
-	}
-	var out codexOfficialWindows
-	out.rawPayload = payload
-	var hasFive, hasWeek bool
-	for _, key := range []string{"primary_window", "secondary_window"} {
-		v, ok := rl[key].(map[string]any)
-		if !ok {
-			continue
-		}
-		durFloat, okDur := v["limit_window_seconds"].(float64)
-		used, okUsed := v["used_percent"].(float64)
-		if !okDur || !okUsed {
-			continue
-		}
-		if math.IsNaN(used) || math.IsInf(used, 0) || used < 0 || used > 100 {
-			return codexOfficialWindows{}, errors.New("额度比例无效，保持状态")
-		}
-		duration := int(durFloat)
-		var reset int64
-		if r, ok := v["reset_at"].(float64); ok && !math.IsNaN(r) && !math.IsInf(r, 0) {
-			reset = int64(r)
-		}
-		switch duration {
-		case 18000:
-			if hasFive {
-				return codexOfficialWindows{}, errors.New("5 小时窗口重复")
-			}
-			out.five = 100 - used
-			out.fiveReset = reset
-			hasFive = true
-		case 604800:
-			if hasWeek {
-				return codexOfficialWindows{}, errors.New("周窗口重复")
-			}
-			out.week = 100 - used
-			out.weekReset = reset
-			hasWeek = true
-		}
-	}
-	if !hasFive || !hasWeek {
-		return codexOfficialWindows{}, errors.New("未同时获得 5 小时和周额度，保持状态")
-	}
-	return out, nil
-}
-
-// AccountInspectionRunner implements the background Codex quota guard ported
+// AccountInspectionRunner implements the background quota guard ported
 // from cpa-plugin (scheduler.hpp + plugin.cpp).
 type AccountInspectionRunner struct {
 	svc *Service
@@ -639,48 +532,6 @@ func (r *AccountInspectionRunner) listAuthFiles(ctx context.Context) ([]map[stri
 	return out, nil
 }
 
-func (r *AccountInspectionRunner) fetchCodexQuota(ctx context.Context, raw map[string]any) (codexOfficialWindows, error) {
-	headers := map[string]string{
-		"Authorization": "Bearer $TOKEN$",
-		"Accept":        "application/json",
-		"User-Agent":    "codex_cli_rs/0.0.0",
-	}
-	account, err := inspectionAccountID(raw)
-	if err != nil {
-		return codexOfficialWindows{}, err
-	}
-	if account == "" {
-		name := credentials.First(raw, "name", "file_name")
-		if name != "" {
-			if fileBody, dlErr := r.svc.rt.Gateway().DownloadAuthFile(ctx, name); dlErr == nil {
-				var detail map[string]any
-				if json.Unmarshal(fileBody, &detail) == nil && detail != nil {
-					if a2, aErr := inspectionAccountID(detail); aErr == nil && a2 != "" {
-						account = a2
-					}
-				}
-			}
-		}
-	}
-	if account != "" {
-		headers["Chatgpt-Account-Id"] = account
-	}
-	authIndex := credentials.First(raw, "auth_index", "authIndex")
-	resp, err := r.svc.rt.Gateway().ProxyAPICall(ctx, pool.ProxyAPICallRequest{
-		AuthIndex: authIndex,
-		Method:    http.MethodGet,
-		URL:       "https://chatgpt.com/backend-api/wham/usage",
-		Headers:   headers,
-	})
-	if err != nil {
-		return codexOfficialWindows{}, errors.New("官方额度查询失败，保持状态")
-	}
-	if resp.StatusCode != 200 {
-		return codexOfficialWindows{}, fmt.Errorf("官方额度查询失败（HTTP %d），保持状态", resp.StatusCode)
-	}
-	return parseCodexOfficialWindows(resp.Body)
-}
-
 func (r *AccountInspectionRunner) setStatus(ctx context.Context, raw map[string]any, disabled bool, expectedCfg InspectionConfig) (map[string]any, error) {
 	r.mutationMu.Lock()
 	defer r.mutationMu.Unlock()
@@ -918,77 +769,57 @@ func (r *AccountInspectionRunner) inspectOne(ctx context.Context, raw map[string
 		}
 	}
 
-	var fiveVal, weekVal float64
+	item := credentials.Item{
+		ID:        credentials.Identity(raw).ID,
+		Name:      ident.Name,
+		AuthIndex: ident.AuthIndex,
+		Provider:  provider,
+		Account:   row.Account,
+		Disabled:  row.Disabled,
+		Raw:       raw,
+	}
+	res := r.svc.deps.Credentials.NormalizeItemToPool(item)
+	obsWindows, obsErr := r.svc.rt.Adapters().ObserveWindows(ctx, r.svc.rt.Gateway(), res)
+	if obsErr != nil || len(obsWindows) == 0 {
+		row.Status = "未确认"
+		if obsErr != nil {
+			row.Reason = obsErr.Error()
+		} else {
+			row.Reason = "额度信息缺失，保持状态"
+		}
+		finish()
+		return
+	}
+	_ = r.svc.deps.Plans.ObservePoolResourceWindows(ctx, res, obsWindows, nil, nil, time.Now())
+
+	fiveVal, weekVal := 100.0, 100.0
 	var fiveReset, weekReset int64
-	if provider == "codex" {
-		w, err := r.fetchCodexQuota(ctx, raw)
-		if err != nil {
-			row.Status = "未确认"
-			row.Reason = err.Error()
-			finish()
-			return
-		}
-		// Share observed Codex windows with unified pool_resource_windows.
-		if w.rawPayload != nil {
-			item := credentials.Item{
-				ID:        credentials.Identity(raw).ID,
-				Name:      ident.Name,
-				AuthIndex: ident.AuthIndex,
-				Provider:  "codex",
-				Account:   row.Account,
-				Disabled:  row.Disabled,
-				Raw: raw,
-			}
-			windows := []map[string]any{}
-			credentials.QuotaWindows(w.rawPayload, "", &windows)
-			observed := time.Now()
-			if r.svc.deps.Credentials.WindowUsage(ctx, item, windows, observed) == nil {
-				r.svc.deps.Plans.ObserveCredentialWindowForecast(ctx, item, windows, observed)
-			}
-		}
-		fiveVal, weekVal = w.five, w.week
-		fiveReset, weekReset = w.fiveReset, w.weekReset
-	} else {
-		item := credentials.Item{
-			ID:        credentials.Identity(raw).ID,
-			Name:      ident.Name,
-			AuthIndex: ident.AuthIndex,
-			Provider:  provider,
-			Account:   row.Account,
-			Disabled:  row.Disabled,
-			Raw: raw,
-		}
-		res := r.svc.deps.Credentials.NormalizeItemToPool(item)
-		obsWindows, obsErr := r.svc.rt.Adapters().ObserveWindows(ctx, r.svc.rt.Gateway(), res)
-		if obsErr != nil || len(obsWindows) == 0 {
-			row.Status = "未确认"
-			if obsErr != nil {
-				row.Reason = obsErr.Error()
-			} else {
-				row.Reason = "额度信息缺失，保持状态"
-			}
-			finish()
-			return
-		}
-		_ = r.svc.deps.Plans.ObservePoolResourceWindows(ctx, res, obsWindows, nil, nil, time.Now())
-		fiveVal, weekVal = 100, 100
-		var hasPrimary, hasSecondary bool
-		for _, ow := range obsWindows {
-			switch ow.WindowKey {
-			case pool.Window5h, pool.WindowDaily:
+	var hasPrimary, hasSecondary bool
+	for _, ow := range obsWindows {
+		switch ow.WindowKey {
+		case pool.Window5h, pool.WindowDaily:
+			if !hasPrimary {
 				fiveVal = ow.RemainingPercent
 				fiveReset = ow.ResetAtMS / 1000
 				hasPrimary = true
-			case pool.WindowWeekly:
+			}
+		case pool.WindowWeekly:
+			if !hasSecondary {
 				weekVal = ow.RemainingPercent
 				weekReset = ow.ResetAtMS / 1000
 				hasSecondary = true
 			}
 		}
-		if !hasPrimary && !hasSecondary {
-			fiveVal = obsWindows[0].RemainingPercent
-			fiveReset = obsWindows[0].ResetAtMS / 1000
-		}
+	}
+	if res.Provider == "codex" && (!hasPrimary || !hasSecondary) {
+		row.Status = "未确认"
+		row.Reason = "未同时获得 5 小时和周额度，保持状态"
+		finish()
+		return
+	}
+	if !hasPrimary && !hasSecondary {
+		fiveVal = obsWindows[0].RemainingPercent
+		fiveReset = obsWindows[0].ResetAtMS / 1000
 	}
 
 	row.FiveHour = &fiveVal
