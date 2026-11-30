@@ -60,6 +60,7 @@ import {
   deletePlan,
   getPlanResources,
   getPlansState,
+  getResourceModels,
   recalculateAllPlans,
   recalculatePlan,
   resetPlan,
@@ -78,9 +79,9 @@ import {
   type PlansStateResponse,
   type PoolResourceKind,
   type PoolResourceView,
+  type ResourceModelsResponse,
 } from '../api/plansApi'
 import ProviderIcon from '@/shared/components/ProviderIcon.vue'
-import { actOnCredentials, type CredentialModels } from '@/features/credentials/api/credentialsApi'
 import { planCycleLabel } from '../model/planCycleLabel'
 import { useI18n } from '@/shared/i18n'
 import { formatDateTime, formatInteger, formatUsd } from '@/shared/utils/format'
@@ -142,6 +143,7 @@ const formModelScope = ref<'all' | 'limited'>('all')
 const formAllowedModels = ref<string[]>([])
 const resourceModelIds = ref<string[]>([])
 const resourceModelsLoading = ref(false)
+const resourceModelsSource = ref<ResourceModelsResponse['source']>('')
 let resourceModelsToken = 0
 
 let refreshTimer: ReturnType<typeof setInterval> | null = null
@@ -241,26 +243,20 @@ const selectedResource = computed<PoolResourceView | null>(
   () => allPoolResources.value.find((r) => r.resource_key === formResourceKey.value) ?? null,
 )
 
-// Models the bound credential can serve, used as suggestions in the model picker.
+// Models the bound resource can serve, listed in the model picker.
 async function loadResourceModels(res: PoolResourceView | null) {
   const token = ++resourceModelsToken
   resourceModelIds.value = []
-  if (!res || res.kind !== 'credential' || res.status === 'missing' || !res.route_credential_name) return
+  resourceModelsSource.value = ''
+  if (!res) return
   resourceModelsLoading.value = true
   try {
-    const response = await actOnCredentials(
-      [{ id: res.route_credential_id || res.route_credential_name, name: res.route_credential_name, auth_index: res.route_auth_index }],
-      'models',
-    )
+    const response = await getResourceModels(res.resource_key)
     if (token !== resourceModelsToken) return
-    const value = response.items[0]?.value as CredentialModels | undefined
-    const ids = new Set<string>()
-    for (const m of [...(value?.models ?? []), ...(value?.model_definitions ?? [])]) {
-      if (m.id) ids.add(m.id)
-    }
-    resourceModelIds.value = [...ids].sort()
+    resourceModelIds.value = response.models
+    resourceModelsSource.value = response.source
   } catch {
-    // Suggestions are optional; models can still be typed in.
+    // The picker still accepts typed model names.
   } finally {
     if (token === resourceModelsToken) resourceModelsLoading.value = false
   }
@@ -273,10 +269,65 @@ watch(
   },
 )
 
-const modelOptions = computed<SelectOption[]>(() => {
-  const ids = new Set([...resourceModelIds.value, ...formAllowedModels.value])
-  return [...ids].map(id => ({ label: id, value: id }))
+const modelPickerVisible = ref(false)
+const modelPickerIds = ref<string[]>([])
+const modelSearch = ref('')
+
+// Resource models plus anything already chosen (custom names and wildcards).
+const modelChoices = computed(() => {
+  const all = [...new Set([...resourceModelIds.value, ...modelPickerIds.value])]
+  const query = modelSearch.value.trim().toLowerCase()
+  return query ? all.filter(id => id.toLowerCase().includes(query)) : all
 })
+
+const modelSourceText = computed(() => {
+  switch (resourceModelsSource.value) {
+    case 'config': return t('来自供应商配置的模型', 'Models configured on the provider')
+    case 'credential': return t('来自 CPA 中该凭证已注册的模型', 'Models CPA registered for this credential')
+    case 'definitions': return t('来自 CPA 对该类型内置的模型', "CPA's built-in models for this provider type")
+    default: return ''
+  }
+})
+
+const canAddCustomModel = computed(() => {
+  const name = modelSearch.value.trim().toLowerCase()
+  return name !== '' && ![...modelPickerIds.value, ...resourceModelIds.value].some(id => id.toLowerCase() === name)
+})
+
+function openModelPicker() {
+  modelSearch.value = ''
+  modelPickerIds.value = [...formAllowedModels.value]
+  modelPickerVisible.value = true
+}
+
+function toggleModelChoice(id: string, checked: boolean) {
+  modelPickerIds.value = checked
+    ? [...modelPickerIds.value, id]
+    : modelPickerIds.value.filter(m => m !== id)
+}
+
+function addCustomModel() {
+  const name = modelSearch.value.trim()
+  if (!name) return
+  if (!modelPickerIds.value.includes(name)) modelPickerIds.value = [...modelPickerIds.value, name]
+  modelSearch.value = ''
+}
+
+function selectAllVisibleModels(checked: boolean) {
+  const visible = new Set(modelChoices.value)
+  modelPickerIds.value = checked
+    ? [...new Set([...modelPickerIds.value, ...visible])]
+    : modelPickerIds.value.filter(id => !visible.has(id))
+}
+
+function applyModelPicker() {
+  formAllowedModels.value = [...modelPickerIds.value]
+  modelPickerVisible.value = false
+}
+
+function removeAllowedModel(id: string) {
+  formAllowedModels.value = formAllowedModels.value.filter(m => m !== id)
+}
 
 function planModelsText(plan: PlanRow): string {
   const models = plan.allowed_models ?? []
@@ -1675,17 +1726,21 @@ onBeforeUnmount(() => {
                   <NRadioButton value="all">{{ t('全部模型', 'All models') }}</NRadioButton>
                   <NRadioButton value="limited">{{ t('仅限指定模型', 'Only selected models') }}</NRadioButton>
                 </NRadioGroup>
-                <NSelect
-                  v-if="formModelScope === 'limited'"
-                  v-model:value="formAllowedModels"
-                  multiple
-                  filterable
-                  tag
-                  clearable
-                  :loading="resourceModelsLoading"
-                  :options="modelOptions"
-                  :placeholder="t('选择或输入模型，例如 gpt-6.2-sol、claude-opus-*', 'Pick or type models, e.g. gpt-6.2-sol, claude-opus-*')"
-                />
+                <div v-if="formModelScope === 'limited'" class="model-pick">
+                  <NSpace align="center" :size="8">
+                    <NButton secondary size="small" @click="openModelPicker">
+                      {{ formAllowedModels.length ? t(`修改已选的 ${formAllowedModels.length} 个模型`, `Edit ${formAllowedModels.length} selected models`) : t('选择模型', 'Select models') }}
+                    </NButton>
+                    <NButton v-if="formAllowedModels.length" quaternary size="small" @click="formAllowedModels = []">
+                      {{ t('清空', 'Clear') }}
+                    </NButton>
+                  </NSpace>
+                  <div v-if="formAllowedModels.length" class="model-chip-list">
+                    <NTag v-for="id in formAllowedModels" :key="id" size="small" round closable @close="removeAllowedModel(id)">
+                      {{ id }}
+                    </NTag>
+                  </div>
+                </div>
                 <span class="field-hint">
                   {{ formModelScope === 'limited'
                     ? t('不在列表中的模型会被路由插件直接拒绝。末尾的 * 按前缀匹配；推理强度后缀如 (high) 会被忽略。', 'Models outside the list are rejected by the router. A trailing * matches by prefix; reasoning suffixes such as (high) are ignored.')
@@ -1729,6 +1784,48 @@ onBeforeUnmount(() => {
         <div class="modal-footer-actions">
           <NButton secondary @click="memberPickerVisible = false">{{ t('取消', 'Cancel') }}</NButton>
           <NButton type="primary" @click="applyMemberPicker">{{ t(`确定（${memberPickerIds.length}）`, `Apply (${memberPickerIds.length})`) }}</NButton>
+        </div>
+      </template>
+    </NModal>
+    <NModal
+      v-model:show="modelPickerVisible"
+      preset="card"
+      :title="t('选择可用模型', 'Select available models')"
+      :style="{ width: 'min(480px, calc(100vw - 32px))' }"
+    >
+      <NInput
+        v-model:value="modelSearch"
+        clearable
+        :placeholder="t('搜索模型，或输入名称后添加（支持末尾 *）', 'Search, or type a name to add (trailing * allowed)')"
+        @keyup.enter="canAddCustomModel && addCustomModel()"
+      />
+      <div class="model-picker-meta">
+        <span>{{ resourceModelsLoading ? t('正在读取模型…', 'Loading models…') : modelSourceText || t('未读取到该资源的模型，可手动输入添加', 'No models found for this resource; type a name to add it') }}</span>
+        <span v-if="modelChoices.length" class="model-picker-bulk">
+          <NButton text size="tiny" @click="selectAllVisibleModels(true)">{{ t('全选', 'Select all') }}</NButton>
+          <NButton text size="tiny" @click="selectAllVisibleModels(false)">{{ t('取消全选', 'Clear') }}</NButton>
+        </span>
+      </div>
+      <NButton v-if="canAddCustomModel" dashed block size="small" class="model-picker-add" @click="addCustomModel">
+        <template #icon><Plus :size="13" /></template>
+        {{ t(`添加「${modelSearch.trim()}」`, `Add "${modelSearch.trim()}"`) }}
+      </NButton>
+      <div class="member-picker-list">
+        <NEmpty v-if="!modelChoices.length && !resourceModelsLoading" :description="t('没有匹配的模型', 'No matching models')" />
+        <NCheckbox
+          v-for="id in modelChoices"
+          :key="id"
+          :checked="modelPickerIds.includes(id)"
+          @update:checked="checked => toggleModelChoice(id, checked)"
+        >
+          <span class="model-picker-id">{{ id }}</span>
+          <span v-if="!resourceModelIds.includes(id)" class="member-picker-user">{{ id.endsWith('*') ? t('通配', 'Wildcard') : t('自定义', 'Custom') }}</span>
+        </NCheckbox>
+      </div>
+      <template #footer>
+        <div class="modal-footer-actions">
+          <NButton secondary @click="modelPickerVisible = false">{{ t('取消', 'Cancel') }}</NButton>
+          <NButton type="primary" @click="applyModelPicker">{{ t(`确定（${modelPickerIds.length}）`, `Apply (${modelPickerIds.length})`) }}</NButton>
         </div>
       </template>
     </NModal>
@@ -2528,6 +2625,44 @@ onBeforeUnmount(() => {
 
 :global(.resource-option small) {
   color: var(--cpa-text-muted);
+}
+
+.model-pick {
+  display: grid;
+  gap: 8px;
+}
+
+.model-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.model-picker-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 10px 0 8px;
+  color: var(--cpa-text-muted);
+  font-size: 12px;
+}
+
+.model-picker-bulk {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 10px;
+}
+
+.model-picker-add {
+  margin-bottom: 8px;
+}
+
+.model-picker-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
 }
 
 .member-picker-list {

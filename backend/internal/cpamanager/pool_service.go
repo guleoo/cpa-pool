@@ -3,6 +3,7 @@ package cpamanager
 import (
 	"archive/tar"
 	"archive/zip"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -32,7 +33,7 @@ const (
 
 // CurrentPoolVersion and DefaultPoolRepo can be overridden at build time via -ldflags -X.
 var (
-	CurrentPoolVersion = "0.1.4"
+	CurrentPoolVersion = "0.1.5"
 	DefaultPoolRepo    = "guleoo/cpa-pool"
 )
 
@@ -569,6 +570,10 @@ func (m *Manager) UpdatePool(ctx context.Context, opts UpdateOptions) error {
 
 	var extractedPath string
 	var lastErr error
+	// The release archive also bundles the router plugin; keep it next to the
+	// binary in step so `cpa-pool cpa install plugin` installs the matching build.
+	pluginName := PluginFileNameForOS(goos)
+	newPluginPath := ""
 	for _, dlURL := range downloadURLs {
 		archivePath, archiveType, dlErr := m.downloadToTemp(ctx, dlURL, tmpDir)
 		if dlErr != nil {
@@ -581,6 +586,12 @@ func (m *Manager) UpdatePool(ctx context.Context, opts UpdateOptions) error {
 			continue
 		}
 		extractedPath = binPath
+		if archiveType != "raw" {
+			candidate := filepath.Join(tmpDir, pluginName+".new")
+			if err := extractArchiveEntry(archivePath, archiveType, pluginName, candidate, 0o644); err == nil {
+				newPluginPath = candidate
+			}
+		}
 		break
 	}
 	if extractedPath == "" {
@@ -620,6 +631,31 @@ func (m *Manager) UpdatePool(ctx context.Context, opts UpdateOptions) error {
 		}
 		return fmt.Errorf(m.t("替换 cpa-pool 可执行文件失败: %w", "failed to replace cpa-pool binary: %w"), err)
 	}
+
+	pluginPath := filepath.Join(filepath.Dir(exePath), pluginName)
+	pluginBackupPath := filepath.Join(tmpDir, pluginName+".prev")
+	hadPluginBackup := false
+	pluginChanged := false
+	if newPluginPath != "" && !filesEqual(newPluginPath, pluginPath) {
+		if _, statErr := os.Stat(pluginPath); statErr == nil {
+			hadPluginBackup = copyFile(pluginPath, pluginBackupPath, 0o644) == nil
+		}
+		if err := atomicReplaceFile(newPluginPath, pluginPath); err != nil {
+			fmt.Fprintln(m.out(), m.tf("警告: 更新路由插件 %s 失败: %v", "Warning: failed to update router plugin %s: %v", pluginPath, err))
+		} else {
+			pluginChanged = true
+		}
+	}
+	restorePlugin := func() {
+		if !pluginChanged {
+			return
+		}
+		if hadPluginBackup {
+			_ = atomicReplaceFile(pluginBackupPath, pluginPath)
+		} else {
+			_ = os.Remove(pluginPath)
+		}
+	}
 	m.stepOK(m.tf("已替换至 v%s", "replaced with v%s", targetVer))
 
 	m.stepStart(5, 5, m.t("迁移数据库表结构并恢复服务", "Migrating database schema and resuming service"))
@@ -638,6 +674,7 @@ func (m *Manager) UpdatePool(ctx context.Context, opts UpdateOptions) error {
 					rolledBack = true
 				}
 			}
+			restorePlugin()
 			if wasRunning {
 				_ = svc.Start(ctx)
 			}
@@ -669,6 +706,12 @@ func (m *Manager) UpdatePool(ctx context.Context, opts UpdateOptions) error {
 		m.stepOK(m.tf("已更新至 v%s (%s)", "updated to v%s (%s)", targetVer, migSummary))
 	} else {
 		m.stepOK(m.tf("已更新至 v%s", "updated to v%s", targetVer))
+	}
+	if pluginChanged {
+		fmt.Fprintln(m.out(), m.t(
+			"提示: 路由插件已随新版本更新，请执行 `cpa-pool cpa install plugin` 并 `cpa-pool cpa restart` 让 CPA 加载新插件。",
+			"Note: the router plugin changed in this version; run `cpa-pool cpa install plugin` and `cpa-pool cpa restart` so CPA loads it.",
+		))
 	}
 	return nil
 }
@@ -767,23 +810,43 @@ func matchPoolReleaseAsset(assets []githubAsset, goos, goarch string) string {
 func extractPoolBinary(archivePath, archiveType, goos, tmpDir string) (string, error) {
 	wantName := PoolBinaryNameForOS(goos)
 	outPath := filepath.Join(tmpDir, wantName)
-
-	switch archiveType {
-	case "raw":
+	if archiveType == "raw" {
 		if err := copyFile(archivePath, outPath, 0o755); err != nil {
 			return "", err
 		}
 		return outPath, nil
+	}
+	if err := extractArchiveEntry(archivePath, archiveType, wantName, outPath, 0o755); err != nil {
+		return "", err
+	}
+	return outPath, nil
+}
 
+// extractArchiveEntry writes the regular file whose base name is wantName
+// from a tar.gz or zip archive to outPath.
+func extractArchiveEntry(archivePath, archiveType, wantName, outPath string, perm os.FileMode) error {
+	writeOut := func(r io.Reader) error {
+		out, err := os.OpenFile(outPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(out, io.LimitReader(r, maxArchiveExtractSize))
+		closeErr := out.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		return closeErr
+	}
+	switch archiveType {
 	case "tar.gz":
 		f, err := os.Open(archivePath)
 		if err != nil {
-			return "", err
+			return err
 		}
 		defer f.Close()
 		gz, err := gzip.NewReader(f)
 		if err != nil {
-			return "", fmt.Errorf("gzip open: %w", err)
+			return fmt.Errorf("gzip open: %w", err)
 		}
 		defer gz.Close()
 		tr := tar.NewReader(gz)
@@ -793,66 +856,44 @@ func extractPoolBinary(archivePath, archiveType, goos, tmpDir string) (string, e
 				break
 			}
 			if err != nil {
-				return "", fmt.Errorf("tar read: %w", err)
+				return fmt.Errorf("tar read: %w", err)
 			}
-			if hdr.Typeflag != tar.TypeReg {
-				continue
-			}
-			if strings.EqualFold(filepath.Base(hdr.Name), wantName) {
-				out, err := os.OpenFile(outPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
-				if err != nil {
-					return "", err
-				}
-				_, copyErr := io.Copy(out, io.LimitReader(tr, maxArchiveExtractSize))
-				closeErr := out.Close()
-				if copyErr != nil {
-					return "", copyErr
-				}
-				if closeErr != nil {
-					return "", closeErr
-				}
-				return outPath, nil
+			if hdr.Typeflag == tar.TypeReg && strings.EqualFold(filepath.Base(hdr.Name), wantName) {
+				return writeOut(tr)
 			}
 		}
-		return "", fmt.Errorf("未在 tar.gz 压缩包中找到 %s", wantName)
-
+		return fmt.Errorf("未在 tar.gz 压缩包中找到 %s: %w", wantName, errArchiveEntryNotFound)
 	case "zip":
 		zr, err := zip.OpenReader(archivePath)
 		if err != nil {
-			return "", fmt.Errorf("zip open: %w", err)
+			return fmt.Errorf("zip open: %w", err)
 		}
 		defer zr.Close()
 		for _, zf := range zr.File {
-			if zf.FileInfo().IsDir() {
+			if zf.FileInfo().IsDir() || !strings.EqualFold(filepath.Base(zf.Name), wantName) {
 				continue
 			}
-			if strings.EqualFold(filepath.Base(zf.Name), wantName) {
-				rc, err := zf.Open()
-				if err != nil {
-					return "", err
-				}
-				out, err := os.OpenFile(outPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
-				if err != nil {
-					_ = rc.Close()
-					return "", err
-				}
-				_, copyErr := io.Copy(out, io.LimitReader(rc, maxArchiveExtractSize))
-				_ = rc.Close()
-				closeErr := out.Close()
-				if copyErr != nil {
-					return "", copyErr
-				}
-				if closeErr != nil {
-					return "", closeErr
-				}
-				return outPath, nil
+			rc, err := zf.Open()
+			if err != nil {
+				return err
 			}
+			err = writeOut(rc)
+			_ = rc.Close()
+			return err
 		}
-		return "", fmt.Errorf("未在 zip 压缩包中找到 %s", wantName)
-
+		return fmt.Errorf("未在 zip 压缩包中找到 %s: %w", wantName, errArchiveEntryNotFound)
 	default:
-		return "", fmt.Errorf("unsupported archive type %q", archiveType)
+		return fmt.Errorf("unsupported archive type %q: %w", archiveType, errArchiveEntryNotFound)
 	}
+}
+
+var errArchiveEntryNotFound = errors.New("archive entry not found")
+
+// filesEqual reports whether two files exist and have identical content.
+func filesEqual(a, b string) bool {
+	da, errA := os.ReadFile(a)
+	db, errB := os.ReadFile(b)
+	return errA == nil && errB == nil && bytes.Equal(da, db)
 }
 
 func runBinaryMigrate(ctx context.Context, exePath, dataDir string) (string, error) {

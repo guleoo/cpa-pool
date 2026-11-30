@@ -221,6 +221,16 @@ export function getPlanResources(): Promise<PlanResourcesResponse> {
   return apiClient.get<PlanResourcesResponse>('/plans/resources')
 }
 
+export interface ResourceModelsResponse {
+  models: string[]
+  source: 'config' | 'credential' | 'definitions' | ''
+  error?: string
+}
+
+export function getResourceModels(resourceKey: string): Promise<ResourceModelsResponse> {
+  return apiClient.get<ResourceModelsResponse>(`/plans/resource-models?resource_key=${encodeURIComponent(resourceKey)}`)
+}
+
 export function syncPoolResources(): Promise<PoolSyncResult> {
   return apiClient.post<PoolSyncResult>('/pool/sync')
 }

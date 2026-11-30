@@ -1052,6 +1052,16 @@ func (svc *Service) handlePlans(w http.ResponseWriter, r *http.Request) error {
 		}
 		core.WriteJSON(w, http.StatusOK, res)
 		return nil
+	case "resource-models":
+		if err := core.RequireMethod(r, http.MethodGet); err != nil {
+			return err
+		}
+		res, err := svc.loadResourceModels(r.Context(), r.URL.Query().Get("resource_key"))
+		if err != nil {
+			return err
+		}
+		core.WriteJSON(w, http.StatusOK, res)
+		return nil
 	case "recalculate":
 		if err := core.RequireMethod(r, http.MethodPost); err != nil {
 			return err

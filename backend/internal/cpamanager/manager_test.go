@@ -69,6 +69,29 @@ func makeFakeCPAScript(version string) []byte {
 	return []byte("#!/bin/sh\necho 'CLIProxyAPI Version: " + version + ", Commit: deadbeef, BuiltAt: 2026-11-28T00:00:00Z'\n")
 }
 
+// makeTarGzFiles builds a tar.gz with the given name/content pairs.
+func makeTarGzFiles(t *testing.T, files ...[2]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, f := range files {
+		if err := tw.WriteHeader(&tar.Header{Name: f[0], Mode: 0o755, Size: int64(len(f[1]))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(f[1])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
 func makeTarGz(t *testing.T, name string, content []byte) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -836,8 +859,12 @@ func TestPoolUpdateRunsNewBinaryMigrateAndRollsBackOnFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tar020 := makeTarGz(t, "cpa-pool", []byte("cpa-pool-binary-0.2.0"))
-	tar030 := makeTarGz(t, "cpa-pool", []byte("cpa-pool-binary-0.3.0"))
+	pluginPath := filepath.Join(tmp, "cpa-pool-router.so")
+	if err := os.WriteFile(pluginPath, []byte("router-0.1.1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tar020 := makeTarGzFiles(t, [2]string{"cpa-pool", "cpa-pool-binary-0.2.0"}, [2]string{"cpa-pool-router.so", "router-0.2.0"})
+	tar030 := makeTarGzFiles(t, [2]string{"cpa-pool", "cpa-pool-binary-0.3.0"}, [2]string{"cpa-pool-router.so", "router-0.3.0"})
 
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -914,6 +941,12 @@ func TestPoolUpdateRunsNewBinaryMigrateAndRollsBackOnFailure(t *testing.T) {
 	if !fakeSvc.running {
 		t.Fatal("expected service restarted after successful update and migration")
 	}
+	if got, _ := os.ReadFile(pluginPath); string(got) != "router-0.2.0" {
+		t.Fatalf("bundled router plugin = %q, want router-0.2.0", got)
+	}
+	if !strings.Contains(stdout.String(), "cpa-pool cpa install plugin") {
+		t.Fatalf("expected a hint to reinstall the router plugin, output:\n%s", stdout.String())
+	}
 
 	// 2. Failed migration: must roll back binary to 0.2.0 and restart previous service.
 	migrateErr = errors.New("boom: bad migration")
@@ -927,6 +960,9 @@ func TestPoolUpdateRunsNewBinaryMigrateAndRollsBackOnFailure(t *testing.T) {
 	}
 	if !fakeSvc.running {
 		t.Fatal("expected old service restarted after migration rollback")
+	}
+	if got, _ := os.ReadFile(pluginPath); string(got) != "router-0.2.0" {
+		t.Fatalf("router plugin after migration failure = %q, want rolled back to router-0.2.0", got)
 	}
 }
 

@@ -36,16 +36,7 @@ func (a *OpenAICompatAdapter) NormalizeProvider(section string, raw map[string]a
 		status = StatusDisabled
 	}
 	providerKey := OpenAICompatibleProviderKey(name)
-	models := []string{}
-	if rawModels, ok := raw["models"].([]any); ok {
-		for _, item := range rawModels {
-			if mMap, ok := item.(map[string]any); ok {
-				if alias := mapText(mMap, "alias", "name"); alias != "" {
-					models = append(models, alias)
-				}
-			}
-		}
-	}
+	models := configuredModelAliases(raw)
 	meta := map[string]any{
 		"section":     section,
 		"base_url":    mapText(raw, "base-url", "base_url"),
@@ -176,6 +167,11 @@ func (a *APIKeyProviderAdapter) NormalizeProvider(section string, raw map[string
 		"base_url": baseURL,
 		"prefix":   prefix,
 	}
+	// Models configured on the entry (client-facing aliases); empty means the
+	// provider serves CPA's built-in models for its channel.
+	if models := configuredModelAliases(raw); len(models) > 0 {
+		meta["models"] = models
+	}
 	return PoolResource{
 		ResourceKey:    ResourceKeyForProvider(section, identity),
 		Kind:           KindProvider,
@@ -213,4 +209,19 @@ func (a *APIKeyProviderAdapter) BuildRouteTarget(res PoolResource, planID int, p
 		AuthIndex:    res.RouteAuthIndex,
 		RemainingUSD: remainingUSD,
 	}
+}
+
+// configuredModelAliases returns the client-facing names of a provider
+// entry's "models" list (alias, falling back to name).
+func configuredModelAliases(raw map[string]any) []string {
+	models := []string{}
+	rawModels, _ := raw["models"].([]any)
+	for _, item := range rawModels {
+		if mMap, ok := item.(map[string]any); ok {
+			if alias := mapText(mMap, "alias", "name"); alias != "" {
+				models = append(models, alias)
+			}
+		}
+	}
+	return models
 }
