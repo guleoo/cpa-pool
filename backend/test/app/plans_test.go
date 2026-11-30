@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -1087,5 +1088,64 @@ func TestPlanModelLimitsAndPriorityChargeOrder(t *testing.T) {
 		AllocationMode: PlanAllocationFixed, Priority: 101,
 	}); err == nil {
 		t.Fatal("priority above the maximum should be rejected")
+	}
+}
+
+func TestPlanResourceModelsEndpoint(t *testing.T) {
+	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
+	cpa := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/v0/management/auth-files/models" && r.URL.Query().Get("name") == "codex-live.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{"models": []map[string]any{{"id": "gpt-6.2-sol"}, {"id": "gpt-6.2-astra"}, {"id": "gpt-6.2-sol"}}})
+		case r.URL.Path == "/v0/management/auth-files/models":
+			_ = json.NewEncoder(w).Encode(map[string]any{"models": []any{}})
+		case r.URL.Path == "/v0/management/model-definitions/codex":
+			_ = json.NewEncoder(w).Encode(map[string]any{"channel": "codex", "models": []map[string]any{{"id": "gpt-6.2-def"}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer cpa.Close()
+
+	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true, StartBackground: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	handler := a.Routes()
+	admin := requestJSONForPricingTest(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
+		"username": "admin", "password": "admin-password", "nickname": "Admin",
+	}, nil, nil)
+	requestJSONForPricingTest(t, handler, http.MethodPut, "/api/settings", map[string]any{
+		"cliaproxy_url": cpa.URL, "management_key": "mgmt-secret",
+	}, admin, nil)
+
+	live := seedTestCodexResource(t, a, "auth-live", "codex-live.json", "live@example.com")
+	idle := seedTestCodexResource(t, a, "auth-idle", "codex-idle.json", "idle@example.com")
+	compat := a.adapters().NormalizeProvider("openai-compatibility", map[string]any{
+		"name":   "myx",
+		"models": []any{map[string]any{"name": "deepseek-v3", "alias": "ds"}, map[string]any{"name": "qwen"}},
+	})
+	if err := a.ensurePoolResourceExists(context.Background(), compat); err != nil {
+		t.Fatal(err)
+	}
+
+	type resp struct {
+		Models []string `json:"models"`
+		Source string   `json:"source"`
+	}
+	get := func(key string) resp {
+		var out resp
+		requestJSONForPricingTest(t, handler, http.MethodGet, "/api/plans/resource-models?resource_key="+url.QueryEscape(key), nil, admin, &out)
+		return out
+	}
+	if got := get(live); got.Source != "credential" || strings.Join(got.Models, ",") != "gpt-6.2-astra,gpt-6.2-sol" {
+		t.Fatalf("live credential models = %+v", got)
+	}
+	if got := get(idle); got.Source != "definitions" || strings.Join(got.Models, ",") != "gpt-6.2-def" {
+		t.Fatalf("credential without registered models should fall back to definitions: %+v", got)
+	}
+	if got := get(compat.ResourceKey); got.Source != "config" || strings.Join(got.Models, ",") != "ds,qwen" {
+		t.Fatalf("provider models = %+v", got)
 	}
 }
