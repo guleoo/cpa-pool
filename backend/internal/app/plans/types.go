@@ -79,6 +79,8 @@ type PlanRow struct {
 	AllocationMode         string          `json:"allocation_mode"`
 	RecalcIntervalMinutes  int             `json:"recalc_interval_minutes"`
 	ToleranceUSD           float64         `json:"tolerance_usd"`
+	Priority               int             `json:"priority"`
+	AllowedModels          []string        `json:"allowed_models"`
 	LastRecalcAt           *string         `json:"last_recalc_at"`
 	EffectiveWindowUSD     float64         `json:"effective_window_usd"`
 	EffectivePoolUSD       float64         `json:"effective_pool_usd"`
@@ -165,6 +167,8 @@ type planSavePayload struct {
 	AllocationMode        string            `json:"allocation_mode"`
 	RecalcIntervalMinutes int               `json:"recalc_interval_minutes"`
 	ToleranceUSD          float64           `json:"tolerance_usd"`
+	Priority              int               `json:"priority"`
+	AllowedModels         []string          `json:"allowed_models"`
 	Members               []planMemberInput `json:"members"`
 }
 
@@ -192,6 +196,8 @@ type planRecord struct {
 	AllocationMode        string
 	RecalcIntervalMinutes int
 	ToleranceUSD          float64
+	Priority              int
+	AllowedModels         modelList
 	LastRecalcAt          *time.Time
 	CreatedAt             time.Time
 	UpdatedAt             time.Time

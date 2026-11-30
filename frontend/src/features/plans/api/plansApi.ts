@@ -112,6 +112,8 @@ export interface PlanRow {
   allocation_mode: PlanAllocationMode
   recalc_interval_minutes: number
   tolerance_usd: number
+  priority: number
+  allowed_models: string[]
   last_recalc_at: string | null
   effective_window_usd: number
   effective_pool_usd: number
@@ -200,6 +202,8 @@ export interface PlanSavePayload {
   allocation_mode: PlanAllocationMode
   recalc_interval_minutes: number
   tolerance_usd: number
+  priority: number
+  allowed_models: string[]
   members: PlanMemberInput[]
 }
 

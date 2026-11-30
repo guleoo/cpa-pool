@@ -24,7 +24,6 @@ import (
 // Test shims keeping existing integration tests concise while production app.go
 // stays a thin composition root.
 
-
 type App struct {
 	*backendApp.App
 	rt       *core.Runtime
@@ -102,167 +101,224 @@ const (
 	legacyDBFileName  = core.LegacyDBFileName
 )
 
-func resolveRuntimePaths() (RuntimePaths, error)                                       { return core.ResolveRuntimePaths() }
-func openRuntimeDB(paths RuntimePaths, readOnly bool) (*sql.DB, error)                 { return core.OpenRuntimeDB(paths, readOnly) }
-func checkDatabaseReady(ctx context.Context, db *sql.DB, dbPath string) (StartupCheck, error) { return core.CheckDatabaseReady(ctx, db, dbPath) }
-func currentMigrationVersion(ctx context.Context, db *sql.DB) (int64, error)           { return core.CurrentMigrationVersion(ctx, db) }
-func columnExists(ctx context.Context, db *sql.DB, table, column string) (bool, error) { return core.ColumnExists(ctx, db, table, column) }
-func requireSchemaShape(ctx context.Context, db *sql.DB) error                         { return core.RequireSchemaShape(ctx, db) }
+func resolveRuntimePaths() (RuntimePaths, error) { return core.ResolveRuntimePaths() }
+func openRuntimeDB(paths RuntimePaths, readOnly bool) (*sql.DB, error) {
+	return core.OpenRuntimeDB(paths, readOnly)
+}
+func checkDatabaseReady(ctx context.Context, db *sql.DB, dbPath string) (StartupCheck, error) {
+	return core.CheckDatabaseReady(ctx, db, dbPath)
+}
+func currentMigrationVersion(ctx context.Context, db *sql.DB) (int64, error) {
+	return core.CurrentMigrationVersion(ctx, db)
+}
+func columnExists(ctx context.Context, db *sql.DB, table, column string) (bool, error) {
+	return core.ColumnExists(ctx, db, table, column)
+}
+func requireSchemaShape(ctx context.Context, db *sql.DB) error {
+	return core.RequireSchemaShape(ctx, db)
+}
 
 var appTimeLocation = core.TimeLocation
 
 type (
-	AppError                  = core.AppError
-	AuthUser                  = core.AuthUser
-	CollectorConfig           = core.CollectorConfig
-	LiteLLMProxyConfig        = core.LiteLLMProxyConfig
-	AppConfig                 = core.AppConfig
-	ModelPrice                = pricing.ModelPrice
-	modelPricePayload         = pricing.ModelPricePayload
-	ModelPriceCatalogItem     = pricing.ModelPriceCatalogItem
-	ModelPriceCatalogResponse = pricing.ModelPriceCatalogResponse
-	providerRecord            = providers.Record
-	providerRow               = providers.Row
-	providerProbePayload      = providers.ProbePayload
-	credentialItem            = credentials.Item
-	credentialStats           = credentials.Stats
-	CredentialTarget          = credentials.Target
-	credentialUsageCoverage   = credentials.UsageCoverage
-	UsageFilters              = usage.UsageFilters
-	UsageRecord               = core.UsageRecord
-	CollectorRunner           = usage.CollectorRunner
-	usageRedactionOptions     = usage.RedactionOptions
-	UserRecord                = core.UserRecord
-	AvailableModelsResponse   = core.AvailableModelsResponse
-	UserAPIKey                = users.UserAPIKey
-	UserApiKeySummary         = users.UserApiKeySummary
-	APIKeyQuotaStatus         = users.APIKeyQuotaStatus
-	apiKeyPayload             = users.APIKeyPayload
-	userAPIKeyBindPayload     = users.UserAPIKeyBindPayload
-	userUsageSummary          = users.UserUsageSummary
-	unboundAPIKeySummary      = users.UnboundAPIKeySummary
-	unboundAPIKeyBindPayload  = users.UnboundAPIKeyBindPayload
-	PlanRow                   = plans.PlanRow
-	CurrentUserPlansResponse  = plans.CurrentUserPlansResponse
-	PoolResourceWindow        = plans.PoolResourceWindow
-	RouterRulesSnapshot       = plans.RouterRulesSnapshot
-	RouterSyncStatusView      = plans.RouterSyncStatusView
-	planMemberInput           = plans.PlanMemberInput
-	planSavePayload           = plans.PlanSavePayload
-	routerSyncUpdatePayload   = plans.RouterSyncUpdatePayload
-	InspectionRow             = inspection.InspectionRow
-	AccountInspectionRunner   = inspection.AccountInspectionRunner
-	modelRequestTestResponse  = auth.ModelRequestTestResponse
-	credentialUsageMatcher    = credentials.UsageMatcher
+	AppError                   = core.AppError
+	AuthUser                   = core.AuthUser
+	CollectorConfig            = core.CollectorConfig
+	LiteLLMProxyConfig         = core.LiteLLMProxyConfig
+	AppConfig                  = core.AppConfig
+	ModelPrice                 = pricing.ModelPrice
+	modelPricePayload          = pricing.ModelPricePayload
+	ModelPriceCatalogItem      = pricing.ModelPriceCatalogItem
+	ModelPriceCatalogResponse  = pricing.ModelPriceCatalogResponse
+	providerRecord             = providers.Record
+	providerRow                = providers.Row
+	providerProbePayload       = providers.ProbePayload
+	credentialItem             = credentials.Item
+	credentialStats            = credentials.Stats
+	CredentialTarget           = credentials.Target
+	credentialUsageCoverage    = credentials.UsageCoverage
+	UsageFilters               = usage.UsageFilters
+	UsageRecord                = core.UsageRecord
+	CollectorRunner            = usage.CollectorRunner
+	usageRedactionOptions      = usage.RedactionOptions
+	UserRecord                 = core.UserRecord
+	AvailableModelsResponse    = core.AvailableModelsResponse
+	UserAPIKey                 = users.UserAPIKey
+	UserApiKeySummary          = users.UserApiKeySummary
+	APIKeyQuotaStatus          = users.APIKeyQuotaStatus
+	apiKeyPayload              = users.APIKeyPayload
+	userAPIKeyBindPayload      = users.UserAPIKeyBindPayload
+	userUsageSummary           = users.UserUsageSummary
+	unboundAPIKeySummary       = users.UnboundAPIKeySummary
+	unboundAPIKeyBindPayload   = users.UnboundAPIKeyBindPayload
+	PlanRow                    = plans.PlanRow
+	CurrentUserPlansResponse   = plans.CurrentUserPlansResponse
+	PoolResourceWindow         = plans.PoolResourceWindow
+	RouterRulesSnapshot        = plans.RouterRulesSnapshot
+	RouterSyncStatusView       = plans.RouterSyncStatusView
+	planMemberInput            = plans.PlanMemberInput
+	planSavePayload            = plans.PlanSavePayload
+	routerSyncUpdatePayload    = plans.RouterSyncUpdatePayload
+	InspectionRow              = inspection.InspectionRow
+	AccountInspectionRunner    = inspection.AccountInspectionRunner
+	modelRequestTestResponse   = auth.ModelRequestTestResponse
+	credentialUsageMatcher     = credentials.UsageMatcher
 	credentialUsageAccumulator = credentials.UsageAccumulator
 	archivedCredentialIdentity = credentials.ArchivedIdentity
-	userInfo                  = usage.UserInfo
+	userInfo                   = usage.UserInfo
 )
 
 const (
-	PlanBudgetWindowForecast = plans.PlanBudgetWindowForecast
-	PlanBudgetFixed          = plans.PlanBudgetFixed
-	PlanWindowNone           = plans.PlanWindowNone
-	PlanWindow5h             = plans.PlanWindow5h
-	PlanWindowWeekly         = plans.PlanWindowWeekly
-	PlanWindowMonthly        = plans.PlanWindowMonthly
-	PlanCycleFixedCycle      = plans.PlanCycleFixedCycle
-	PlanCycleFollowResource  = plans.PlanCycleFollowResource
-	PlanAllocationPercent    = plans.PlanAllocationPercent
-	PlanAllocationFixed      = plans.PlanAllocationFixed
-	planMaxLogs              = plans.PlanMaxLogs
+	PlanBudgetWindowForecast  = plans.PlanBudgetWindowForecast
+	PlanBudgetFixed           = plans.PlanBudgetFixed
+	PlanWindowNone            = plans.PlanWindowNone
+	PlanWindow5h              = plans.PlanWindow5h
+	PlanWindowWeekly          = plans.PlanWindowWeekly
+	PlanWindowMonthly         = plans.PlanWindowMonthly
+	PlanCycleFixedCycle       = plans.PlanCycleFixedCycle
+	PlanCycleNeverExpires     = plans.PlanCycleNeverExpires
+	PlanCycleFollowResource   = plans.PlanCycleFollowResource
+	PlanAllocationPercent     = plans.PlanAllocationPercent
+	PlanAllocationFixed       = plans.PlanAllocationFixed
+	planMaxLogs               = plans.PlanMaxLogs
 	planFiveHourPeriodSeconds = plans.PlanFiveHourPeriodSeconds
 )
 
-func (a *App) invalidateConfigCache()                         { a.runtime().InvalidateConfigCache() }
+func (a *App) invalidateConfigCache()                            { a.runtime().InvalidateConfigCache() }
 func (a *App) loadConfig(ctx context.Context) (AppConfig, error) { return a.runtime().LoadConfig(ctx) }
-func (a *App) saveConfig(ctx context.Context, cfg AppConfig) error { return a.runtime().SaveConfig(ctx, cfg) }
-func (a *App) runMigrations(ctx context.Context) error        { return a.runtime().RunMigrations(ctx) }
+func (a *App) saveConfig(ctx context.Context, cfg AppConfig) error {
+	return a.runtime().SaveConfig(ctx, cfg)
+}
+func (a *App) runMigrations(ctx context.Context) error { return a.runtime().RunMigrations(ctx) }
 func (a *App) cpaManagementRequest(ctx context.Context, method, path string, query url.Values, body any) (*http.Response, []byte, error) {
 	return a.runtime().CPAManagementRequest(ctx, method, path, query, body)
 }
-func apiJSONValue(value any) any { return core.APIJSONValue(value) }
-func writeJSON(w http.ResponseWriter, status int, value any)     { core.WriteJSON(w, status, value) }
-func dbTime(t time.Time) string                                  { return core.DBTime(t) }
-func apiDateTime(t time.Time) string                             { return core.APIDateTime(t) }
-func parseDBTime(value string) (time.Time, bool)                 { return core.ParseDBTime(value) }
-func parseInputTime(value string) (time.Time, bool)              { return core.ParseInputTime(value) }
-func nullableString(value sql.NullString) *string                { return core.NullableString(value) }
-func createSalt() (string, error)                                { return core.CreateSalt() }
-func hashPassword(password, salt string) string                  { return core.HashPassword(password, salt) }
-func hashAPIKey(apiKey string) string                            { return core.HashAPIKey(apiKey) }
-func maskSecret(value *string) string                            { return core.MaskSecret(value) }
-func setSessionCookie(w http.ResponseWriter, userID int, secret string) error { return core.SetSessionCookie(w, userID, secret) }
-func mathRound(value float64, places int) float64                { return core.MathRound(value, places) }
-func detectRepoRootFrom(cwd, executablePath string) (string, error) { return core.DetectRepoRootFrom(cwd, executablePath) }
-func defaultConfig() (AppConfig, error)                          { return core.DefaultConfig() }
-func providerIdentity(kind string, record providerRecord) string            { return providers.Identity(kind, record) }
-func providerProbeRequest(kind string, p providerProbePayload) (map[string]any, error) { return providers.ProbeRequest(kind, p) }
+func apiJSONValue(value any) any                             { return core.APIJSONValue(value) }
+func writeJSON(w http.ResponseWriter, status int, value any) { core.WriteJSON(w, status, value) }
+func dbTime(t time.Time) string                              { return core.DBTime(t) }
+func apiDateTime(t time.Time) string                         { return core.APIDateTime(t) }
+func parseDBTime(value string) (time.Time, bool)             { return core.ParseDBTime(value) }
+func parseInputTime(value string) (time.Time, bool)          { return core.ParseInputTime(value) }
+func nullableString(value sql.NullString) *string            { return core.NullableString(value) }
+func createSalt() (string, error)                            { return core.CreateSalt() }
+func hashPassword(password, salt string) string              { return core.HashPassword(password, salt) }
+func hashAPIKey(apiKey string) string                        { return core.HashAPIKey(apiKey) }
+func maskSecret(value *string) string                        { return core.MaskSecret(value) }
+func setSessionCookie(w http.ResponseWriter, userID int, secret string) error {
+	return core.SetSessionCookie(w, userID, secret)
+}
+func mathRound(value float64, places int) float64 { return core.MathRound(value, places) }
+func detectRepoRootFrom(cwd, executablePath string) (string, error) {
+	return core.DetectRepoRootFrom(cwd, executablePath)
+}
+func defaultConfig() (AppConfig, error) { return core.DefaultConfig() }
+func providerIdentity(kind string, record providerRecord) string {
+	return providers.Identity(kind, record)
+}
+func providerProbeRequest(kind string, p providerProbePayload) (map[string]any, error) {
+	return providers.ProbeRequest(kind, p)
+}
+
 const (
 	modelBillingUnitToken   = pricing.ModelBillingUnitToken
 	modelCatalogConcurrency = pricing.ModelCatalogConcurrency
 )
+
 type (
 	modelCatalogAPIKey         = pricing.CatalogAPIKey
 	modelCatalogListResult     = pricing.ModelCatalogListResult
 	modelPriceSyncUnsupported  = pricing.SyncUnsupported
 	modelPriceSyncCandidateSet = pricing.SyncCandidateSet
 )
-func (a *App) getPrice(ctx context.Context, id int) (ModelPrice, error)                 { return a.Pricing().GetPrice(ctx, id) }
-func (a *App) modelCatalogAPIKeys(ctx context.Context) ([]modelCatalogAPIKey, error)    { return a.Pricing().ModelCatalogAPIKeys(ctx) }
+
+func (a *App) getPrice(ctx context.Context, id int) (ModelPrice, error) {
+	return a.Pricing().GetPrice(ctx, id)
+}
+func (a *App) modelCatalogAPIKeys(ctx context.Context) ([]modelCatalogAPIKey, error) {
+	return a.Pricing().ModelCatalogAPIKeys(ctx)
+}
 func fetchModelCatalogLists(ctx context.Context, cfg AppConfig, bindings []modelCatalogAPIKey) []modelCatalogListResult {
 	svc := pricing.NewService(nil, pricing.Deps{FetchAvailableModelItems: users.FetchAvailableModelItems})
 	return svc.FetchModelCatalogLists(ctx, cfg, bindings)
 }
-func (a *App) listPrices(ctx context.Context) ([]ModelPrice, error)                      { return a.Pricing().ListPrices(ctx) }
-func (a *App) priceMap(ctx context.Context) (map[[2]string]ModelPrice, error)            { return a.Pricing().PriceMap(ctx) }
-func (a *App) createPrice(ctx context.Context, payload modelPricePayload) (ModelPrice, error) { return a.Pricing().CreatePrice(ctx, payload) }
-func (a *App) updatePrice(ctx context.Context, id int, payload modelPricePayload) (ModelPrice, error) { return a.Pricing().UpdatePrice(ctx, id, payload) }
-func (a *App) deletePrice(ctx context.Context, id int) error                             { return a.Pricing().DeletePrice(ctx, id) }
+func (a *App) listPrices(ctx context.Context) ([]ModelPrice, error) {
+	return a.Pricing().ListPrices(ctx)
+}
+func (a *App) priceMap(ctx context.Context) (map[[2]string]ModelPrice, error) {
+	return a.Pricing().PriceMap(ctx)
+}
+func (a *App) createPrice(ctx context.Context, payload modelPricePayload) (ModelPrice, error) {
+	return a.Pricing().CreatePrice(ctx, payload)
+}
+func (a *App) updatePrice(ctx context.Context, id int, payload modelPricePayload) (ModelPrice, error) {
+	return a.Pricing().UpdatePrice(ctx, id, payload)
+}
+func (a *App) deletePrice(ctx context.Context, id int) error { return a.Pricing().DeletePrice(ctx, id) }
 func (a *App) syncCurrentModelPrices(ctx context.Context, sources []pricecatalog.Source) (map[string]any, error) {
 	return a.Pricing().SyncCurrentModelPrices(ctx, sources)
 }
 func (a *App) applySyncedModelPrices(ctx context.Context, items []ModelPriceCatalogItem, result pricecatalog.Result) (map[string]any, error) {
 	return a.Pricing().ApplySyncedModelPrices(ctx, items, result)
 }
-func modelPriceReadyForBilling(price *ModelPrice) bool                 { return pricing.ModelPriceReadyForBilling(price) }
-func normalizeLiteLLMProxyURL(value string) (string, error)            { return pricing.NormalizeLiteLLMProxyURL(value) }
-func priceKey(provider, model string) [2]string                                          { return pricing.PriceKey(provider, model) }
-func pricesByKey(prices []ModelPrice) map[[2]string]ModelPrice                           { return pricing.PricesByKey(prices) }
-func recordCost(record UsageRecord, prices map[[2]string]ModelPrice) (float64, bool)     { return pricing.RecordCost(record, prices) }
-func effectiveModelPrice(base ModelPrice, r UsageRecord) (ModelPrice, string)            { return pricing.EffectiveModelPrice(base, r) }
-func usageServiceTier(raw string, provider, auth *string) *string                        { return pricing.UsageServiceTier(raw, provider, auth) }
-func usagePricingProjectionSQL() string                                                  { return pricing.UsagePricingProjectionSQL() }
-func usageAggregateInputTokens(record UsageRecord) int                                   { return pricing.UsageAggregateInputTokens(record) }
-func usageAggregateTotalTokens(record UsageRecord) int                                   { return pricing.UsageAggregateTotalTokens(record) }
-func nonNegativeTokens(tokens int) int                                                   { return pricing.NonNegativeTokens(tokens) }
+func modelPriceReadyForBilling(price *ModelPrice) bool {
+	return pricing.ModelPriceReadyForBilling(price)
+}
+func normalizeLiteLLMProxyURL(value string) (string, error) {
+	return pricing.NormalizeLiteLLMProxyURL(value)
+}
+func priceKey(provider, model string) [2]string                { return pricing.PriceKey(provider, model) }
+func pricesByKey(prices []ModelPrice) map[[2]string]ModelPrice { return pricing.PricesByKey(prices) }
+func recordCost(record UsageRecord, prices map[[2]string]ModelPrice) (float64, bool) {
+	return pricing.RecordCost(record, prices)
+}
+func effectiveModelPrice(base ModelPrice, r UsageRecord) (ModelPrice, string) {
+	return pricing.EffectiveModelPrice(base, r)
+}
+func usageServiceTier(raw string, provider, auth *string) *string {
+	return pricing.UsageServiceTier(raw, provider, auth)
+}
+func usagePricingProjectionSQL() string { return pricing.UsagePricingProjectionSQL() }
+func usageAggregateInputTokens(record UsageRecord) int {
+	return pricing.UsageAggregateInputTokens(record)
+}
+func usageAggregateTotalTokens(record UsageRecord) int {
+	return pricing.UsageAggregateTotalTokens(record)
+}
+func nonNegativeTokens(tokens int) int { return pricing.NonNegativeTokens(tokens) }
 func liteLLMHTTPClient(timeout time.Duration, proxyCfg LiteLLMProxyConfig) (*http.Client, error) {
 	return pricing.LiteLLMHTTPClient(timeout, proxyCfg)
 }
+
 type (
-	collectorState           = auth.CollectorState
-	modelRequestTestPayload  = auth.ModelRequestTestPayload
+	collectorState          = auth.CollectorState
+	modelRequestTestPayload = auth.ModelRequestTestPayload
 )
+
 const (
 	modelRequestEndpointChatCompletions = auth.ModelRequestEndpointChatCompletions
 	modelRequestEndpointResponses       = auth.ModelRequestEndpointResponses
 	modelRequestEndpointClaudeMessages  = auth.ModelRequestEndpointClaudeMessages
 )
-func (a *App) collectorState(ctx context.Context) (collectorState, error) { return a.Auth().CollectorState(ctx) }
+
+func (a *App) collectorState(ctx context.Context) (collectorState, error) {
+	return a.Auth().CollectorState(ctx)
+}
 func (a *App) testCurrentUserModelRequest(ctx context.Context, user *AuthUser, payload modelRequestTestPayload) (modelRequestTestResponse, error) {
 	return a.Auth().TestCurrentUserModelRequest(ctx, user, payload)
 }
-func modelRequestEndpointPath(endpoint string) string                  { return auth.ModelRequestEndpointPath(endpoint) }
+func modelRequestEndpointPath(endpoint string) string { return auth.ModelRequestEndpointPath(endpoint) }
 func parseModelRequestTestResponse(endpoint string, payload []byte) (string, map[string]any, error) {
 	return auth.ParseModelRequestTestResponse(endpoint, payload)
 }
-func (a *App) gateway() pool.CPAGateway                                { return a.runtime().Gateway() }
-func (a *App) adapters() *pool.AdapterRegistry                         { return a.runtime().Adapters() }
+func (a *App) gateway() pool.CPAGateway        { return a.runtime().Gateway() }
+func (a *App) adapters() *pool.AdapterRegistry { return a.runtime().Adapters() }
 func (a *App) credentialWindowUsage(ctx context.Context, item credentialItem, windows []map[string]any, observed time.Time) error {
 	return a.Credentials().WindowUsage(ctx, item, windows, observed)
 }
-func credentialIdentity(m map[string]any) CredentialTarget                    { return credentials.Identity(m) }
-func credentialSubscriptionPlan(m map[string]any, provider string) string     { return credentials.SubscriptionPlan(m, provider) }
+func credentialIdentity(m map[string]any) CredentialTarget { return credentials.Identity(m) }
+func credentialSubscriptionPlan(m map[string]any, provider string) string {
+	return credentials.SubscriptionPlan(m, provider)
+}
 func credentialTokenSubscriptionUntil(m map[string]any, provider string) *string {
 	return credentials.TokenSubscriptionUntil(m, provider)
 }
@@ -272,11 +328,14 @@ func credentialQuotaWindows(value any, provider string, out *[]map[string]any) {
 func archiveCredentialUsage(ctx context.Context, tx *sql.Tx, records []UsageRecord, prices map[[2]string]ModelPrice) error {
 	return credentials.ArchiveUsage(ctx, tx, records, prices)
 }
+
 type (
-	credentialModelsPayload    = credentials.ModelsPayload
-	credentialWindowRange      = credentials.WindowRange
+	credentialModelsPayload = credentials.ModelsPayload
+	credentialWindowRange   = credentials.WindowRange
 )
+
 const credentialResetCreditsURL = credentials.ResetCreditsURL
+
 func (a *App) credentialModels(ctx context.Context, item credentialItem) (any, error) {
 	return a.Credentials().Models(ctx, item)
 }
@@ -292,12 +351,22 @@ func (a *App) accumulateCredentialDetails(ctx context.Context, items []credentia
 func (a *App) loadCredentialRecent(ctx context.Context, items []credentialItem, matcher *credentialUsageMatcher, where string, args []any, detailCounts []int) error {
 	return a.Credentials().LoadRecent(ctx, items, matcher, where, args, detailCounts)
 }
-func credentialSubscriptionTime(value any) *string                  { return credentials.SubscriptionTime(value) }
-func credentialLiveSubscription(raw any, provider string) (*string, *string) { return credentials.LiveSubscription(raw, provider) }
-func credentialCreditsBalance(raw any, provider string) *float64    { return credentials.CreditsBalance(raw, provider) }
-func newCredentialUsageMatcher(items []credentialItem) *credentialUsageMatcher { return credentials.NewUsageMatcher(items) }
-func newCredentialUsageAccumulator(items []credentialItem) *credentialUsageAccumulator { return credentials.NewUsageAccumulator(items) }
-func observedCredentialIdentity(record UsageRecord) archivedCredentialIdentity { return credentials.ObservedIdentity(record) }
+func credentialSubscriptionTime(value any) *string { return credentials.SubscriptionTime(value) }
+func credentialLiveSubscription(raw any, provider string) (*string, *string) {
+	return credentials.LiveSubscription(raw, provider)
+}
+func credentialCreditsBalance(raw any, provider string) *float64 {
+	return credentials.CreditsBalance(raw, provider)
+}
+func newCredentialUsageMatcher(items []credentialItem) *credentialUsageMatcher {
+	return credentials.NewUsageMatcher(items)
+}
+func newCredentialUsageAccumulator(items []credentialItem) *credentialUsageAccumulator {
+	return credentials.NewUsageAccumulator(items)
+}
+func observedCredentialIdentity(record UsageRecord) archivedCredentialIdentity {
+	return credentials.ObservedIdentity(record)
+}
 func credentialWindowScope(item credentialItem, path string, window map[string]any) map[string]any {
 	return credentials.WindowScope(item, path, window)
 }
@@ -340,14 +409,18 @@ func (a *App) usageOptionsResponse(ctx context.Context, user *AuthUser, filters 
 func (a *App) normalizeSnapshotFilters(ctx context.Context, filters UsageFilters) (UsageFilters, error) {
 	return a.Usage().NormalizeSnapshotFilters(ctx, filters)
 }
-func snapshotCutoff(now time.Time, days int) time.Time           { return usage.SnapshotCutoff(now, days) }
-func snapshotDueDay(now time.Time, hhmm string) (string, error)  { return usage.SnapshotDueDay(now, hhmm) }
+func snapshotCutoff(now time.Time, days int) time.Time { return usage.SnapshotCutoff(now, days) }
+func snapshotDueDay(now time.Time, hhmm string) (string, error) {
+	return usage.SnapshotDueDay(now, hhmm)
+}
+
 type (
-	snapshotBucket      = usage.SnapshotBucket
-	snapshotCharge      = usage.SnapshotCharge
+	snapshotBucket = usage.SnapshotBucket
+	snapshotCharge = usage.SnapshotCharge
 )
-func snapshotMidnight(now time.Time) time.Time                { return usage.SnapshotMidnight(now) }
-func newPendingUsageAttempts() *usage.PendingUsageAttempts    { return usage.NewPendingUsageAttempts() }
+
+func snapshotMidnight(now time.Time) time.Time             { return usage.SnapshotMidnight(now) }
+func newPendingUsageAttempts() *usage.PendingUsageAttempts { return usage.NewPendingUsageAttempts() }
 func listItemFromRecord(record UsageRecord, users map[string]userInfo, prices map[[2]string]ModelPrice, redaction usageRedactionOptions) map[string]any {
 	return usage.ListItemFromRecord(record, users, prices, redaction)
 }
@@ -363,11 +436,13 @@ func rankingFromRecords(records []UsageRecord, prices map[[2]string]ModelPrice, 
 func distributionsFromRecords(records []UsageRecord, prices map[[2]string]ModelPrice) map[string]any {
 	return usage.DistributionsFromRecords(records, prices)
 }
-func defaultTodayRange() (time.Time, time.Time)          { return usage.DefaultTodayRange() }
-func usageRecordCount(r UsageRecord) int                 { return usage.RecordCount(r) }
+func defaultTodayRange() (time.Time, time.Time)                { return usage.DefaultTodayRange() }
+func usageRecordCount(r UsageRecord) int                       { return usage.RecordCount(r) }
 func normalizeUsage(raw []byte) (usage.NormalizedUsage, error) { return usage.NormalizeUsage(raw) }
-func NewCollectorRunner(a *App) *CollectorRunner         { return usage.NewCollectorRunner(a.Usage()) }
-func (a *App) getUser(ctx context.Context, id int) (UserRecord, error)  { return a.Users().GetUser(ctx, id) }
+func NewCollectorRunner(a *App) *CollectorRunner               { return usage.NewCollectorRunner(a.Usage()) }
+func (a *App) getUser(ctx context.Context, id int) (UserRecord, error) {
+	return a.Users().GetUser(ctx, id)
+}
 func (a *App) userByUsername(ctx context.Context, username string) (UserRecord, error) {
 	return a.Users().UserByUsername(ctx, username)
 }
@@ -380,8 +455,12 @@ func (a *App) apiKeyQuotaStatus(ctx context.Context, hash string) (APIKeyQuotaSt
 func (a *App) updateAPIKeyQuota(ctx context.Context, userID int, hash string, limit *float64) (UserApiKeySummary, error) {
 	return a.Users().UpdateAPIKeyQuota(ctx, userID, hash, limit)
 }
-func (a *App) recoverQuotaCharges(ctx context.Context) error            { return a.Users().RecoverQuotaCharges(ctx) }
-func (a *App) syncAPIKeyQuotas(ctx context.Context, onlyID string) error { return a.Users().SyncAPIKeyQuotas(ctx, onlyID) }
+func (a *App) recoverQuotaCharges(ctx context.Context) error {
+	return a.Users().RecoverQuotaCharges(ctx)
+}
+func (a *App) syncAPIKeyQuotas(ctx context.Context, onlyID string) error {
+	return a.Users().SyncAPIKeyQuotas(ctx, onlyID)
+}
 func (a *App) createAPIKeyForUser(ctx context.Context, userID int, username string, payload apiKeyPayload) (UserApiKeySummary, error) {
 	return a.Users().CreateAPIKeyForUser(ctx, userID, username, payload)
 }
@@ -394,8 +473,8 @@ func (a *App) deleteCurrentUserAPIKey(ctx context.Context, user *AuthUser, apiKe
 func (a *App) bindUserAPIKey(ctx context.Context, userID int, payload userAPIKeyBindPayload) (UserApiKeySummary, error) {
 	return a.Users().BindUserAPIKey(ctx, userID, payload)
 }
-func (a *App) disableUser(ctx context.Context, id int) error            { return a.Users().DisableUser(ctx, id) }
-func (a *App) enableUser(ctx context.Context, id int) error             { return a.Users().EnableUser(ctx, id) }
+func (a *App) disableUser(ctx context.Context, id int) error { return a.Users().DisableUser(ctx, id) }
+func (a *App) enableUser(ctx context.Context, id int) error  { return a.Users().EnableUser(ctx, id) }
 func (a *App) availableModelsForUser(ctx context.Context, userID int) (AvailableModelsResponse, error) {
 	return a.Users().AvailableModelsForUser(ctx, userID)
 }
@@ -414,11 +493,15 @@ func (a *App) deleteUnboundAPIKey(ctx context.Context, hash string) error {
 func (a *App) bindUnboundAPIKey(ctx context.Context, hash string, payload unboundAPIKeyBindPayload) error {
 	return a.Users().BindUnboundAPIKey(ctx, hash, payload)
 }
-func sameUnboundRemoteKeys(left, right []string) bool                   { return users.SameUnboundRemoteKeys(left, right) }
+func sameUnboundRemoteKeys(left, right []string) bool {
+	return users.SameUnboundRemoteKeys(left, right)
+}
+
 const (
 	generatedAPIKeyPrefix = users.GeneratedAPIKeyPrefix
 	generatedAPIKeyLength = users.GeneratedAPIKeyLength
 )
+
 func (a *App) userUsageSummaries(ctx context.Context) (map[string]userUsageSummary, error) {
 	return a.Users().UserUsageSummaries(ctx)
 }

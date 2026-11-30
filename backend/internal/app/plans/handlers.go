@@ -107,6 +107,8 @@ func buildPlanRow(
 		AllocationMode:         plan.AllocationMode,
 		RecalcIntervalMinutes:  plan.RecalcIntervalMinutes,
 		ToleranceUSD:           core.MathRound(plan.ToleranceUSD, 2),
+		Priority:               plan.Priority,
+		AllowedModels:          plan.AllowedModels.Slice(),
 		LastRecalcAt:           core.APIDateTimePtr(plan.LastRecalcAt),
 		EffectiveWindowUSD:     core.MathRound(windowUSD, 2),
 		EffectivePoolUSD:       core.MathRound(poolUSD, 2),
@@ -298,7 +300,7 @@ func (svc *Service) currentUserPlansSummary(ctx context.Context, userID int) (Cu
 		       p.budget_mode, p.window_key, p.baseline_usd, p.cycle_mode, p.cycle_duration_seconds,
 		       CAST(p.starts_at AS TEXT), CAST(p.ends_at AS TEXT),
 		       p.current_cycle_key, CAST(p.current_cycle_start_at AS TEXT), CAST(p.current_cycle_end_at AS TEXT),
-		       p.allocation_mode, p.recalc_interval_minutes, p.tolerance_usd,
+		       p.allocation_mode, p.recalc_interval_minutes, p.tolerance_usd, p.priority, p.allowed_models_json,
 		       CAST(p.last_recalc_at AS TEXT), CAST(p.created_at AS TEXT), CAST(p.updated_at AS TEXT),
 		       pm.id, pm.share_percent, pm.fixed_balance_usd, pm.allocated_usd, pm.used_usd,
 		       pm.cycle_key, pm.exhausted, CAST(pm.updated_at AS TEXT)
@@ -329,7 +331,7 @@ func (svc *Service) currentUserPlansSummary(ctx context.Context, userID int) (Cu
 			&p.BudgetMode, &p.WindowKey, &p.BaselineUSD, &p.CycleMode, &p.CycleDurationSeconds,
 			&startsAt, &endsAt,
 			&p.CurrentCycleKey, &curStart, &curEnd,
-			&p.AllocationMode, &p.RecalcIntervalMinutes, &p.ToleranceUSD,
+			&p.AllocationMode, &p.RecalcIntervalMinutes, &p.ToleranceUSD, &p.Priority, &p.AllowedModels,
 			&lastRecalc, &createdAt, &updatedAt,
 			&m.ID, &m.SharePercent, &m.FixedBalanceUSD, &m.AllocatedUSD, &m.UsedUSD,
 			&m.CycleKey, &m.Exhausted, &mUpdatedAt,
@@ -500,6 +502,13 @@ func (svc *Service) validateAndNormalizePlanPayload(ctx context.Context, editing
 	if math.IsNaN(tolerance) || math.IsInf(tolerance, 0) || tolerance < 0 {
 		return planRecord{}, nil, core.ValidationError("金额容差不能为负数")
 	}
+	if p.Priority < planMinPriority || p.Priority > planMaxPriority {
+		return planRecord{}, nil, core.ValidationError(fmt.Sprintf("优先级必须在 %d 到 %d 之间", planMinPriority, planMaxPriority))
+	}
+	allowedModels, err := cleanAllowedModels(p.AllowedModels)
+	if err != nil {
+		return planRecord{}, nil, err
+	}
 	startsAt, err := parseOptionalPlanTime(p.StartsAt)
 	if err != nil {
 		return planRecord{}, nil, err
@@ -632,6 +641,8 @@ func (svc *Service) validateAndNormalizePlanPayload(ctx context.Context, editing
 		AllocationMode:        allocMode,
 		RecalcIntervalMinutes: recalcMin,
 		ToleranceUSD:          core.MathRound(tolerance, 4),
+		Priority:              p.Priority,
+		AllowedModels:         allowedModels,
 	}
 
 	seenUsers := map[int]struct{}{}
@@ -732,15 +743,15 @@ func (svc *Service) createPlan(ctx context.Context, payload planSavePayload) (Pl
 			resource_key, resource_kind, resource_provider, resource_label, resource_share_percent,
 			budget_mode, window_key, baseline_usd, cycle_mode, cycle_duration_seconds,
 			starts_at, ends_at, current_cycle_key, current_cycle_start_at, current_cycle_end_at,
-			allocation_mode, recalc_interval_minutes, tolerance_usd,
+			allocation_mode, recalc_interval_minutes, tolerance_usd, priority, allowed_models_json,
 			last_recalc_at, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		rec.PlanID, rec.Name, rec.Description, rec.Enabled,
 		rec.ResourceKey, rec.ResourceKind, rec.ResourceProvider, rec.ResourceLabel, rec.ResourceSharePercent,
 		rec.BudgetMode, rec.WindowKey, rec.BaselineUSD, rec.CycleMode, rec.CycleDurationSeconds,
 		core.DBTimePtr(rec.StartsAt), core.DBTimePtr(rec.EndsAt), cycleKey, core.DBTime(cycleStart), core.DBTimePtr(cycleEndPointer(cycleEnd)),
-		rec.AllocationMode, rec.RecalcIntervalMinutes, rec.ToleranceUSD,
+		rec.AllocationMode, rec.RecalcIntervalMinutes, rec.ToleranceUSD, rec.Priority, rec.AllowedModels,
 		nowStr, nowStr, nowStr,
 	)
 	if err != nil {
@@ -860,7 +871,7 @@ func (svc *Service) updatePlan(ctx context.Context, planID int, payload planSave
 		    resource_key = ?, resource_kind = ?, resource_provider = ?, resource_label = ?, resource_share_percent = ?,
 		    budget_mode = ?, window_key = ?, baseline_usd = ?, cycle_mode = ?, cycle_duration_seconds = ?,
 		    starts_at = ?, ends_at = ?, current_cycle_key = ?, current_cycle_start_at = ?, current_cycle_end_at = ?,
-		    allocation_mode = ?, recalc_interval_minutes = ?, tolerance_usd = ?,
+		    allocation_mode = ?, recalc_interval_minutes = ?, tolerance_usd = ?, priority = ?, allowed_models_json = ?,
 		    last_recalc_at = ?, updated_at = ?
 		WHERE id = ?
 	`,
@@ -868,7 +879,7 @@ func (svc *Service) updatePlan(ctx context.Context, planID int, payload planSave
 		rec.ResourceKey, rec.ResourceKind, rec.ResourceProvider, rec.ResourceLabel, rec.ResourceSharePercent,
 		rec.BudgetMode, rec.WindowKey, rec.BaselineUSD, rec.CycleMode, rec.CycleDurationSeconds,
 		core.DBTimePtr(rec.StartsAt), core.DBTimePtr(rec.EndsAt), cycleKey, core.DBTime(cycleStart), core.DBTimePtr(cycleEndPointer(cycleEnd)),
-		rec.AllocationMode, rec.RecalcIntervalMinutes, rec.ToleranceUSD,
+		rec.AllocationMode, rec.RecalcIntervalMinutes, rec.ToleranceUSD, rec.Priority, rec.AllowedModels,
 		nowStr, nowStr, planID,
 	); err != nil {
 		svc.rt.UsageMu.Unlock()

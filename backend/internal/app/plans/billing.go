@@ -405,7 +405,7 @@ const planSelectColumns = `
 	budget_mode, window_key, baseline_usd, cycle_mode, cycle_duration_seconds,
 	CAST(starts_at AS TEXT), CAST(ends_at AS TEXT),
 	current_cycle_key, CAST(current_cycle_start_at AS TEXT), CAST(current_cycle_end_at AS TEXT),
-	allocation_mode, recalc_interval_minutes, tolerance_usd,
+	allocation_mode, recalc_interval_minutes, tolerance_usd, priority, allowed_models_json,
 	CAST(last_recalc_at AS TEXT), CAST(created_at AS TEXT), CAST(updated_at AS TEXT)
 `
 
@@ -419,7 +419,7 @@ func scanPlanRecord(scanner interface{ Scan(...any) error }) (planRecord, error)
 		&p.BudgetMode, &p.WindowKey, &p.BaselineUSD, &p.CycleMode, &p.CycleDurationSeconds,
 		&startsAt, &endsAt,
 		&p.CurrentCycleKey, &curStart, &curEnd,
-		&p.AllocationMode, &p.RecalcIntervalMinutes, &p.ToleranceUSD,
+		&p.AllocationMode, &p.RecalcIntervalMinutes, &p.ToleranceUSD, &p.Priority, &p.AllowedModels,
 		&lastRecalc, &createdAt, &updatedAt,
 	); err != nil {
 		return planRecord{}, err
@@ -825,7 +825,7 @@ func (svc *Service) applyPlanChargeInternal(ctx context.Context, record core.Usa
 		       p.budget_mode, p.window_key, p.baseline_usd, p.cycle_mode, p.cycle_duration_seconds,
 		       CAST(p.starts_at AS TEXT), CAST(p.ends_at AS TEXT),
 		       p.current_cycle_key, CAST(p.current_cycle_start_at AS TEXT), CAST(p.current_cycle_end_at AS TEXT),
-		       p.allocation_mode, p.recalc_interval_minutes, p.tolerance_usd,
+		       p.allocation_mode, p.recalc_interval_minutes, p.tolerance_usd, p.priority, p.allowed_models_json,
 		       CAST(p.last_recalc_at AS TEXT), CAST(p.created_at AS TEXT), CAST(p.updated_at AS TEXT),
 		       pm.id, pm.share_percent, pm.fixed_balance_usd, pm.allocated_usd, pm.used_usd, pm.cycle_key, pm.exhausted
 		FROM plan_members pm
@@ -856,7 +856,7 @@ func (svc *Service) applyPlanChargeInternal(ctx context.Context, record core.Usa
 			&p.BudgetMode, &p.WindowKey, &p.BaselineUSD, &p.CycleMode, &p.CycleDurationSeconds,
 			&startsAt, &endsAt,
 			&p.CurrentCycleKey, &curStart, &curEnd,
-			&p.AllocationMode, &p.RecalcIntervalMinutes, &p.ToleranceUSD,
+			&p.AllocationMode, &p.RecalcIntervalMinutes, &p.ToleranceUSD, &p.Priority, &p.AllowedModels,
 			&lastRecalc, &createdAt, &updatedAt,
 			&m.ID, &m.SharePercent, &m.FixedBalanceUSD, &m.AllocatedUSD, &m.UsedUSD, &m.CycleKey, &m.Exhausted,
 		); err != nil {
@@ -897,6 +897,9 @@ func (svc *Service) applyPlanChargeInternal(ctx context.Context, record core.Usa
 		if !planAllowsUsageTimestamp(c.plan, record.Timestamp) {
 			continue
 		}
+		if record.Model != nil && !c.plan.AllowedModels.Allows(*record.Model) {
+			continue
+		}
 		candidates = append(candidates, c)
 		if c.plan.ResourceKey != "" {
 			neededResKeys = append(neededResKeys, c.plan.ResourceKey)
@@ -926,15 +929,12 @@ func (svc *Service) applyPlanChargeInternal(ctx context.Context, record core.Usa
 	if len(activeCandidates) == 0 {
 		return commitNoPlanMatch()
 	}
-	sort.Slice(activeCandidates, func(i, j int) bool {
-		if activeCandidates[i].effectiveExhausted != activeCandidates[j].effectiveExhausted {
-			return !activeCandidates[i].effectiveExhausted
-		}
-		if !activeCandidates[i].cycleEnd.Equal(activeCandidates[j].cycleEnd) {
-			return !activeCandidates[i].cycleEnd.IsZero() &&
-				(activeCandidates[j].cycleEnd.IsZero() || activeCandidates[i].cycleEnd.Before(activeCandidates[j].cycleEnd))
-		}
-		return activeCandidates[i].plan.ID < activeCandidates[j].plan.ID
+	sort.SliceStable(activeCandidates, func(i, j int) bool {
+		a, b := activeCandidates[i], activeCandidates[j]
+		return planChargeBefore(
+			planChargeKey{a.effectiveExhausted, a.plan.Priority, len(a.plan.AllowedModels) > 0, a.cycleEnd, a.plan.ID},
+			planChargeKey{b.effectiveExhausted, b.plan.Priority, len(b.plan.AllowedModels) > 0, b.cycleEnd, b.plan.ID},
+		)
 	})
 	matched := &activeCandidates[0]
 	cycleKey := matched.cycleKey

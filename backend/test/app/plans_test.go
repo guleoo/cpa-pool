@@ -837,7 +837,7 @@ func TestUnifiedObserveWindowsAutoComputesForecastCosts(t *testing.T) {
 	gw.ProxyAPICallFn = func(_ context.Context, req pool.ProxyAPICallRequest) (pool.ProxyAPICallResponse, error) {
 		return pool.ProxyAPICallResponse{
 			StatusCode: http.StatusOK,
-			Body: []byte(fmt.Sprintf(`{"userStatus":{"planStatus":{"dailyQuotaRemainingPercent":60,"dailyQuotaResetAtUnix":%d}}}`, dailyReset.Unix())),
+			Body:       []byte(fmt.Sprintf(`{"userStatus":{"planStatus":{"dailyQuotaRemainingPercent":60,"dailyQuotaResetAtUnix":%d}}}`, dailyReset.Unix())),
 		}, nil
 	}
 	a.SetPoolGateway(gw)
@@ -990,5 +990,102 @@ func TestDisabledUserRemainsDeniedInRouterRulesWhenAllowUnboundEnabled(t *testin
 	}
 	if len(rule.Targets) != 0 {
 		t.Fatalf("disabled user should have 0 targets, got %+v", rule.Targets)
+	}
+}
+
+func TestPlanModelLimitsAndPriorityChargeOrder(t *testing.T) {
+	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
+	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true, StartBackground: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	ctx := context.Background()
+
+	u := seedQuotaTestUser(t, a, "carol")
+	seedQuotaTestPrice(t, a, "codex", "gpt-6.2-sol", 1.0)
+	seedQuotaTestPrice(t, a, "codex", "gpt-6.2-astra", 1.0)
+	key := "sk-carol-model-limits-001"
+	seedQuotaTestAPIKey(t, a, u, key)
+	resKey := seedTestCodexResource(t, a, "auth-codex-m", "codex-m.json", "m@example.com")
+
+	enabled := true
+	plan := func(id string, share float64, priority int, models []string) PlanRow {
+		row, err := a.createPlan(ctx, planSavePayload{
+			PlanID: id, Name: id, Enabled: &enabled,
+			ResourceKey: resKey, ResourceSharePercent: share,
+			BudgetMode: PlanBudgetFixed, WindowKey: PlanWindowNone, BaselineUSD: 100,
+			CycleMode: PlanCycleNeverExpires, AllocationMode: PlanAllocationFixed,
+			Priority: priority, AllowedModels: models,
+			Members: []planMemberInput{{UserID: u, FixedBalanceUSD: 50}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	// Y is created first and allows every model; X only allows sol.
+	y := plan("plan-y", 40, 0, nil)
+	x := plan("plan-x", 60, 0, []string{"GPT-6.2-Sol"})
+	if len(x.AllowedModels) != 1 || x.AllowedModels[0] != "gpt-6.2-sol" || len(y.AllowedModels) != 0 {
+		t.Fatalf("allowed models not saved: x=%v y=%v", x.AllowedModels, y.AllowedModels)
+	}
+
+	snap, err := a.buildRouterRulesSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets := snap.Keys[cpaCallerScope(key)].Targets
+	if len(targets) != 2 {
+		t.Fatalf("targets = %+v", targets)
+	}
+	for _, tg := range targets {
+		if tg.PlanID == x.ID && (len(tg.AllowedModels) != 1 || tg.AllowedModels[0] != "gpt-6.2-sol") {
+			t.Fatalf("plan X target should carry its models: %+v", tg)
+		}
+		if tg.PlanID == y.ID && len(tg.AllowedModels) != 0 {
+			t.Fatalf("plan Y target should be unrestricted: %+v", tg)
+		}
+	}
+
+	charge := func(reqID, model string) {
+		t.Helper()
+		_, created, err := a.saveUsageMessage(ctx, []byte(`{"api_key":"`+key+`","provider":"codex","auth_index":"auth-codex-m","model":"`+model+`","request_id":"`+reqID+`","input_tokens":1000000,"total_tokens":1000000}`))
+		if err != nil || !created {
+			t.Fatalf("saveUsageMessage %s: created=%v err=%v", reqID, created, err)
+		}
+	}
+	used := func(id int) float64 {
+		t.Helper()
+		row, err := a.getPlanRow(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return row.Members[0].UsedUSD
+	}
+
+	// sol goes to the model-specific plan X even though Y is older.
+	charge("req-sol-1", "gpt-6.2-sol")
+	// astra is not allowed by X, so it goes to Y.
+	charge("req-astra-1", "gpt-6.2-astra")
+	if !near2(used(x.ID), 1) || !near2(used(y.ID), 1) {
+		t.Fatalf("used x=%.2f y=%.2f, want 1 and 1", used(x.ID), used(y.ID))
+	}
+
+	// A higher priority on Y wins over X's model restriction.
+	if _, err := a.db.Exec(`UPDATE plans SET priority = 10 WHERE id = ?`, y.ID); err != nil {
+		t.Fatal(err)
+	}
+	charge("req-sol-2", "gpt-6.2-sol")
+	if !near2(used(x.ID), 1) || !near2(used(y.ID), 2) {
+		t.Fatalf("after priority used x=%.2f y=%.2f, want 1 and 2", used(x.ID), used(y.ID))
+	}
+
+	if _, err := a.createPlan(ctx, planSavePayload{
+		PlanID: "plan-bad", Name: "bad", ResourceKey: resKey, ResourceSharePercent: 1,
+		BudgetMode: PlanBudgetFixed, BaselineUSD: 1, CycleMode: PlanCycleNeverExpires,
+		AllocationMode: PlanAllocationFixed, Priority: 101,
+	}); err == nil {
+		t.Fatal("priority above the maximum should be rejected")
 	}
 }
