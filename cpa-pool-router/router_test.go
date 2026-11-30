@@ -359,17 +359,32 @@ func TestRouterEngineScopedProviderSharedFileMetadataStatusAndHeaderDeterminism(
 		t.Fatalf("virtual shared file leaked sibling candidate: %+v", pickVirtualLeak)
 	}
 
-	// 4. Disabled/cooldown candidate must NOT be picked even if it is the sole matching ID.
+	// 4. A disabled candidate must NOT be picked even if it is the sole matching ID.
 	pickDisabled := engine.Pick(SchedulerPickRequest{
 		Provider: "codex",
 		Options:  SchedulerOptions{Metadata: map[string]any{"caller_scope": userScope}},
 		Candidates: []SchedulerAuthCandidate{
 			{ID: "shared.json", Provider: "codex", Status: "disabled", Attributes: map[string]string{"auth_index": "idx-a"}},
-			{ID: "shared.json", Provider: "codex", Status: "cooldown", Attributes: map[string]string{"auth_index": "idx-a"}},
 		},
 	})
 	if !pickDisabled.Handled || !pickDisabled.Reject || pickDisabled.RejectCode != "auth_unavailable" {
-		t.Fatalf("unavailable candidate was selected: %+v", pickDisabled)
+		t.Fatalf("disabled candidate was selected: %+v", pickDisabled)
+	}
+
+	// 4b. CPA keeps status "error" after a failed call until the next success and
+	// still offers the auth once its cooldown ends. The router must pick it, or a
+	// single-credential plan stays rejected forever.
+	for _, status := range []string{"error", "cooldown", "unavailable", "refreshing", "pending", ""} {
+		pick := engine.Pick(SchedulerPickRequest{
+			Provider: "codex",
+			Options:  SchedulerOptions{Metadata: map[string]any{"caller_scope": userScope}},
+			Candidates: []SchedulerAuthCandidate{
+				{ID: "shared.json", Provider: "codex", Status: status, Attributes: map[string]string{"auth_index": "idx-a"}},
+			},
+		})
+		if !pick.Handled || pick.Reject || pick.AuthID != "shared.json" {
+			t.Fatalf("candidate offered by CPA with status %q was rejected: %+v", status, pick)
+		}
 	}
 
 	// 5. Deterministic header fallback precedence (Authorization beats X-Api-Key across repeated runs).

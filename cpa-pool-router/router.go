@@ -380,13 +380,15 @@ func candidateAttr(c SchedulerAuthCandidate, keys ...string) string {
 	return ""
 }
 
+// candidateUnavailable reports whether CPA marked the candidate disabled.
+//
+// CPA only offers candidates that pass its own cooldown and quota checks, so
+// the router must not second-guess availability. In particular CPA leaves an
+// auth in status "error" after any failed call until the next success: treating
+// that as unavailable would reject every request and the auth could never
+// recover.
 func candidateUnavailable(status string) bool {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "disabled", "unavailable", "cooldown", "cooling", "error", "suspended", "exhausted", "invalid", "revoked":
-		return true
-	default:
-		return false
-	}
+	return strings.EqualFold(strings.TrimSpace(status), "disabled")
 }
 
 func candidateMatchesCompiledRule(c SchedulerAuthCandidate, rule compiledKeyRule) bool {
