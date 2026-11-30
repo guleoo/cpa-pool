@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -548,10 +549,15 @@ func TestPlanReviewFixesCoverage(t *testing.T) {
 		t.Fatalf("unexpected user totals: used=%.2f rem=%.2f", summary.TotalUsedUSD, summary.TotalRemainingUSD)
 	}
 
+	// Saving the push URL also triggers a background push, so the fake CPA
+	// can be hit concurrently.
+	var pushMu sync.Mutex
 	var gotAuthHeader, gotRouterToken string
 	cpaMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pushMu.Lock()
 		gotAuthHeader = r.Header.Get("Authorization")
 		gotRouterToken = r.Header.Get("X-Router-Token")
+		pushMu.Unlock()
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
@@ -573,11 +579,14 @@ func TestPlanReviewFixesCoverage(t *testing.T) {
 	if view.LastPushError != nil {
 		t.Fatalf("expected clean push, got error: %s", *view.LastPushError)
 	}
-	if gotAuthHeader != "Bearer mgmt-secret-123" {
-		t.Fatalf("manual management push missing Authorization header: got %q", gotAuthHeader)
+	pushMu.Lock()
+	authHeader, routerToken := gotAuthHeader, gotRouterToken
+	pushMu.Unlock()
+	if authHeader != "Bearer mgmt-secret-123" {
+		t.Fatalf("manual management push missing Authorization header: got %q", authHeader)
 	}
-	if gotRouterToken != view.SyncToken {
-		t.Fatalf("manual management push X-Router-Token = %q, want %q", gotRouterToken, view.SyncToken)
+	if routerToken != view.SyncToken {
+		t.Fatalf("manual management push X-Router-Token = %q, want %q", routerToken, view.SyncToken)
 	}
 
 	stateReq1 := httptest.NewRequest(http.MethodGet, "/api/plans/state", nil)
