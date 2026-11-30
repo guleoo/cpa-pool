@@ -21,7 +21,7 @@
 
 ### Plan Mode & Quota Allocation
 - **Bind Any Credential or AI Provider**: Each plan binds one upstream credential (Codex, Claude, Antigravity, Kimi, xAI, Devin, Meta, and more) or one AI provider (OpenAI-compatible and API-key providers).
-- **Split Credentials by Share**: Share a single credential across multiple plans (for example, allocating 98% directly). Total share across enabled plans on the same credential is automatically kept within 100%.
+- **Split Credentials by Share**: Share a single credential across multiple plans (for example, allocating 98% directly). If enabled plans on the same credential add up to more than 100%, the plan editor warns and asks for confirmation.
 - **Dynamic Window Forecasting & Fixed Budgets**: Dynamically estimate a cycle's total budget from upstream quota windows (5-hour, daily, weekly, monthly, or custom buckets) with baseline fallback, or set a fixed total budget.
 - **Flexible Cycle Modes**: Follow upstream resource window resets automatically, repeat on a fixed cycle duration, or run for a one-time date range.
 - **Clear Member Allocation**: Choose either percentage-based or fixed-balance member allocation per plan, with automatic cycle resets and full activity logs.

@@ -51,6 +51,8 @@ export interface QuotaWindow {
   cycle_end_ms?: number
   observed_at_ms?: number
   used_percent?: number
+  // Pool estimator's window capacity in USD, frozen once the window is exhausted.
+  forecast_capacity_usd?: number
   model_scope?: ModelScope
   current_usage?: MonitoringAccountWindowUsageItem
   previous_usage?: MonitoringAccountWindowUsageItem

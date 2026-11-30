@@ -99,11 +99,6 @@ func (svc *Service) setPlanEnabledLocked(ctx context.Context, planID int, enable
 	if err != nil || plan.Enabled == enabled {
 		return false, err
 	}
-	if enabled {
-		if err := svc.validateEnabledPlanShare(ctx, planID, plan.ResourceKey, plan.ResourceKind, plan.ResourceSharePercent); err != nil {
-			return false, err
-		}
-	}
 	tx, err := svc.rt.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err

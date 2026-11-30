@@ -2,9 +2,11 @@ package apptest
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"testing"
+	"time"
 )
 
 func TestCredentialCreditsBalanceRequiresRealPositiveFiniteBalance(t *testing.T) {
@@ -68,5 +70,51 @@ func TestCredentialQuotaReturnsCreditsBalanceWithoutResetCountConfusion(t *testi
 	requestJSONForPricingTest(t, handler, http.MethodPost, "/api/credentials/action", map[string]any{"targets": []CredentialTarget{credentialIdentity(item)}, "action": "quota"}, cookies, &response)
 	if len(response.Items) != 1 || response.Items[0].Value.Credits == nil || *response.Items[0].Value.Credits != 6.789 {
 		t.Fatalf("quota response %+v", response)
+	}
+}
+
+func TestCredentialQuotaExhaustedWindowReportsFrozenCapacity(t *testing.T) {
+	item := map[string]any{"name": "exhausted.json", "auth_index": "exhausted-index", "provider": "codex"}
+	resetAt := time.Now().Add(time.Hour).Unix()
+	used := 20.0
+	a, handler, cookies := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v0/management/auth-files" {
+			json.NewEncoder(w).Encode(map[string]any{"files": []any{item}})
+			return
+		}
+		body := fmt.Sprintf(`{"credits":{"has_credits":true,"balance":"5"},"rate_limit":{"primary_window":{"used_percent":%g,"limit_window_seconds":18000,"reset_at":%d}}}`, used, resetAt)
+		json.NewEncoder(w).Encode(map[string]any{"status_code": 200, "body": body})
+	})
+	type quotaResponse struct {
+		Items []struct {
+			Value struct {
+				Windows []struct {
+					WindowKey string   `json:"window_key"`
+					Capacity  *float64 `json:"forecast_capacity_usd"`
+				} `json:"windows"`
+			} `json:"value"`
+		} `json:"items"`
+	}
+	fetch := func() quotaResponse {
+		var response quotaResponse
+		requestJSONForPricingTest(t, handler, http.MethodPost, "/api/credentials/action", map[string]any{"targets": []CredentialTarget{credentialIdentity(item)}, "action": "quota"}, cookies, &response)
+		if len(response.Items) != 1 || len(response.Items[0].Value.Windows) != 1 {
+			t.Fatalf("quota response %+v", response)
+		}
+		return response
+	}
+	if got := fetch().Items[0].Value.Windows[0].Capacity; got != nil {
+		t.Fatalf("no estimate yet, got capacity %v", *got)
+	}
+
+	// The estimator settled on a 50 USD capacity before the window ran out.
+	state := `{"origin_ok":true,"has_segment":true,"has_last":true,"last_used":96,"last_cost":48.24,"capacity_usd":50,"segments":1}`
+	if _, err := a.db.Exec(`UPDATE pool_resource_windows SET forecast_state_json = ?, forecast_total_usd = 50, forecast_basis = 'quota' WHERE resource_key = ? AND window_key = '5h'`, state, "cred:codex:exhausted-index"); err != nil {
+		t.Fatal(err)
+	}
+	used = 100
+	window := fetch().Items[0].Value.Windows[0]
+	if window.Capacity == nil || math.Abs(*window.Capacity-50) > 1e-9 {
+		t.Fatalf("exhausted window capacity = %v, want frozen 50", window.Capacity)
 	}
 }

@@ -34,6 +34,42 @@ assert.deepEqual(
   }),
   { requests: 40, tokens: 400, cost: 4.94, basis: 'quota' },
 )
+// An exhausted window kept usable by extra credits: the forecast is the frozen
+// capacity, however much usage piles up past it.
+for (const cost of [20, 35, 80]) {
+  assert.deepEqual(
+    estimateWindowUsage({
+      usedPercent: 100,
+      capacityCost: 20,
+      current: { requests: cost * 10, tokens: cost * 1000, cost },
+      previous: null,
+    }),
+    {
+      requests: 200,
+      tokens: 20000,
+      cost: 20,
+      basis: 'quota',
+    },
+  )
+}
+// Exhausted without a known capacity: never extrapolate from current usage.
+assert.equal(
+  estimateWindowUsage({
+    usedPercent: 100,
+    current: { requests: 50, tokens: 500, cost: 30 },
+    previous: null,
+  }),
+  null,
+)
+assert.deepEqual(
+  estimateWindowUsage({
+    usedPercent: 100,
+    capacityCost: null,
+    current: { requests: 50, tokens: 500, cost: 30 },
+    previous: { requests: 40, tokens: 400, cost: 18 },
+  }),
+  { requests: 40, tokens: 400, cost: 18, basis: 'previous' },
+)
 assert.deepEqual(
   estimateWindowUsage({
     usedPercent: 0,

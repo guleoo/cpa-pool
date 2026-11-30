@@ -432,6 +432,7 @@ func (s *Service) credentialQuota(ctx context.Context, item credentialItem) (any
 		return nil, err
 	}
 	s.observePoolResourceWindows(ctx, res, obs.Windows, curCosts, prevCosts, observed)
+	s.attachWindowCapacities(ctx, res.ResourceKey, windows)
 	var decoded any
 	if len(obs.RawBody) > 0 {
 		_ = json.Unmarshal(obs.RawBody, &decoded)
@@ -446,6 +447,37 @@ func (s *Service) credentialQuota(ctx context.Context, item credentialItem) (any
 		"credits_balance":           credentialCreditsBalance(decoded, item.Provider),
 		"reset_credits":             s.credentialResetCredits(ctx, item, decoded),
 	}, nil
+}
+
+// attachWindowCapacities adds the pool estimator's window capacity in USD as
+// forecast_capacity_usd. The estimator freezes it once a window is exhausted,
+// so it stays put while extra credits keep a 0% window usable.
+func (s *Service) attachWindowCapacities(ctx context.Context, resourceKey string, windows []map[string]any) {
+	if resourceKey == "" || len(windows) == 0 {
+		return
+	}
+	rows, err := s.rt.ReadConn().QueryContext(ctx, `
+		SELECT window_key, forecast_total_usd FROM pool_resource_windows
+		WHERE resource_key = ? AND forecast_total_usd > 0
+	`, resourceKey)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	capacities := map[string]float64{}
+	for rows.Next() {
+		var key string
+		var capacity float64
+		if rows.Scan(&key, &capacity) == nil {
+			capacities[key] = capacity
+		}
+	}
+	for _, window := range windows {
+		key, _ := window["window_key"].(string)
+		if capacity, ok := capacities[strings.TrimSpace(key)]; ok {
+			window["forecast_capacity_usd"] = capacity
+		}
+	}
 }
 
 // independent rate_limit_reset_credits.available_count reset allowance.

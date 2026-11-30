@@ -169,6 +169,7 @@ export const resolveAccountQuotaWindowUsageAndForecast = (
     typeof window.cycleEndMs === 'number'
       ? estimateWindowUsage({
           usedPercent: window.usedPercent ?? null,
+          capacityCost: window.forecastCapacityUsd ?? null,
           current: currentForecastUsage,
           previous:
             !currentUsageAheadOfQuotaProgressObservation &&

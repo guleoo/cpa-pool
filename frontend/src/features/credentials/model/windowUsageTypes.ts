@@ -28,6 +28,7 @@ export interface AccountQuotaDisplayWindow {
   windowMode?: string
   modelScope?: ModelScope
   usedPercent?: number | null
+  forecastCapacityUsd?: number | null
   quotaProgressObservedAtMs?: number | null
   cycleStartMs?: number | null
   cycleEndMs?: number | null

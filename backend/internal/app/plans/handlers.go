@@ -547,11 +547,8 @@ func (svc *Service) validateAndNormalizePlanPayload(ctx context.Context, editing
 		return planRecord{}, nil, core.ValidationError("资源占比必须在 (0, 100] 范围内")
 	}
 	share = core.MathRound(share, 2)
-	if enabled {
-		if err := svc.validateEnabledPlanShare(ctx, editingPlanID, resourceKey, res.Kind, share); err != nil {
-			return planRecord{}, nil, err
-		}
-	}
+	// Enabled plans may hold more than 100% of a credential in total. The
+	// plan editor warns about it; the server allows it.
 
 	budgetMode := strings.TrimSpace(p.BudgetMode)
 	if budgetMode == "" {
@@ -687,23 +684,6 @@ func (svc *Service) validateAndNormalizePlanPayload(ctx context.Context, editing
 	}
 
 	return rec, cleanMembers, nil
-}
-
-func (svc *Service) validateEnabledPlanShare(ctx context.Context, planID int, resourceKey, kind string, share float64) error {
-	if kind != pool.KindCredential {
-		return nil
-	}
-	var otherSum float64
-	if err := svc.rt.ReadConn().QueryRowContext(ctx, `
-		SELECT COALESCE(SUM(resource_share_percent), 0) FROM plans
-		WHERE enabled = 1 AND resource_key = ? AND id <> ?
-	`, resourceKey, planID).Scan(&otherSum); err != nil {
-		return err
-	}
-	if otherSum+share > 100.0001 {
-		return core.ValidationError(fmt.Sprintf("该凭证资源已分配 %.2f%%，加上本次 %.2f%% 将超过 100%%", otherSum, share))
-	}
-	return nil
 }
 
 func (svc *Service) createPlan(ctx context.Context, payload planSavePayload) (PlanRow, error) {
