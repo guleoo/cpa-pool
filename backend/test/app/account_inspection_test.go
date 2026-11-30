@@ -56,6 +56,10 @@ func TestAccountInspectionDisableRecoverOwnershipAndHTTP(t *testing.T) {
 			ID: "id-5", AuthIndex: "idx-5", Name: "codex-weekly-only.json", Email: "weekly@example.com",
 			UpdatedAt: "2026-11-26T00:00:00Z", WeekUsed: 92, WeekReset: now + 86400,
 		},
+		{
+			ID: "id-6", AuthIndex: "idx-6", Name: "codex-weekly-low.json", Email: "weekly-low@example.com",
+			UpdatedAt: "2026-11-26T00:00:00Z", WeekUsed: 97, WeekReset: now + 86400,
+		},
 	}
 	findByIndex := func(idx string) *mockAuth {
 		for _, a := range auths {
@@ -117,7 +121,7 @@ func TestAccountInspectionDisableRecoverOwnershipAndHTTP(t *testing.T) {
 					"limit_window_seconds": 604800,
 				},
 			}
-			if target.AuthIndex == "idx-5" {
+			if target.AuthIndex == "idx-5" || target.AuthIndex == "idx-6" {
 				limits["primary_window"] = limits["secondary_window"]
 				delete(limits, "secondary_window")
 			}
@@ -223,8 +227,13 @@ func TestAccountInspectionDisableRecoverOwnershipAndHTTP(t *testing.T) {
 
 	partial := rowMap["idx-5"]
 	if partial.Weekly == nil || *partial.Weekly != 8 || partial.WeeklyReset != now+86400 ||
-		partial.FiveHour != nil || partial.Owned || partial.Disabled {
-		t.Fatalf("weekly-only credentials should display the observed quota and retain their status: %+v", partial)
+		partial.FiveHour != nil || partial.Owned || partial.Disabled || partial.Status != "可用" {
+		t.Fatalf("weekly-only credential above its threshold should be judged available: %+v", partial)
+	}
+	// A credential without a 5h window is still guarded by the windows it has.
+	weeklyLow := rowMap["idx-6"]
+	if weeklyLow.FiveHour != nil || !weeklyLow.Owned || !weeklyLow.Disabled || weeklyLow.Status != "自动禁用" {
+		t.Fatalf("weekly-only credential below its threshold should be disabled: %+v", weeklyLow)
 	}
 
 	// Verify Codex official windows were also shared with pool_resource_windows.

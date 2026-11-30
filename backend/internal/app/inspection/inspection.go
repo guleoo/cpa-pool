@@ -81,6 +81,7 @@ type InspectionRow struct {
 	IntervalSeconds     float64            `json:"interval_seconds,omitempty"`
 	FivePeakPerMinute   float64            `json:"five_peak_per_minute,omitempty"`
 	WeeklyPeakPerMinute float64            `json:"weekly_peak_per_minute,omitempty"`
+	PrimaryWindow       string             `json:"primary_window,omitempty"` // window shown in FiveHour: 5h, daily, or another key
 }
 
 type InspectionStateResponse struct {
@@ -640,11 +641,20 @@ func (r *AccountInspectionRunner) recordRowLocked(row InspectionRow, capturedGen
 		row.ActivityCount = &diff
 		row.LastActivityAt = slot.lastActivityAt
 		slot.reportedGeneration = capturedGen
-		if row.FiveHour != nil && row.Weekly != nil && row.Status != "未确认" {
+		if (row.FiveHour != nil || row.Weekly != nil) && row.Status != "未确认" {
+			// A credential may expose only some windows; a missing one counts as
+			// full so it never drives the sampling interval.
+			five, weekly := 100.0, 100.0
+			if row.FiveHour != nil {
+				five = *row.FiveHour
+			}
+			if row.Weekly != nil {
+				weekly = *row.Weekly
+			}
 			_ = slot.schedule.Sample(
 				t,
-				*row.FiveHour,
-				*row.Weekly,
+				five,
+				weekly,
 				r.resetToMonotonic(row.FiveReset),
 				r.resetToMonotonic(row.WeeklyReset),
 				row.Disabled,
@@ -802,6 +812,7 @@ func (r *AccountInspectionRunner) inspectOne(ctx context.Context, raw map[string
 				fiveVal = ow.RemainingPercent
 				fiveReset = ow.ResetAtMS / 1000
 				hasPrimary = true
+				row.PrimaryWindow = ow.WindowKey
 			}
 		case pool.WindowWeekly:
 			if !hasSecondary {
@@ -817,15 +828,12 @@ func (r *AccountInspectionRunner) inspectOne(ctx context.Context, raw map[string
 	if hasSecondary {
 		row.Weekly, row.WeeklyReset = &weekVal, weekReset
 	}
-	if res.Provider == "codex" && (!hasPrimary || !hasSecondary) {
-		row.Status = "未确认"
-		row.Reason = "未同时获得 5 小时和周额度，保持状态"
-		finish()
-		return
-	}
+	// Judge only the windows the upstream actually reports: some subscriptions
+	// have a weekly window but no 5h window, and vice versa.
 	if !hasPrimary && !hasSecondary {
 		fiveVal = obsWindows[0].RemainingPercent
 		row.FiveHour, row.FiveReset = &fiveVal, obsWindows[0].ResetAtMS/1000
+		row.PrimaryWindow = obsWindows[0].WindowKey
 	}
 
 	low := fiveVal <= row.FiveHourThreshold || weekVal <= row.WeeklyThreshold
@@ -853,6 +861,9 @@ func (r *AccountInspectionRunner) inspectOne(ctx context.Context, raw map[string
 		why := "周剩余额度达到阈值"
 		if fiveVal <= row.FiveHourThreshold {
 			why = "5 小时剩余额度达到阈值"
+			if row.PrimaryWindow != "" && row.PrimaryWindow != pool.Window5h {
+				why = row.PrimaryWindow + " 窗口剩余额度达到阈值"
+			}
 		}
 		updated, err := r.setStatus(ctx, raw, true, cfg)
 		if err != nil {
@@ -890,7 +901,7 @@ func (r *AccountInspectionRunner) inspectOne(ctx context.Context, raw map[string
 		}
 		r.mu.Lock()
 		delete(r.owners, id)
-		r.pushEventLocked(ident.Name, "自动启用", "两个窗口均已高于阈值")
+		r.pushEventLocked(ident.Name, "自动启用", "所有额度窗口均已高于阈值")
 		_ = r.persistLocked(ctx)
 		r.mu.Unlock()
 		row.Disabled = false

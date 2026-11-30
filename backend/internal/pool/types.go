@@ -104,6 +104,8 @@ type RouteTarget struct {
 	AuthIndex      string  `json:"auth_index,omitempty"`
 	CompatName     string  `json:"compat_name,omitempty"`
 	RemainingUSD   float64 `json:"remaining_usd"`
+	// AllowedModels limits the target to these models; empty allows every model.
+	AllowedModels []string `json:"allowed_models,omitempty"`
 }
 
 type RawAuthFile struct {

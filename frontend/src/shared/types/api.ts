@@ -141,6 +141,7 @@ export interface InspectionRow {
   owned: boolean
   five_hour: number | null
   weekly: number | null
+  primary_window?: string
   five_reset?: number
   weekly_reset?: number
   five_hour_threshold: number

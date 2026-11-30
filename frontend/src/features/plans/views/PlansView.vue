@@ -20,6 +20,8 @@ import {
   NSelect,
   NSpace,
   NSwitch,
+  NTabPane,
+  NTabs,
   NTag,
   NTooltip,
   useDialog,
@@ -30,6 +32,8 @@ import {
 import {
   CalendarRange,
   Check,
+  Cpu,
+  ListOrdered,
   CircleDollarSign,
   Clock,
   FileText,
@@ -76,6 +80,7 @@ import {
   type PoolResourceView,
 } from '../api/plansApi'
 import ProviderIcon from '@/shared/components/ProviderIcon.vue'
+import { actOnCredentials, type CredentialModels } from '@/features/credentials/api/credentialsApi'
 import { planCycleLabel } from '../model/planCycleLabel'
 import { useI18n } from '@/shared/i18n'
 import { formatDateTime, formatInteger, formatUsd } from '@/shared/utils/format'
@@ -130,11 +135,27 @@ const formToleranceUsd = ref<number>(1)
 const formSelectedUserIds = ref<number[]>([])
 const formMemberShares = ref<Record<number, number>>({})
 const formMemberFixed = ref<Record<number, number>>({})
+type EditorTab = 'basic' | 'resource' | 'members' | 'models'
+const editorTab = ref<EditorTab>('basic')
+const formPriority = ref<number>(0)
+const formModelScope = ref<'all' | 'limited'>('all')
+const formAllowedModels = ref<string[]>([])
+const resourceModelIds = ref<string[]>([])
+const resourceModelsLoading = ref(false)
+let resourceModelsToken = 0
 
 let refreshTimer: ReturnType<typeof setInterval> | null = null
 
 const plans = computed(() => state.value?.plans ?? [])
 const previewPlan = computed(() => plans.value.find(plan => plan.id === previewPlanId.value) ?? null)
+const previewMemberSearch = ref('')
+watch(previewPlanId, () => { previewMemberSearch.value = '' })
+const previewMembers = computed(() => {
+  const members = previewPlan.value?.members ?? []
+  const q = previewMemberSearch.value.trim().toLowerCase()
+  if (!q) return members
+  return members.filter(m => m.username.toLowerCase().includes(q) || (m.nickname ?? '').toLowerCase().includes(q))
+})
 const canRestartCycle = computed(() => {
   const mode = previewPlan.value?.cycle_mode
   return mode === 'fixed_cycle' || mode === 'one_time'
@@ -219,6 +240,49 @@ const summaryMetrics = computed(() => {
 const selectedResource = computed<PoolResourceView | null>(
   () => allPoolResources.value.find((r) => r.resource_key === formResourceKey.value) ?? null,
 )
+
+// Models the bound credential can serve, used as suggestions in the model picker.
+async function loadResourceModels(res: PoolResourceView | null) {
+  const token = ++resourceModelsToken
+  resourceModelIds.value = []
+  if (!res || res.kind !== 'credential' || res.status === 'missing' || !res.route_credential_name) return
+  resourceModelsLoading.value = true
+  try {
+    const response = await actOnCredentials(
+      [{ id: res.route_credential_id || res.route_credential_name, name: res.route_credential_name, auth_index: res.route_auth_index }],
+      'models',
+    )
+    if (token !== resourceModelsToken) return
+    const value = response.items[0]?.value as CredentialModels | undefined
+    const ids = new Set<string>()
+    for (const m of [...(value?.models ?? []), ...(value?.model_definitions ?? [])]) {
+      if (m.id) ids.add(m.id)
+    }
+    resourceModelIds.value = [...ids].sort()
+  } catch {
+    // Suggestions are optional; models can still be typed in.
+  } finally {
+    if (token === resourceModelsToken) resourceModelsLoading.value = false
+  }
+}
+
+watch(
+  () => [editorVisible.value, selectedResource.value?.resource_key] as const,
+  ([visible]) => {
+    if (visible) void loadResourceModels(selectedResource.value)
+  },
+)
+
+const modelOptions = computed<SelectOption[]>(() => {
+  const ids = new Set([...resourceModelIds.value, ...formAllowedModels.value])
+  return [...ids].map(id => ({ label: id, value: id }))
+})
+
+function planModelsText(plan: PlanRow): string {
+  const models = plan.allowed_models ?? []
+  if (!models.length) return t('全部模型', 'All models')
+  return models.length <= 2 ? models.join(', ') : t(`${models.slice(0, 2).join(', ')} 等 ${models.length} 个`, `${models.slice(0, 2).join(', ')} +${models.length - 2}`)
+}
 
 const cycleUnitOptions = computed(() => [
   { value: 'days', label: t('天', 'Days') },
@@ -585,6 +649,10 @@ async function openCreateModal() {
   formSelectedUserIds.value = []
   formMemberShares.value = {}
   formMemberFixed.value = {}
+  formPriority.value = 0
+  formModelScope.value = 'all'
+  formAllowedModels.value = []
+  editorTab.value = 'basic'
   editorVisible.value = true
 }
 
@@ -626,6 +694,10 @@ async function openEditModal(plan: PlanRow) {
   }
   formMemberShares.value = shares
   formMemberFixed.value = fixed
+  formPriority.value = plan.priority ?? 0
+  formAllowedModels.value = [...(plan.allowed_models ?? [])]
+  formModelScope.value = formAllowedModels.value.length ? 'limited' : 'all'
+  editorTab.value = 'basic'
   editorVisible.value = true
 }
 
@@ -671,11 +743,19 @@ async function handleSavePlan(confirmedOversubscription = false) {
   }
   const name = formName.value.trim()
   if (!name) {
+    editorTab.value = 'basic'
     message.error(t('请输入计划名称', 'Plan name is required'))
     return
   }
   if (!formResourceKey.value) {
+    editorTab.value = 'resource'
     message.error(t('请选择要绑定的资源', 'Please select a pool resource'))
+    return
+  }
+  const allowedModels = formModelScope.value === 'limited' ? formAllowedModels.value.map(m => m.trim()).filter(Boolean) : []
+  if (formModelScope.value === 'limited' && allowedModels.length === 0) {
+    editorTab.value = 'models'
+    message.error(t('请至少选择一个可用模型，或改为允许全部模型', 'Select at least one model, or allow all models'))
     return
   }
   let startsAt: string | null = null
@@ -707,6 +787,7 @@ async function handleSavePlan(confirmedOversubscription = false) {
     }
   }
   if (formAllocationMode.value === 'percent' && totalDraftSharePercent.value > 100) {
+    editorTab.value = 'members'
     message.error(t('成员占比合计不能超过 100%', 'Combined member shares cannot exceed 100%'))
     return
   }
@@ -747,6 +828,8 @@ async function handleSavePlan(confirmedOversubscription = false) {
     allocation_mode: formAllocationMode.value,
     recalc_interval_minutes: Number(formRecalcIntervalMinutes.value || 5),
     tolerance_usd: Number(formToleranceUsd.value ?? 1),
+    priority: Math.round(Number(formPriority.value ?? 0)),
+    allowed_models: allowedModels,
     members,
   }
 
@@ -1118,101 +1201,125 @@ onBeforeUnmount(() => {
 
         <p v-if="previewPlan.description" class="plan-preview-desc">{{ previewPlan.description }}</p>
 
-        <section class="plan-preview-hero">
-          <div class="hero-figure">
-            <span class="hero-label">{{ t('成员剩余额度', 'Member balance') }}</span>
-            <div class="hero-value is-large">
-              <strong>{{ formatUsd(previewPlan.total_remaining_usd) }}</strong>
-              <span>/ {{ formatUsd(previewPlan.total_allocated_usd) }}</span>
-            </div>
-          </div>
-          <div class="hero-percent">
-            <strong>{{ percentText(planUsagePercent(previewPlan)) }}</strong>
-            <span>{{ t('已消费', 'used') }}</span>
-          </div>
-          <div class="usage-track">
-            <span :style="{ width: `${planUsagePercent(previewPlan)}%` }" />
-          </div>
-          <dl class="plan-card-stats is-inset">
-            <div>
-              <dt>{{ t('预算池', 'Budget') }}</dt>
-              <dd>{{ formatUsd(previewPlan.effective_pool_usd) }}</dd>
-            </div>
-            <div>
-              <dt>{{ t('已分配', 'Allocated') }}</dt>
-              <dd>{{ formatUsd(previewPlan.total_allocated_usd) }}</dd>
-            </div>
-            <div>
-              <dt>{{ t('已消费', 'Consumed') }}</dt>
-              <dd>{{ formatUsd(previewPlan.total_used_usd) }}</dd>
-            </div>
-          </dl>
-        </section>
-
-        <section v-if="previewPlan.current_cycle_start_at && previewPlan.current_cycle_end_at" class="plan-preview-cycle">
-          <div class="cycle-row">
-            <span><CalendarRange :size="14" />{{ planCycleLabel(previewPlan, t) }}</span>
-            <strong v-if="cycleRemainingText(previewPlan)">{{ t(`剩余 ${cycleRemainingText(previewPlan)}`, `${cycleRemainingText(previewPlan)} left`) }}</strong>
-          </div>
-          <div class="usage-track is-thin is-neutral">
-            <span :style="{ width: `${cycleElapsedPercent(previewPlan)}%` }" />
-          </div>
-          <div class="cycle-row is-muted">
-            <span>{{ formatDateTime(previewPlan.current_cycle_start_at) }}</span>
-            <span>{{ formatDateTime(previewPlan.current_cycle_end_at) }}</span>
-          </div>
-        </section>
-
-        <dl class="plan-preview-info">
-          <div v-if="!(previewPlan.current_cycle_start_at && previewPlan.current_cycle_end_at)">
-            <dt><CalendarRange :size="13" />{{ t('计划周期', 'Cycle') }}</dt>
-            <dd>{{ planCycleLabel(previewPlan, t) }}</dd>
-          </div>
-          <div>
-            <dt><Layers3 :size="13" />{{ t('预算来源', 'Budget basis') }}</dt>
-            <dd>{{ poolBasisLabel(previewPlan.pool_basis) }}</dd>
-          </div>
-          <div v-if="previewPlan.budget_mode === 'window_forecast'">
-            <dt><TrendingUp :size="13" />{{ t('额度窗口', 'Quota window') }}</dt>
-            <dd>{{ windowLabel(previewPlan.window_key) }}<template v-if="previewPlan.window_remaining_percent !== null"> · {{ t(`剩余 ${previewPlan.window_remaining_percent.toFixed(0)}%`, `${previewPlan.window_remaining_percent.toFixed(0)}% left`) }}</template></dd>
-          </div>
-          <div>
-            <dt><PieChart :size="13" />{{ t('资源占比', 'Resource share') }}</dt>
-            <dd>{{ previewPlan.resource_share_percent }}%</dd>
-          </div>
-          <div>
-            <dt><Users :size="13" />{{ t('成员分配', 'Allocation') }}</dt>
-            <dd>{{ previewPlan.allocation_mode === 'percent' ? t(`占比 · 已分 ${previewPlan.total_assigned_percent}%`, `Percent · ${previewPlan.total_assigned_percent}% assigned`) : t('固定余额', 'Fixed balances') }}</dd>
-          </div>
-          <div>
-            <dt><Timer :size="13" />{{ t('上次重算', 'Last recalculated') }}</dt>
-            <dd>{{ previewPlan.last_recalc_at ? formatDateTime(previewPlan.last_recalc_at) : '—' }}</dd>
-          </div>
-        </dl>
-
-        <section class="plan-preview-members">
-          <div class="plan-members-head">
-            <span><Users :size="13" />{{ t(`成员 ${previewPlan.members.length}`, `${previewPlan.members.length} members`) }}</span>
-            <span>{{ t('剩余 / 分配', 'Left / Allocated') }}</span>
-          </div>
-          <div v-if="!previewPlan.members.length" class="plan-members-empty">{{ t('暂未分配成员', 'No members assigned') }}</div>
-          <div class="plan-members-scroll is-tall">
-            <div v-for="member in previewPlan.members" :key="member.id" class="plan-member-row is-detailed" :class="{ 'has-share': previewPlan.allocation_mode === 'percent', 'is-exhausted': member.exhausted }">
-              <span class="member-avatar" aria-hidden="true">{{ memberInitial(member) }}</span>
-              <div class="member-identity">
-                <span class="single-line">{{ member.nickname || member.username }}</span>
-                <small class="single-line">@{{ member.username }}</small>
+        <div class="plan-preview-body">
+          <div class="plan-preview-main">
+            <section class="plan-preview-hero">
+              <div class="hero-figure">
+                <span class="hero-label">{{ t('成员剩余额度', 'Member balance') }}</span>
+                <div class="hero-value is-large">
+                  <strong>{{ formatUsd(previewPlan.total_remaining_usd) }}</strong>
+                  <span>/ {{ formatUsd(previewPlan.total_allocated_usd) }}</span>
+                </div>
               </div>
-              <span v-if="previewPlan.allocation_mode === 'percent'" class="member-share">{{ member.share_percent }}%</span>
-              <div class="usage-track is-thin" :class="`is-${memberHealth(member)}`">
-                <span :style="{ width: `${Math.min(100, member.consumed_percent)}%` }" />
+              <div class="hero-percent">
+                <strong>{{ percentText(planUsagePercent(previewPlan)) }}</strong>
+                <span>{{ t('已消费', 'used') }}</span>
               </div>
-              <span class="member-amounts">
-                <strong>{{ formatUsd(member.remaining_usd) }}</strong> / {{ formatUsd(member.allocated_usd) }}
-              </span>
-            </div>
+              <div class="usage-track">
+                <span :style="{ width: `${planUsagePercent(previewPlan)}%` }" />
+              </div>
+              <dl class="plan-card-stats is-inset">
+                <div>
+                  <dt>{{ t('预算池', 'Budget') }}</dt>
+                  <dd>{{ formatUsd(previewPlan.effective_pool_usd) }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('已分配', 'Allocated') }}</dt>
+                  <dd>{{ formatUsd(previewPlan.total_allocated_usd) }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('已消费', 'Consumed') }}</dt>
+                  <dd>{{ formatUsd(previewPlan.total_used_usd) }}</dd>
+                </div>
+              </dl>
+            </section>
+
+            <section v-if="previewPlan.current_cycle_start_at && previewPlan.current_cycle_end_at" class="plan-preview-cycle">
+              <div class="cycle-row">
+                <span><CalendarRange :size="14" />{{ planCycleLabel(previewPlan, t) }}</span>
+                <strong v-if="cycleRemainingText(previewPlan)">{{ t(`剩余 ${cycleRemainingText(previewPlan)}`, `${cycleRemainingText(previewPlan)} left`) }}</strong>
+              </div>
+              <div class="usage-track is-thin is-neutral">
+                <span :style="{ width: `${cycleElapsedPercent(previewPlan)}%` }" />
+              </div>
+              <div class="cycle-row is-muted">
+                <span>{{ formatDateTime(previewPlan.current_cycle_start_at) }}</span>
+                <span>{{ formatDateTime(previewPlan.current_cycle_end_at) }}</span>
+              </div>
+            </section>
+
+            <dl class="plan-preview-info">
+              <div v-if="!(previewPlan.current_cycle_start_at && previewPlan.current_cycle_end_at)">
+                <dt><CalendarRange :size="13" />{{ t('计划周期', 'Cycle') }}</dt>
+                <dd>{{ planCycleLabel(previewPlan, t) }}</dd>
+              </div>
+              <div>
+                <dt><Layers3 :size="13" />{{ t('预算来源', 'Budget basis') }}</dt>
+                <dd>{{ poolBasisLabel(previewPlan.pool_basis) }}</dd>
+              </div>
+              <div v-if="previewPlan.budget_mode === 'window_forecast'">
+                <dt><TrendingUp :size="13" />{{ t('额度窗口', 'Quota window') }}</dt>
+                <dd>{{ windowLabel(previewPlan.window_key) }}<template v-if="previewPlan.window_remaining_percent !== null"> · {{ t(`剩余 ${previewPlan.window_remaining_percent.toFixed(0)}%`, `${previewPlan.window_remaining_percent.toFixed(0)}% left`) }}</template></dd>
+              </div>
+              <div>
+                <dt><PieChart :size="13" />{{ t('资源占比', 'Resource share') }}</dt>
+                <dd>{{ previewPlan.resource_share_percent }}%</dd>
+              </div>
+              <div>
+                <dt><Users :size="13" />{{ t('成员分配', 'Allocation') }}</dt>
+                <dd>{{ previewPlan.allocation_mode === 'percent' ? t(`占比 · 已分 ${previewPlan.total_assigned_percent}%`, `Percent · ${previewPlan.total_assigned_percent}% assigned`) : t('固定余额', 'Fixed balances') }}</dd>
+              </div>
+              <div>
+                <dt><Cpu :size="13" />{{ t('可用模型', 'Models') }}</dt>
+                <dd :title="(previewPlan.allowed_models ?? []).join('\n')">{{ planModelsText(previewPlan) }}</dd>
+              </div>
+              <div>
+                <dt><ListOrdered :size="13" />{{ t('扣费优先级', 'Billing priority') }}</dt>
+                <dd>{{ previewPlan.priority ?? 0 }}</dd>
+              </div>
+              <div>
+                <dt><Timer :size="13" />{{ t('上次重算', 'Last recalculated') }}</dt>
+                <dd>{{ previewPlan.last_recalc_at ? formatDateTime(previewPlan.last_recalc_at) : '—' }}</dd>
+              </div>
+            </dl>
           </div>
-        </section>
+
+          <section class="plan-preview-members">
+            <div class="plan-members-head">
+              <span class="plan-members-title"><Users :size="14" />{{ t('成员', 'Members') }}<span class="count-pill">{{ previewPlan.members.length }}</span></span>
+              <NInput
+                v-if="previewPlan.members.length > 5"
+                v-model:value="previewMemberSearch"
+                size="small"
+                clearable
+                class="plan-members-search"
+                :placeholder="t('搜索成员', 'Search members')"
+              />
+            </div>
+            <div class="plan-members-columns" aria-hidden="true">
+              <span>{{ t('用户', 'User') }}</span>
+              <span>{{ t('剩余 / 分配', 'Left / Allocated') }}</span>
+            </div>
+            <div v-if="!previewPlan.members.length" class="plan-members-empty">{{ t('暂未分配成员', 'No members assigned') }}</div>
+            <div v-else-if="!previewMembers.length" class="plan-members-empty">{{ t('没有匹配的成员', 'No matching members') }}</div>
+            <div class="plan-members-scroll is-panel">
+              <div v-for="member in previewMembers" :key="member.id" class="plan-member-row is-detailed" :class="{ 'has-share': previewPlan.allocation_mode === 'percent', 'is-exhausted': member.exhausted }">
+                <span class="member-avatar" aria-hidden="true">{{ memberInitial(member) }}</span>
+                <div class="member-identity">
+                  <span class="single-line">{{ member.nickname || member.username }}</span>
+                  <small class="single-line">@{{ member.username }}</small>
+                </div>
+                <span v-if="previewPlan.allocation_mode === 'percent'" class="member-share">{{ member.share_percent }}%</span>
+                <div class="usage-track is-thin" :class="`is-${memberHealth(member)}`">
+                  <span :style="{ width: `${Math.min(100, member.consumed_percent)}%` }" />
+                </div>
+                <span class="member-amounts">
+                  <strong>{{ formatUsd(member.remaining_usd) }}</strong> / {{ formatUsd(member.allocated_usd) }}
+                </span>
+              </div>
+            </div>
+          </section>
+        </div>
 
         <footer class="plan-preview-footer">
           <NPopconfirm @positive-click="handleDeletePlan(previewPlan)">
@@ -1292,249 +1399,302 @@ onBeforeUnmount(() => {
       :style="{ width: 'min(780px, calc(100vw - 32px))' }"
     >
       <NForm label-placement="top" size="small">
-        <div class="editor-grid-2">
-          <NFormItem
-            :label="t('计划 ID', 'Plan ID')"
-            :required="!editingPlanId"
-          >
-            <NInput
-              v-model:value="formPlanId"
-              :disabled="Boolean(editingPlanId)"
-              :maxlength="80"
-              :placeholder="t('如 codex_weekly-1（数字/字母开头，仅含数字字母_-）', 'e.g. codex_weekly-1 (starts with letter/digit, only A-Z a-z 0-9 _ -)')"
-            >
-              <template #prefix>
-                <Hash :size="14" class="field-icon" />
-              </template>
-            </NInput>
-          </NFormItem>
-          <NFormItem :label="t('启用状态', 'Enabled')">
-            <NSwitch v-model:value="formEnabled" />
-          </NFormItem>
-        </div>
-
-        <div class="editor-grid-2">
-          <NFormItem :label="t('计划名称', 'Plan Name')" required>
-            <NInput v-model:value="formName" :placeholder="t('例如：Codex 主力周计划 / Claude Pro 池', 'e.g. Codex Weekly / Claude Pro Pool')">
-              <template #prefix>
-                <Tag :size="14" class="field-icon" />
-              </template>
-            </NInput>
-          </NFormItem>
-          <NFormItem :label="t('备注说明', 'Description')">
-            <NInput v-model:value="formDescription" :placeholder="t('可选说明', 'Optional notes')">
-              <template #prefix>
-                <FileText :size="14" class="field-icon" />
-              </template>
-            </NInput>
-          </NFormItem>
-        </div>
-
-        <NFormItem :label="t('绑定资源池对象', 'Bind pool resource')" required>
-          <div class="resource-select-row">
-            <NSelect
-              :value="formResourceKindFilter"
-              :options="resourceKinds"
-              :aria-label="t('资源类型', 'Resource type')"
-              @update:value="selectResourceKind"
-            />
-            <NSelect
-              v-model:value="formResourceKey"
-              filterable
-              :options="resourceSelectOptions"
-              :render-label="renderResourceLabel"
-              :placeholder="t('选择资源', 'Select a resource')"
-              :aria-label="t('选择资源', 'Select a resource')"
-            />
-            <NButton size="small" secondary :loading="syncingPool" :title="t('从 CPA 同步', 'Sync from CPA')" :aria-label="t('从 CPA 同步', 'Sync from CPA')" @click="handleSyncPool">
-              <template #icon><RefreshCw :size="14" /></template>
-            </NButton>
-          </div>
-        </NFormItem>
-
-        <div class="editor-grid-2">
-          <NFormItem :label="t('预算计算模式', 'Budget Mode')" required>
-            <NRadioGroup v-model:value="formBudgetMode">
-              <NRadioButton value="window_forecast" :disabled="!canUseWindowForecast">
-                <span class="radio-opt"><TrendingUp :size="13" />{{ t('动态窗口计算', 'Window forecast') }}</span>
-              </NRadioButton>
-              <NRadioButton value="fixed">
-                <span class="radio-opt"><Wallet :size="13" />{{ t('固定总额', 'Fixed Budget') }}</span>
-              </NRadioButton>
-            </NRadioGroup>
-          </NFormItem>
-          <NFormItem :label="t('计划持有资源占比 (%)', 'Resource Share (%)')" required>
-            <NInputNumber
-              v-model:value="formResourceSharePercent"
-              :min="1"
-              :max="100"
-              :precision="2"
-              :disabled="selectedResource?.kind === 'provider'"
-              style="width: 100%"
-            >
-              <template #prefix>
-                <PieChart :size="14" class="field-icon" />
-              </template>
-              <template #suffix>%</template>
-            </NInputNumber>
-          </NFormItem>
-        </div>
-
-        <div class="editor-grid-2">
-          <NFormItem v-if="formBudgetMode === 'window_forecast'" :label="t('绑定窗口（1 凭证可挂多窗口）', 'Bound Window')" required>
-            <NSelect
-              v-model:value="formWindowKey"
-              :options="availableWindowOptions"
-              :placeholder="t('选择额度窗口', 'Select quota window')"
-            />
-          </NFormItem>
-          <NFormItem :label="baselineLabel" required>
-            <NInputNumber
-              v-model:value="formBaselineUsd"
-              :min="formBudgetMode === 'window_forecast' ? 0.01 : 0"
-              :precision="2"
-              style="width: 100%"
-            >
-              <template #prefix>
-                <CircleDollarSign :size="14" class="field-icon" />
-              </template>
-            </NInputNumber>
-          </NFormItem>
-        </div>
-
-        <NFormItem :label="t('计划周期模式', 'Cycle Mode')" required>
-          <NRadioGroup v-model:value="formCycleMode">
-            <NRadioButton value="follow_resource" :disabled="!canUseFollowResource">
-              <span class="radio-opt"><RefreshCw :size="13" />{{ t('跟随官方周期', 'Follow official cycle') }}</span>
-            </NRadioButton>
-            <NRadioButton value="fixed_cycle">
-              <span class="radio-opt"><Repeat :size="13" />{{ t('固定周期', 'Fixed cycle') }}</span>
-            </NRadioButton>
-            <NRadioButton value="one_time">
-              <span class="radio-opt"><CalendarRange :size="13" />{{ t('单次时段', 'One-time') }}</span>
-            </NRadioButton>
-            <NRadioButton value="never_expires">
-              <span class="radio-opt">{{ t('永不过期', 'Never expires') }}</span>
-            </NRadioButton>
-          </NRadioGroup>
-        </NFormItem>
-
-        <NFormItem
-          v-if="formCycleMode === 'fixed_cycle'"
-          :label="t('固定循环时长', 'Fixed cycle duration')"
-        >
-          <NSpace align="center">
-            <NInputNumber
-              v-model:value="formCycleDuration"
-              :min="1"
-              :precision="0"
-              :placeholder="formUsesCalendarMonth && formWindowKey === 'monthly' ? t('按自然月', 'Calendar month') : t('输入时长', 'Enter duration')"
-              style="width: 128px"
-            >
-              <template #prefix><Clock :size="14" class="field-icon" /></template>
-            </NInputNumber>
-            <NSelect v-model:value="formCycleUnit" :options="cycleUnitOptions" :aria-label="t('时长单位', 'Duration unit')" style="width: 94px" />
-            <NButton size="tiny" secondary @click="setCycleDuration(5, 'minutes')">{{ t('5 分钟', '5 min') }}</NButton>
-            <NButton size="tiny" secondary @click="setCycleDuration(5, 'hours')">5h</NButton>
-            <NButton size="tiny" secondary @click="setCycleDuration(1, 'days')">24h</NButton>
-            <NButton size="tiny" secondary @click="setCycleDuration(7, 'days')">{{ t('7 天', '7 days') }}</NButton>
-            <NButton size="tiny" secondary @click="setCycleDuration(30, 'days')">{{ t('30 天', '30 days') }}</NButton>
-          </NSpace>
-        </NFormItem>
-
-        <div v-if="formCycleMode === 'fixed_cycle'" class="editor-grid-2">
-          <NFormItem :label="t('开始时间（可选）', 'Start time (optional)')">
-            <NDatePicker v-model:value="formFixedStartsAt" type="datetime" clearable style="width: 100%" />
-          </NFormItem>
-          <NFormItem :label="t('总截止时间（可选）', 'Plan deadline (optional)')">
-            <NDatePicker v-model:value="formFixedEndsAt" type="datetime" clearable style="width: 100%" />
-          </NFormItem>
-        </div>
-
-        <NFormItem v-if="formCycleMode === 'one_time'" :label="t('生效起止时间', 'Active Time Range')" required>
-          <NDatePicker v-model:value="formRangeTs" type="datetimerange" style="width: 100%" />
-        </NFormItem>
-
-        <div class="editor-grid-3">
-          <NFormItem :label="t('成员分配模式', 'Member Allocation Mode')" required>
-            <NRadioGroup v-model:value="formAllocationMode">
-              <NRadioButton value="percent">
-                <span class="radio-opt"><Percent :size="13" />{{ t('占比模式', 'Percent') }}</span>
-              </NRadioButton>
-              <NRadioButton value="fixed">
-                <span class="radio-opt"><CircleDollarSign :size="13" />{{ t('固定余额', 'Fixed') }}</span>
-              </NRadioButton>
-            </NRadioGroup>
-          </NFormItem>
-          <NFormItem :label="t('重算周期 (分钟)', 'Recalc Interval (min)')">
-            <NInputNumber v-model:value="formRecalcIntervalMinutes" :min="1" :max="1440" style="width: 100%">
-              <template #prefix>
-                <Timer :size="14" class="field-icon" />
-              </template>
-            </NInputNumber>
-          </NFormItem>
-          <NFormItem :label="t('动态余额容差 (USD)', 'Tolerance (USD)')">
-            <NInputNumber v-model:value="formToleranceUsd" :min="0" :precision="2" :disabled="formAllocationMode !== 'percent'" style="width: 100%">
-              <template #prefix>
-                <Scale :size="14" class="field-icon" />
-              </template>
-            </NInputNumber>
-          </NFormItem>
-        </div>
-
-        <NFormItem>
-          <template #label>
-            <span class="form-label-icon"><Users :size="14" />{{ t('选择参与用户', 'Plan Members') }}</span>
-          </template>
-          <div style="width: 100%">
-            <NSpace style="margin-bottom: 8px" justify="space-between" align="center">
-              <NButton secondary size="small" @click="openMemberPicker">
-                {{ formSelectedUserIds.length ? t(`修改已选的 ${formSelectedUserIds.length} 位用户`, `Edit ${formSelectedUserIds.length} selected users`) : t('选择用户', 'Select users') }}
-              </NButton>
-              <NButton v-if="formAllocationMode === 'percent' && formSelectedUserIds.length > 0" size="small" secondary @click="splitMembersEqually">
-                <template #icon><Scale :size="13" /></template>
-                {{ t('一键等分', 'Split Equally') }}
-              </NButton>
-            </NSpace>
-
-            <div v-if="formSelectedUserIds.length > 0" class="member-draft-list">
-              <div v-for="uid in formSelectedUserIds" :key="uid" class="member-draft-row">
-                <div class="member-draft-name">
-                  <strong>{{ userOptionMap.get(uid)?.nickname || userOptionMap.get(uid)?.username || `#${uid}` }}</strong>
-                  <span>@{{ userOptionMap.get(uid)?.username }}</span>
-                </div>
-                <template v-if="formAllocationMode === 'percent'">
-                  <NInputNumber
-                    :value="formMemberShares[uid] ?? 0"
-                    size="small"
-                    :min="0"
-                    :max="100"
-                    :precision="2"
-                    style="width: 130px"
-                    @update:value="(val) => { formMemberShares[uid] = val ?? 0 }"
-                  >
-                    <template #suffix>%</template>
-                  </NInputNumber>
-                  <span class="member-draft-preview">
-                    ≈ {{ formatUsd(previewPoolUsd * ((formMemberShares[uid] ?? 0) / 100)) }}
-                  </span>
-                </template>
-                <template v-else>
-                  <NInputNumber
-                    :value="formMemberFixed[uid] ?? 0"
-                    size="small"
-                    :min="0"
-                    :precision="2"
-                    style="width: 150px"
-                    @update:value="(val) => { formMemberFixed[uid] = val ?? 0 }"
-                  >
-                    <template #prefix>$</template>
-                  </NInputNumber>
-                </template>
-              </div>
+        <NTabs v-model:value="editorTab" type="line" animated class="editor-tabs">
+          <NTabPane name="basic">
+            <template #tab><span class="tab-label"><Tag :size="13" />{{ t('基本信息', 'Basics') }}</span></template>
+            <div class="editor-grid-2">
+              <NFormItem
+                :label="t('计划 ID', 'Plan ID')"
+                :required="!editingPlanId"
+              >
+                <NInput
+                  v-model:value="formPlanId"
+                  :disabled="Boolean(editingPlanId)"
+                  :maxlength="80"
+                  :placeholder="t('如 codex_weekly-1（数字/字母开头，仅含数字字母_-）', 'e.g. codex_weekly-1 (starts with letter/digit, only A-Z a-z 0-9 _ -)')"
+                >
+                  <template #prefix>
+                    <Hash :size="14" class="field-icon" />
+                  </template>
+                </NInput>
+              </NFormItem>
+              <NFormItem :label="t('启用状态', 'Enabled')">
+                <NSwitch v-model:value="formEnabled" />
+              </NFormItem>
             </div>
-          </div>
-        </NFormItem>
+
+            <div class="editor-grid-2">
+              <NFormItem :label="t('计划名称', 'Plan Name')" required>
+                <NInput v-model:value="formName" :placeholder="t('例如：Codex 主力周计划 / Claude Pro 池', 'e.g. Codex Weekly / Claude Pro Pool')">
+                  <template #prefix>
+                    <Tag :size="14" class="field-icon" />
+                  </template>
+                </NInput>
+              </NFormItem>
+              <NFormItem :label="t('备注说明', 'Description')">
+                <NInput v-model:value="formDescription" :placeholder="t('可选说明', 'Optional notes')">
+                  <template #prefix>
+                    <FileText :size="14" class="field-icon" />
+                  </template>
+                </NInput>
+              </NFormItem>
+            </div>
+
+            <NFormItem :label="t('扣费优先级', 'Billing priority')">
+              <div class="field-stack">
+                <NInputNumber v-model:value="formPriority" :min="0" :max="100" :precision="0" style="width: 160px">
+                  <template #prefix>
+                    <ListOrdered :size="14" class="field-icon" />
+                  </template>
+                </NInputNumber>
+                <span class="field-hint">
+                  {{ t('成员同时加入多个计划时，数值越大越先扣费；相同时限定模型的计划优先，再按周期结束时间。', 'When a member is in several plans, higher numbers are charged first. Ties go to model-limited plans, then to the cycle that ends first.') }}
+                </span>
+              </div>
+            </NFormItem>
+          </NTabPane>
+          <NTabPane name="resource">
+            <template #tab><span class="tab-label"><Layers3 :size="13" />{{ t('资源与周期', 'Resource & cycle') }}</span></template>
+            <NFormItem :label="t('绑定资源池对象', 'Bind pool resource')" required>
+              <div class="resource-select-row">
+                <NSelect
+                  :value="formResourceKindFilter"
+                  :options="resourceKinds"
+                  :aria-label="t('资源类型', 'Resource type')"
+                  @update:value="selectResourceKind"
+                />
+                <NSelect
+                  v-model:value="formResourceKey"
+                  filterable
+                  :options="resourceSelectOptions"
+                  :render-label="renderResourceLabel"
+                  :placeholder="t('选择资源', 'Select a resource')"
+                  :aria-label="t('选择资源', 'Select a resource')"
+                />
+                <NButton size="small" secondary :loading="syncingPool" :title="t('从 CPA 同步', 'Sync from CPA')" :aria-label="t('从 CPA 同步', 'Sync from CPA')" @click="handleSyncPool">
+                  <template #icon><RefreshCw :size="14" /></template>
+                </NButton>
+              </div>
+            </NFormItem>
+
+            <div class="editor-grid-2">
+              <NFormItem :label="t('预算计算模式', 'Budget Mode')" required>
+                <NRadioGroup v-model:value="formBudgetMode">
+                  <NRadioButton value="window_forecast" :disabled="!canUseWindowForecast">
+                    <span class="radio-opt"><TrendingUp :size="13" />{{ t('动态窗口计算', 'Window forecast') }}</span>
+                  </NRadioButton>
+                  <NRadioButton value="fixed">
+                    <span class="radio-opt"><Wallet :size="13" />{{ t('固定总额', 'Fixed Budget') }}</span>
+                  </NRadioButton>
+                </NRadioGroup>
+              </NFormItem>
+              <NFormItem :label="t('计划持有资源占比 (%)', 'Resource Share (%)')" required>
+                <NInputNumber
+                  v-model:value="formResourceSharePercent"
+                  :min="1"
+                  :max="100"
+                  :precision="2"
+                  :disabled="selectedResource?.kind === 'provider'"
+                  style="width: 100%"
+                >
+                  <template #prefix>
+                    <PieChart :size="14" class="field-icon" />
+                  </template>
+                  <template #suffix>%</template>
+                </NInputNumber>
+              </NFormItem>
+            </div>
+
+            <div class="editor-grid-2">
+              <NFormItem v-if="formBudgetMode === 'window_forecast'" :label="t('绑定窗口（1 凭证可挂多窗口）', 'Bound Window')" required>
+                <NSelect
+                  v-model:value="formWindowKey"
+                  :options="availableWindowOptions"
+                  :placeholder="t('选择额度窗口', 'Select quota window')"
+                />
+              </NFormItem>
+              <NFormItem :label="baselineLabel" required>
+                <NInputNumber
+                  v-model:value="formBaselineUsd"
+                  :min="formBudgetMode === 'window_forecast' ? 0.01 : 0"
+                  :precision="2"
+                  style="width: 100%"
+                >
+                  <template #prefix>
+                    <CircleDollarSign :size="14" class="field-icon" />
+                  </template>
+                </NInputNumber>
+              </NFormItem>
+            </div>
+
+            <NFormItem :label="t('计划周期模式', 'Cycle Mode')" required>
+              <NRadioGroup v-model:value="formCycleMode">
+                <NRadioButton value="follow_resource" :disabled="!canUseFollowResource">
+                  <span class="radio-opt"><RefreshCw :size="13" />{{ t('跟随官方周期', 'Follow official cycle') }}</span>
+                </NRadioButton>
+                <NRadioButton value="fixed_cycle">
+                  <span class="radio-opt"><Repeat :size="13" />{{ t('固定周期', 'Fixed cycle') }}</span>
+                </NRadioButton>
+                <NRadioButton value="one_time">
+                  <span class="radio-opt"><CalendarRange :size="13" />{{ t('单次时段', 'One-time') }}</span>
+                </NRadioButton>
+                <NRadioButton value="never_expires">
+                  <span class="radio-opt">{{ t('永不过期', 'Never expires') }}</span>
+                </NRadioButton>
+              </NRadioGroup>
+            </NFormItem>
+
+            <NFormItem
+              v-if="formCycleMode === 'fixed_cycle'"
+              :label="t('固定循环时长', 'Fixed cycle duration')"
+            >
+              <NSpace align="center">
+                <NInputNumber
+                  v-model:value="formCycleDuration"
+                  :min="1"
+                  :precision="0"
+                  :placeholder="formUsesCalendarMonth && formWindowKey === 'monthly' ? t('按自然月', 'Calendar month') : t('输入时长', 'Enter duration')"
+                  style="width: 128px"
+                >
+                  <template #prefix><Clock :size="14" class="field-icon" /></template>
+                </NInputNumber>
+                <NSelect v-model:value="formCycleUnit" :options="cycleUnitOptions" :aria-label="t('时长单位', 'Duration unit')" style="width: 94px" />
+                <NButton size="tiny" secondary @click="setCycleDuration(5, 'minutes')">{{ t('5 分钟', '5 min') }}</NButton>
+                <NButton size="tiny" secondary @click="setCycleDuration(5, 'hours')">5h</NButton>
+                <NButton size="tiny" secondary @click="setCycleDuration(1, 'days')">24h</NButton>
+                <NButton size="tiny" secondary @click="setCycleDuration(7, 'days')">{{ t('7 天', '7 days') }}</NButton>
+                <NButton size="tiny" secondary @click="setCycleDuration(30, 'days')">{{ t('30 天', '30 days') }}</NButton>
+              </NSpace>
+            </NFormItem>
+
+            <div v-if="formCycleMode === 'fixed_cycle'" class="editor-grid-2">
+              <NFormItem :label="t('开始时间（可选）', 'Start time (optional)')">
+                <NDatePicker v-model:value="formFixedStartsAt" type="datetime" clearable style="width: 100%" />
+              </NFormItem>
+              <NFormItem :label="t('总截止时间（可选）', 'Plan deadline (optional)')">
+                <NDatePicker v-model:value="formFixedEndsAt" type="datetime" clearable style="width: 100%" />
+              </NFormItem>
+            </div>
+
+            <NFormItem v-if="formCycleMode === 'one_time'" :label="t('生效起止时间', 'Active Time Range')" required>
+              <NDatePicker v-model:value="formRangeTs" type="datetimerange" style="width: 100%" />
+            </NFormItem>
+          </NTabPane>
+          <NTabPane name="members">
+            <template #tab>
+              <span class="tab-label"><Users :size="13" />{{ t('成员', 'Members') }}<span v-if="formSelectedUserIds.length" class="count-pill">{{ formSelectedUserIds.length }}</span></span>
+            </template>
+            <div class="editor-grid-3">
+              <NFormItem :label="t('成员分配模式', 'Member Allocation Mode')" required>
+                <NRadioGroup v-model:value="formAllocationMode">
+                  <NRadioButton value="percent">
+                    <span class="radio-opt"><Percent :size="13" />{{ t('占比模式', 'Percent') }}</span>
+                  </NRadioButton>
+                  <NRadioButton value="fixed">
+                    <span class="radio-opt"><CircleDollarSign :size="13" />{{ t('固定余额', 'Fixed') }}</span>
+                  </NRadioButton>
+                </NRadioGroup>
+              </NFormItem>
+              <NFormItem :label="t('重算周期 (分钟)', 'Recalc Interval (min)')">
+                <NInputNumber v-model:value="formRecalcIntervalMinutes" :min="1" :max="1440" style="width: 100%">
+                  <template #prefix>
+                    <Timer :size="14" class="field-icon" />
+                  </template>
+                </NInputNumber>
+              </NFormItem>
+              <NFormItem :label="t('动态余额容差 (USD)', 'Tolerance (USD)')">
+                <NInputNumber v-model:value="formToleranceUsd" :min="0" :precision="2" :disabled="formAllocationMode !== 'percent'" style="width: 100%">
+                  <template #prefix>
+                    <Scale :size="14" class="field-icon" />
+                  </template>
+                </NInputNumber>
+              </NFormItem>
+            </div>
+
+            <NFormItem>
+              <template #label>
+                <span class="form-label-icon"><Users :size="14" />{{ t('选择参与用户', 'Plan Members') }}</span>
+              </template>
+              <div style="width: 100%">
+                <NSpace style="margin-bottom: 8px" justify="space-between" align="center">
+                  <NButton secondary size="small" @click="openMemberPicker">
+                    {{ formSelectedUserIds.length ? t(`修改已选的 ${formSelectedUserIds.length} 位用户`, `Edit ${formSelectedUserIds.length} selected users`) : t('选择用户', 'Select users') }}
+                  </NButton>
+                  <NButton v-if="formAllocationMode === 'percent' && formSelectedUserIds.length > 0" size="small" secondary @click="splitMembersEqually">
+                    <template #icon><Scale :size="13" /></template>
+                    {{ t('一键等分', 'Split Equally') }}
+                  </NButton>
+                </NSpace>
+
+                <div v-if="formSelectedUserIds.length > 0" class="member-draft-list">
+                  <div v-for="uid in formSelectedUserIds" :key="uid" class="member-draft-row">
+                    <div class="member-draft-name">
+                      <strong>{{ userOptionMap.get(uid)?.nickname || userOptionMap.get(uid)?.username || `#${uid}` }}</strong>
+                      <span>@{{ userOptionMap.get(uid)?.username }}</span>
+                    </div>
+                    <template v-if="formAllocationMode === 'percent'">
+                      <NInputNumber
+                        :value="formMemberShares[uid] ?? 0"
+                        size="small"
+                        :min="0"
+                        :max="100"
+                        :precision="2"
+                        style="width: 130px"
+                        @update:value="(val) => { formMemberShares[uid] = val ?? 0 }"
+                      >
+                        <template #suffix>%</template>
+                      </NInputNumber>
+                      <span class="member-draft-preview">
+                        ≈ {{ formatUsd(previewPoolUsd * ((formMemberShares[uid] ?? 0) / 100)) }}
+                      </span>
+                    </template>
+                    <template v-else>
+                      <NInputNumber
+                        :value="formMemberFixed[uid] ?? 0"
+                        size="small"
+                        :min="0"
+                        :precision="2"
+                        style="width: 150px"
+                        @update:value="(val) => { formMemberFixed[uid] = val ?? 0 }"
+                      >
+                        <template #prefix>$</template>
+                      </NInputNumber>
+                    </template>
+                  </div>
+                </div>
+              </div>
+            </NFormItem>
+          </NTabPane>
+          <NTabPane name="models">
+            <template #tab>
+              <span class="tab-label"><Cpu :size="13" />{{ t('模型', 'Models') }}<span v-if="formModelScope === 'limited' && formAllowedModels.length" class="count-pill">{{ formAllowedModels.length }}</span></span>
+            </template>
+            <NFormItem :label="t('可用模型', 'Available models')">
+              <div class="field-stack">
+                <NRadioGroup v-model:value="formModelScope">
+                  <NRadioButton value="all">{{ t('全部模型', 'All models') }}</NRadioButton>
+                  <NRadioButton value="limited">{{ t('仅限指定模型', 'Only selected models') }}</NRadioButton>
+                </NRadioGroup>
+                <NSelect
+                  v-if="formModelScope === 'limited'"
+                  v-model:value="formAllowedModels"
+                  multiple
+                  filterable
+                  tag
+                  clearable
+                  :loading="resourceModelsLoading"
+                  :options="modelOptions"
+                  :placeholder="t('选择或输入模型，例如 gpt-6.2-sol、claude-opus-*', 'Pick or type models, e.g. gpt-6.2-sol, claude-opus-*')"
+                />
+                <span class="field-hint">
+                  {{ formModelScope === 'limited'
+                    ? t('不在列表中的模型会被路由插件直接拒绝。末尾的 * 按前缀匹配；推理强度后缀如 (high) 会被忽略。', 'Models outside the list are rejected by the router. A trailing * matches by prefix; reasoning suffixes such as (high) are ignored.')
+                    : t('成员可以通过此计划使用该资源的所有模型。', 'Members can use every model of this resource through the plan.') }}
+                </span>
+              </div>
+            </NFormItem>
+          </NTabPane>
+        </NTabs>
 
         <div class="modal-footer-actions">
           <NButton secondary @click="editorVisible = false">{{ t('取消', 'Cancel') }}</NButton>
@@ -1576,6 +1736,30 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.editor-tabs :deep(.n-tab-pane) {
+  padding-top: 14px;
+  min-height: 360px;
+}
+
+.tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.field-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.field-hint {
+  color: var(--cpa-text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .plan-metrics {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
@@ -1990,13 +2174,6 @@ onBeforeUnmount(() => {
   padding-right: 2px;
 }
 
-.plan-members-scroll.is-tall {
-  max-height: none;
-  overflow: visible;
-  margin-right: 0;
-  padding-right: 0;
-}
-
 .plan-members-empty {
   padding: 10px 0;
   color: var(--cpa-text-muted);
@@ -2079,14 +2256,14 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
-/* Preview dialog */
+/* Preview dialog: fixed header and footer, overview on the left, members on the right */
 .plan-preview {
-  width: min(640px, calc(100vw - 32px));
+  width: min(920px, calc(100vw - 32px));
   max-height: calc(100vh - 48px);
-  overflow-y: auto;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   padding: 20px 22px 18px;
   border: 1px solid var(--cpa-border);
   border-radius: 14px;
@@ -2107,6 +2284,86 @@ onBeforeUnmount(() => {
   font-weight: 650;
   color: var(--cpa-text-strong);
   overflow-wrap: anywhere;
+}
+
+.plan-preview-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 18px;
+}
+
+.plan-preview-main {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-right: 4px;
+  scrollbar-gutter: stable;
+}
+
+.plan-preview-members {
+  /* Size containment keeps a long member list from growing the dialog: the
+     panel takes the overview column's height and scrolls inside. */
+  contain: size;
+  min-height: 280px;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--cpa-border);
+  border-radius: 10px;
+  background: var(--cpa-surface);
+  overflow: hidden;
+}
+
+.plan-preview-members .plan-members-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--cpa-border);
+}
+
+.plan-members-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--cpa-text-strong);
+}
+
+.plan-members-search {
+  max-width: 180px;
+}
+
+.plan-members-columns {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 12px;
+  color: var(--cpa-text-muted);
+  font-size: 11.5px;
+  background: var(--cpa-surface-muted);
+}
+
+.plan-preview-members .plan-members-empty {
+  padding: 16px 12px;
+}
+
+.plan-members-scroll.is-panel {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  margin: 0;
+  padding: 0 12px;
+  overflow-y: auto;
+}
+
+.plan-members-scroll.is-panel .plan-member-row:first-child {
+  border-top: 0;
 }
 
 .plan-preview-desc {
@@ -2149,37 +2406,37 @@ onBeforeUnmount(() => {
 
 .plan-preview-info {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0;
   margin: 0;
-  border-top: 1px solid var(--cpa-border);
 }
 
 .plan-preview-info > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
   min-width: 0;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--cpa-border);
+  padding: 8px 0;
+  border-bottom: 1px dashed var(--cpa-border);
 }
 
-.plan-preview-info > div:nth-child(even) {
-  padding-left: 16px;
-}
-
-.plan-preview-info > div:last-child:nth-child(odd) {
-  grid-column: 1 / -1;
+.plan-preview-info > div:last-child {
+  border-bottom: 0;
 }
 
 .plan-preview-info dt {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 5px;
   color: var(--cpa-text-muted);
   font-size: 12px;
 }
 
 .plan-preview-info dd {
-  margin: 3px 0 0;
-  font-size: 13.5px;
+  margin: 0;
+  min-width: 0;
+  font-size: 13px;
+  text-align: right;
   overflow-wrap: anywhere;
 }
 
@@ -2195,6 +2452,37 @@ onBeforeUnmount(() => {
   flex: 1;
 }
 
+/* Narrow screens: stack the columns; the body scrolls and the member list keeps its own scroll. */
+@media (max-width: 760px) {
+  .plan-preview {
+    max-height: calc(100vh - 32px);
+  }
+
+  .plan-preview-body {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .plan-preview-main {
+    flex-shrink: 0;
+    overflow: visible;
+    padding-right: 0;
+  }
+
+  .plan-preview-members {
+    flex-shrink: 0;
+    contain: none;
+    min-height: 0;
+  }
+
+  .plan-members-scroll.is-panel {
+    flex: none;
+    max-height: 320px;
+  }
+}
+
 @media (max-width: 560px) {
   .plan-card-controls .status-pill {
     display: none;
@@ -2202,14 +2490,6 @@ onBeforeUnmount(() => {
 
   .plan-preview {
     padding: 16px;
-  }
-
-  .plan-preview-info {
-    grid-template-columns: 1fr;
-  }
-
-  .plan-preview-info > div:nth-child(even) {
-    padding-left: 0;
   }
 
   .plan-member-row.is-detailed,

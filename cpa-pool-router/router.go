@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -105,6 +106,9 @@ type RouterRuleTarget struct {
 	AuthIndex      string  `json:"auth_index,omitempty"`
 	CompatName     string  `json:"compat_name,omitempty"`
 	RemainingUSD   float64 `json:"remaining_usd"`
+	// AllowedModels limits the target to these models; empty allows every model.
+	// A trailing "*" matches by prefix.
+	AllowedModels []string `json:"allowed_models,omitempty"`
 }
 
 type RouterKeyRule struct {
@@ -197,11 +201,90 @@ type credMatcher struct {
 	authIndices map[string]struct{}
 }
 
-type compiledKeyRule struct {
-	hasTargets      bool
+// targetMatcher indexes the resources of a set of targets for O(1) candidate lookups.
+type targetMatcher struct {
 	credsByProvider map[string]*credMatcher
 	providers       map[string]struct{}
 	compatNames     map[string]struct{}
+}
+
+// modelSet is a compiled AllowedModels list.
+type modelSet struct {
+	exact    map[string]struct{}
+	prefixes []string
+}
+
+func compileModelSet(models []string) (modelSet, string) {
+	set := modelSet{exact: map[string]struct{}{}}
+	keys := make([]string, 0, len(models))
+	for _, raw := range models {
+		m := normalizeModelName(raw)
+		if m == "" {
+			continue
+		}
+		if strings.HasSuffix(m, "*") {
+			set.prefixes = append(set.prefixes, strings.TrimSuffix(m, "*"))
+		} else {
+			set.exact[m] = struct{}{}
+		}
+		keys = append(keys, m)
+	}
+	sort.Strings(keys)
+	return set, strings.Join(keys, "\x00")
+}
+
+func (s modelSet) allows(model string) bool {
+	m := normalizeModelName(model)
+	if m == "" {
+		// Without a model name there is nothing to restrict on.
+		return true
+	}
+	if _, ok := s.exact[m]; ok {
+		return true
+	}
+	for _, p := range s.prefixes {
+		if strings.HasPrefix(m, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeModelName lower-cases a model name and drops a reasoning suffix
+// such as "(high)", so "gpt-6.2-sol(high)" matches "gpt-6.2-sol".
+func normalizeModelName(model string) string {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if i := strings.LastIndexByte(m, '('); i > 0 && strings.HasSuffix(m, ")") {
+		m = strings.TrimSpace(m[:i])
+	}
+	return m
+}
+
+type scopedMatcher struct {
+	models modelSet
+	targetMatcher
+}
+
+type compiledKeyRule struct {
+	hasTargets bool
+	// anyModel is true when at least one target allows every model.
+	anyModel bool
+	targetMatcher
+	// scoped holds targets limited to specific models, grouped by model list.
+	scoped []*scopedMatcher
+}
+
+// allowsModel reports whether any target of the rule may serve model.
+func (r *compiledKeyRule) allowsModel(model string) bool {
+	if r.anyModel {
+		return true
+	}
+	for _, sm := range r.scoped {
+		if sm.models.allows(model) {
+			return true
+		}
+	}
+	return false
 }
 
 type compiledSnapshot struct {
@@ -214,6 +297,7 @@ type compiledSnapshot struct {
 var (
 	errBodyUnboundAPIKey      = []byte(`{"error":{"code":"unbound_api_key","message":"API key is not bound to any user plan","type":"permission_error"}}`)
 	errBodyPlanQuotaExhausted = []byte(`{"error":{"code":"plan_quota_exhausted","message":"All assigned plans are exhausted or inactive","type":"permission_error"}}`)
+	errBodyModelNotAllowed    = []byte(`{"error":{"code":"model_not_allowed","message":"The requested model is not included in any assigned plan","type":"permission_error"}}`)
 )
 
 func normalizeProviderAlias(provider string) string {
@@ -240,7 +324,20 @@ func compileSnapshot(snap RouterRulesSnapshot, synced bool) *compiledSnapshot {
 		cr := compiledKeyRule{hasTargets: len(rule.Targets) > 0}
 		if cr.hasTargets {
 			eligibleCount++
+			scopedByKey := map[string]*scopedMatcher{}
 			for _, t := range rule.Targets {
+				dst := &cr.targetMatcher
+				if set, key := compileModelSet(t.AllowedModels); key != "" {
+					sm := scopedByKey[key]
+					if sm == nil {
+						sm = &scopedMatcher{models: set}
+						scopedByKey[key] = sm
+						cr.scoped = append(cr.scoped, sm)
+					}
+					dst = &sm.targetMatcher
+				} else {
+					cr.anyModel = true
+				}
 				kind := strings.ToLower(strings.TrimSpace(t.ResourceKind))
 				if kind == "credential" {
 					rawProv := strings.ToLower(strings.TrimSpace(t.Provider))
@@ -248,17 +345,17 @@ func compileSnapshot(snap RouterRulesSnapshot, synced bool) *compiledSnapshot {
 					if normProv == "" {
 						continue
 					}
-					if cr.credsByProvider == nil {
-						cr.credsByProvider = map[string]*credMatcher{}
+					if dst.credsByProvider == nil {
+						dst.credsByProvider = map[string]*credMatcher{}
 					}
 					addToMatcher := func(provKey string) {
 						if provKey == "" {
 							return
 						}
-						m := cr.credsByProvider[provKey]
+						m := dst.credsByProvider[provKey]
 						if m == nil {
 							m = &credMatcher{}
-							cr.credsByProvider[provKey] = m
+							dst.credsByProvider[provKey] = m
 						}
 						id := strings.ToLower(strings.TrimSpace(t.CredentialID))
 						name := strings.ToLower(strings.TrimSpace(t.CredentialName))
@@ -307,13 +404,13 @@ func compileSnapshot(snap RouterRulesSnapshot, synced bool) *compiledSnapshot {
 							if provKey == "" {
 								return
 							}
-							if cr.credsByProvider == nil {
-								cr.credsByProvider = map[string]*credMatcher{}
+							if dst.credsByProvider == nil {
+								dst.credsByProvider = map[string]*credMatcher{}
 							}
-							m := cr.credsByProvider[provKey]
+							m := dst.credsByProvider[provKey]
 							if m == nil {
 								m = &credMatcher{}
-								cr.credsByProvider[provKey] = m
+								dst.credsByProvider[provKey] = m
 							}
 							if m.ids == nil {
 								m.ids = map[string]struct{}{}
@@ -330,22 +427,22 @@ func compileSnapshot(snap RouterRulesSnapshot, synced bool) *compiledSnapshot {
 						}
 						continue
 					}
-					if cr.providers == nil {
-						cr.providers = map[string]struct{}{}
+					if dst.providers == nil {
+						dst.providers = map[string]struct{}{}
 					}
 					if prov := strings.ToLower(strings.TrimSpace(t.Provider)); prov != "" {
-						cr.providers[prov] = struct{}{}
+						dst.providers[prov] = struct{}{}
 						if norm := normalizeProviderAlias(prov); norm != "" {
-							cr.providers[norm] = struct{}{}
+							dst.providers[norm] = struct{}{}
 						}
 					}
 					if name := strings.ToLower(strings.TrimSpace(t.CompatName)); name != "" {
-						cr.providers[name] = struct{}{}
-						cr.providers["openai-compatible-"+name] = struct{}{}
-						if cr.compatNames == nil {
-							cr.compatNames = map[string]struct{}{}
+						dst.providers[name] = struct{}{}
+						dst.providers["openai-compatible-"+name] = struct{}{}
+						if dst.compatNames == nil {
+							dst.compatNames = map[string]struct{}{}
 						}
-						cr.compatNames[name] = struct{}{}
+						dst.compatNames[name] = struct{}{}
 					}
 				}
 			}
@@ -380,19 +477,34 @@ func candidateAttr(c SchedulerAuthCandidate, keys ...string) string {
 	return ""
 }
 
+// candidateUnavailable reports whether CPA marked the candidate disabled.
+//
+// CPA only offers candidates that pass its own cooldown and quota checks, so
+// the router must not second-guess availability. In particular CPA leaves an
+// auth in status "error" after any failed call until the next success: treating
+// that as unavailable would reject every request and the auth could never
+// recover.
 func candidateUnavailable(status string) bool {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "disabled", "unavailable", "cooldown", "cooling", "error", "suspended", "exhausted", "invalid", "revoked":
-		return true
-	default:
-		return false
-	}
+	return strings.EqualFold(strings.TrimSpace(status), "disabled")
 }
 
-func candidateMatchesCompiledRule(c SchedulerAuthCandidate, rule compiledKeyRule) bool {
+// candidateMatchesCompiledRule reports whether the rule lets candidate c serve model.
+func candidateMatchesCompiledRule(c SchedulerAuthCandidate, rule *compiledKeyRule, model string) bool {
 	if candidateUnavailable(c.Status) {
 		return false
 	}
+	if rule.anyModel && candidateMatchesTargets(c, &rule.targetMatcher) {
+		return true
+	}
+	for _, sm := range rule.scoped {
+		if sm.models.allows(model) && candidateMatchesTargets(c, &sm.targetMatcher) {
+			return true
+		}
+	}
+	return false
+}
+
+func candidateMatchesTargets(c SchedulerAuthCandidate, rule *targetMatcher) bool {
 	cProvider := strings.ToLower(strings.TrimSpace(c.Provider))
 	normProvider := normalizeProviderAlias(cProvider)
 
@@ -708,6 +820,13 @@ func (e *RouterEngine) InterceptBefore(req RequestInterceptRequest) RequestInter
 	if !rule.hasTargets {
 		return rejectStaticHTTP403(errBodyPlanQuotaExhausted)
 	}
+	model := req.Model
+	if strings.TrimSpace(model) == "" {
+		model = req.RequestedModel
+	}
+	if !rule.allowsModel(model) {
+		return rejectStaticHTTP403(errBodyModelNotAllowed)
+	}
 	return RequestInterceptResponse{}
 }
 
@@ -761,11 +880,20 @@ func (e *RouterEngine) Pick(req SchedulerPickRequest) SchedulerPickResponse {
 		}
 	}
 
+	if !rule.allowsModel(req.Model) {
+		return SchedulerPickResponse{
+			Handled:      true,
+			Reject:       true,
+			RejectCode:   "model_not_allowed",
+			RejectReason: "The requested model is not included in any assigned plan",
+		}
+	}
+
 	var firstMatchedID string
 	matchedCount := 0
 	var excluded []string
 	for _, cand := range req.Candidates {
-		if candidateMatchesCompiledRule(cand, rule) {
+		if candidateMatchesCompiledRule(cand, &rule, req.Model) {
 			if matchedCount == 0 {
 				firstMatchedID = cand.ID
 			}

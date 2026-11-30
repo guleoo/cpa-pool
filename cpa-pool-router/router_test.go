@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestRouterEngineMultiProviderPlanRoutingAndStrictIsolation(t *testing.T) {
@@ -359,17 +361,32 @@ func TestRouterEngineScopedProviderSharedFileMetadataStatusAndHeaderDeterminism(
 		t.Fatalf("virtual shared file leaked sibling candidate: %+v", pickVirtualLeak)
 	}
 
-	// 4. Disabled/cooldown candidate must NOT be picked even if it is the sole matching ID.
+	// 4. A disabled candidate must NOT be picked even if it is the sole matching ID.
 	pickDisabled := engine.Pick(SchedulerPickRequest{
 		Provider: "codex",
 		Options:  SchedulerOptions{Metadata: map[string]any{"caller_scope": userScope}},
 		Candidates: []SchedulerAuthCandidate{
 			{ID: "shared.json", Provider: "codex", Status: "disabled", Attributes: map[string]string{"auth_index": "idx-a"}},
-			{ID: "shared.json", Provider: "codex", Status: "cooldown", Attributes: map[string]string{"auth_index": "idx-a"}},
 		},
 	})
 	if !pickDisabled.Handled || !pickDisabled.Reject || pickDisabled.RejectCode != "auth_unavailable" {
-		t.Fatalf("unavailable candidate was selected: %+v", pickDisabled)
+		t.Fatalf("disabled candidate was selected: %+v", pickDisabled)
+	}
+
+	// 4b. CPA keeps status "error" after a failed call until the next success and
+	// still offers the auth once its cooldown ends. The router must pick it, or a
+	// single-credential plan stays rejected forever.
+	for _, status := range []string{"error", "cooldown", "unavailable", "refreshing", "pending", ""} {
+		pick := engine.Pick(SchedulerPickRequest{
+			Provider: "codex",
+			Options:  SchedulerOptions{Metadata: map[string]any{"caller_scope": userScope}},
+			Candidates: []SchedulerAuthCandidate{
+				{ID: "shared.json", Provider: "codex", Status: status, Attributes: map[string]string{"auth_index": "idx-a"}},
+			},
+		})
+		if !pick.Handled || pick.Reject || pick.AuthID != "shared.json" {
+			t.Fatalf("candidate offered by CPA with status %q was rejected: %+v", status, pick)
+		}
 	}
 
 	// 5. Deterministic header fallback precedence (Authorization beats X-Api-Key across repeated runs).
@@ -504,4 +521,71 @@ func BenchmarkRouterEngineHotPath(b *testing.B) {
 			_ = engine.Pick(pickReq)
 		}
 	})
+}
+
+func TestRouterEnginePlanModelRestrictions(t *testing.T) {
+	engine := NewRouterEngine()
+	defer engine.Stop()
+
+	scope := computeCallerScope("sk-model-user")
+	cred := func(planID int, idx string, models ...string) RouterRuleTarget {
+		return RouterRuleTarget{
+			PlanID: planID, ResourceKey: "cred:codex:" + idx, ResourceKind: "credential",
+			Provider: "codex", CredentialID: idx + ".json", CredentialName: idx + ".json",
+			AuthIndex: idx, RemainingUSD: 10, AllowedModels: models,
+		}
+	}
+	apply := func(targets ...RouterRuleTarget) {
+		engine.ApplySnapshot(RouterRulesSnapshot{
+			Version: time.Now().UnixNano(),
+			Keys:    map[string]RouterKeyRule{scope: {UserID: 1, Username: "u", Targets: targets}},
+		}, "")
+	}
+	candidates := []SchedulerAuthCandidate{
+		{ID: "a.json", Provider: "codex", Attributes: map[string]string{"auth_index": "a"}},
+		{ID: "b.json", Provider: "codex", Attributes: map[string]string{"auth_index": "b"}},
+	}
+	pick := func(model string) SchedulerPickResponse {
+		return engine.Pick(SchedulerPickRequest{
+			Provider: "codex", Model: model,
+			Options:    SchedulerOptions{Metadata: map[string]any{"caller_scope": scope}},
+			Candidates: candidates,
+		})
+	}
+	intercept := func(model string) RequestInterceptResponse {
+		return engine.InterceptBefore(RequestInterceptRequest{Model: model, CallerScope: scope})
+	}
+
+	// Only a sol-limited plan on credential a.
+	apply(cred(1, "a", "gpt-6.2-sol", "claude-opus-*"))
+	for _, model := range []string{"gpt-6.2-sol", "GPT-6.2-Sol(high)", "claude-opus-5"} {
+		if got := pick(model); got.Reject || got.AuthID != "a.json" {
+			t.Fatalf("%s should route to a: %+v", model, got)
+		}
+		if got := intercept(model); got.Terminate {
+			t.Fatalf("%s should pass intercept: %+v", model, got)
+		}
+	}
+	if got := pick("gpt-6.2-astra"); !got.Reject || got.RejectCode != "model_not_allowed" {
+		t.Fatalf("astra should be rejected: %+v", got)
+	}
+	if got := intercept("gpt-6.2-astra"); !got.Terminate || got.StatusCode != http.StatusForbidden ||
+		!strings.Contains(string(got.ResponseBody), "model_not_allowed") {
+		t.Fatalf("astra should be rejected at intercept: %+v", got)
+	}
+
+	// sol-limited plan on a plus an unrestricted plan on b.
+	apply(cred(1, "a", "gpt-6.2-sol"), cred(2, "b"))
+	if got := pick("gpt-6.2-astra"); got.Reject || got.AuthID != "b.json" {
+		t.Fatalf("astra should only use b: %+v", got)
+	}
+	if got := pick("gpt-6.2-sol"); got.Reject || got.AuthID != "" || len(got.ExcludeCandidates) != 0 {
+		t.Fatalf("sol should be allowed on both a and b: %+v", got)
+	}
+
+	// Both plans on the same credential: the union of their models is routable.
+	apply(cred(1, "a", "gpt-6.2-sol"), cred(2, "a"))
+	if got := pick("gpt-6.2-astra"); got.Reject || got.AuthID != "a.json" {
+		t.Fatalf("astra should use a through the unrestricted plan: %+v", got)
+	}
 }

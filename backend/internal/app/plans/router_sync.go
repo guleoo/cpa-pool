@@ -187,6 +187,7 @@ func (svc *Service) buildRouterRulesSnapshotFromData(
 				continue
 			}
 			target := reg.BuildRouteTarget(res, row.ID, row.Name, m.RemainingUSD)
+			target.AllowedModels = p.AllowedModels.Slice()
 			targetsByUser[m.UserID] = append(targetsByUser[m.UserID], target)
 		}
 	}

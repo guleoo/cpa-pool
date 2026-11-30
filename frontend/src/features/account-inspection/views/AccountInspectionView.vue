@@ -396,6 +396,25 @@ function meterColor(value: number | null, threshold: number): string {
   return 'var(--cpa-success)'
 }
 
+function primaryWindowLabel(row: InspectionRow): string {
+  switch (row.primary_window) {
+    case 'daily':
+      return t('日窗口', 'Daily Window')
+    case 'monthly':
+      return t('月窗口', 'Monthly Window')
+    case undefined:
+    case '':
+    case '5h':
+      return t('5 小时窗口', '5h Window')
+    default:
+      return row.primary_window
+  }
+}
+
+function quotaWindowCount(row: InspectionRow): number {
+  return (row.five_hour != null ? 1 : 0) + (row.weekly != null ? 1 : 0)
+}
+
 function formatPercent(v: number | null | undefined): string {
   if (v === null || v === undefined || Number.isNaN(v)) return '--'
   return `${v.toFixed(1)}%`
@@ -813,17 +832,20 @@ const historyColumns = computed<DataTableColumns<InspectionRow>>(() => [
                         {{ t('守护接管', 'Owned') }}
                       </NTag>
                     </template>
-                    {{ t('由账号巡检自动停用，窗口恢复高于阈值后将自动重新启用', 'Disabled by guard; will auto-enable once both windows exceed thresholds') }}
+                    {{ t('由账号巡检自动停用，所有窗口恢复高于阈值后将自动重新启用', 'Disabled by guard; will auto-enable once every window exceeds its threshold') }}
                   </NTooltip>
                 </div>
               </div>
 
-              <!-- Dual Quota Windows -->
-              <div class="quota-meters">
-                <div class="quota-meter-box">
+              <!-- Quota windows: only those the upstream reports for this credential -->
+              <div v-if="quotaWindowCount(row) === 0" class="quota-meters-empty">
+                {{ t('尚未获取到额度窗口', 'No quota windows observed yet') }}
+              </div>
+              <div v-else class="quota-meters" :class="{ 'is-single': quotaWindowCount(row) === 1 }">
+                <div v-if="row.five_hour != null" class="quota-meter-box">
                   <div class="meter-row">
                     <span class="meter-label">
-                      {{ t('5 小时窗口', '5h Window') }}
+                      {{ primaryWindowLabel(row) }}
                       <span class="threshold-chip">≤ {{ row.five_hour_threshold }}%</span>
                     </span>
                     <strong
@@ -857,7 +879,7 @@ const historyColumns = computed<DataTableColumns<InspectionRow>>(() => [
                   </div>
                 </div>
 
-                <div class="quota-meter-box">
+                <div v-if="row.weekly != null" class="quota-meter-box">
                   <div class="meter-row">
                     <span class="meter-label">
                       {{ t('7 天窗口', '7d Window') }}
@@ -1277,6 +1299,20 @@ const historyColumns = computed<DataTableColumns<InspectionRow>>(() => [
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
   margin-bottom: 12px;
+}
+
+.quota-meters.is-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.quota-meters-empty {
+  margin-bottom: 12px;
+  padding: 14px 10px;
+  border: 1px dashed var(--cpa-border);
+  border-radius: var(--cpa-radius-sm);
+  color: var(--cpa-text-muted);
+  font-size: 12px;
+  text-align: center;
 }
 
 .quota-meter-box {
