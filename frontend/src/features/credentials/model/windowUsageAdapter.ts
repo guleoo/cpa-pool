@@ -31,6 +31,7 @@ export function windowUsagePresentation(item: Credential, window: QuotaWindow) {
       windowMode: window.window_mode ?? 'unknown',
       modelScope: scope,
       usedPercent: window.used_percent ?? null,
+      forecastCapacityUsd: window.forecast_capacity_usd ?? null,
       availability:
         typeof window.cycle_end_ms === 'number' &&
         window.cycle_end_ms > Date.now()

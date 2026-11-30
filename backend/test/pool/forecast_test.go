@@ -78,6 +78,19 @@ func TestWindowForecastSaturatedKeepsCapacityWithNothingRemaining(t *testing.T) 
 	}
 }
 
+func TestWindowForecastExhaustedWindowWithCreditsDoesNotGrow(t *testing.T) {
+	// Extra credits keep the credential usable at 0% remaining, so local cost
+	// keeps rising while the provider reports 100% used.
+	s, _ := pool.ObserveWindowForecast(pool.NewWindowForecastState(), 10.25, 20, true)
+	for _, cost := range []float64{51, 70, 120, 400} {
+		var fc pool.WindowForecast
+		s, fc = pool.ObserveWindowForecast(s, cost, 100, false)
+		if fc.RemainingUSD != 0 || !near(fc.CapacityUSD, 50, 0.01) {
+			t.Fatalf("cost %.0f at 100%%: %+v, want capacity frozen at 50", cost, fc)
+		}
+	}
+}
+
 func TestWindowForecastDecimalPercentUsesFinerStep(t *testing.T) {
 	// 12.5% reported with 0.1 resolution: midpoint 12.55.
 	_, fc := pool.ObserveWindowForecast(pool.NewWindowForecastState(), 6.25, 12.5, true)
