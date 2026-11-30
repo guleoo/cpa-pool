@@ -95,7 +95,7 @@ erDiagram
 ### 为什么是 `1 PoolResource : N pool_resource_windows`？
 - **物理资源唯一性**：无论一个凭证背后有 1 种、2 种（如 Codex `5h` + `weekly`）还是 3 种以上窗口（如 `5h` + `daily` + `weekly` 或 Antigravity 多模型桶），它在 `pool_resources` 中**永远只对应 1 条资源记录**（`resource_key` 形如 `cred:<provider>:<auth_index>` 或 `provider:<route_provider>`）。
 - **多窗口独立观测**：该凭证的所有窗口以复合主键 `(resource_key, window_key)` 存储在 `pool_resource_windows` 中，互不覆盖。
-- **计划绑定粒度**：一个 `plan` 通过 `resource_key` 绑定 1 个资源，并可指定绑定其中的某个 `window_key`（如 `5h`、`daily`、`weekly`、`monthly` 或自定义桶名）。同一凭证可被多个启用计划切分（例如计划 A 占 `60%` + 计划 B 占 `38%` = `98% ≤ 100%`）。
+- **计划绑定粒度**：一个 `plan` 通过 `resource_key` 绑定 1 个资源，并可指定绑定其中的某个 `window_key`（如 `5h`、`daily`、`weekly`、`monthly` 或自定义桶名）。同一凭证可被多个启用计划切分（例如计划 A 占 `60%` + 计划 B 占 `38%` = `98%`）；合计超过 `100%` 时界面警告但允许保存。
 
 ### 凭证/供应商配置的权威源
 - CPA 仍是认证文件与供应商配置的**唯一权威存储源（Source of Truth）**。

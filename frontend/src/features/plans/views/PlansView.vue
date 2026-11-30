@@ -477,6 +477,38 @@ const previewPoolUsd = computed(() => {
   return Number((((forecast ?? baseline) * share) / 100).toFixed(2))
 })
 
+// Share of a credential held by enabled plans other than excludeId. Plans may
+// hold more than 100% in total; the editor only warns about it.
+function credentialShareOfOthers(resourceKey: string, excludeId: number | null): number {
+  return plans.value
+    .filter((p) => p.enabled && p.resource_kind === 'credential' && p.resource_key === resourceKey && p.id !== excludeId)
+    .reduce((sum, p) => sum + (p.resource_share_percent || 0), 0)
+}
+
+const draftCredentialShare = computed(() => {
+  const res = selectedResource.value
+  if (!res || res.kind !== 'credential' || !formEnabled.value) return null
+  const others = credentialShareOfOthers(res.resource_key, editingPlanId.value)
+  return {
+    others: Number(others.toFixed(2)),
+    total: Number((others + Number(formResourceSharePercent.value ?? 0)).toFixed(2)),
+  }
+})
+
+const credentialOverAllocated = computed(() => (draftCredentialShare.value?.total ?? 0) > 100.0001)
+
+const resourceShareFeedback = computed(() => {
+  const share = draftCredentialShare.value
+  if (!share || !credentialOverAllocated.value) return {}
+  return {
+    validationStatus: 'warning' as const,
+    feedback: t(
+      `已启用计划合计占用该凭证 ${share.total}%（其他计划 ${share.others}%），超过 100%`,
+      `Enabled plans hold ${share.total}% of this credential (others ${share.others}%), over 100%`,
+    ),
+  }
+})
+
 const totalDraftSharePercent = computed(() =>
   Number(
     formSelectedUserIds.value
@@ -842,18 +874,43 @@ async function handleSavePlan(confirmedOversubscription = false) {
     message.error(t('成员占比合计不能超过 100%', 'Combined member shares cannot exceed 100%'))
     return
   }
-  if (!confirmedOversubscription && formAllocationMode.value === 'fixed' && totalDraftFixedUsd.value > previewPoolUsd.value) {
-    dialog.warning({
-      title: t('成员余额超过计划预算', 'Member balances exceed the plan budget'),
-      content: t(
-        `成员固定余额合计 ${formatUsd(totalDraftFixedUsd.value)}，计划预算为 ${formatUsd(previewPoolUsd.value)}。确定继续？`,
-        `Member balances total ${formatUsd(totalDraftFixedUsd.value)}. The plan budget is ${formatUsd(previewPoolUsd.value)}. Continue?`,
-      ),
-      negativeText: t('返回修改', 'Back to editing'),
-      positiveText: editingPlanId.value === null ? t('创建计划', 'Create plan') : t('保存计划', 'Save plan'),
-      onPositiveClick: () => handleSavePlan(true),
-    })
-    return
+  if (!confirmedOversubscription) {
+    const warnings: { title: string; text: string }[] = []
+    const credentialShare = draftCredentialShare.value
+    if (credentialShare && credentialOverAllocated.value) {
+      warnings.push({
+        title: t('凭证资源占比超过 100%', 'Credential share exceeds 100%'),
+        text: t(
+          `其他已启用计划已占用该凭证 ${credentialShare.others}%，加上本计划共 ${credentialShare.total}%。各计划的预算合计会超过凭证实际额度，凭证额度可能先于计划余额耗尽。`,
+          `Other enabled plans already hold ${credentialShare.others}% of this credential, ${credentialShare.total}% with this plan. The plans' combined budget exceeds the credential's real quota, so the credential may run out before the plans do.`,
+        ),
+      })
+    }
+    if (formAllocationMode.value === 'fixed' && totalDraftFixedUsd.value > previewPoolUsd.value) {
+      warnings.push({
+        title: t('成员余额超过计划预算', 'Member balances exceed the plan budget'),
+        text: t(
+          `成员固定余额合计 ${formatUsd(totalDraftFixedUsd.value)}，计划预算为 ${formatUsd(previewPoolUsd.value)}。`,
+          `Member balances total ${formatUsd(totalDraftFixedUsd.value)}. The plan budget is ${formatUsd(previewPoolUsd.value)}.`,
+        ),
+      })
+    }
+    if (warnings.length > 0) {
+      dialog.warning({
+        title: warnings.length === 1 ? warnings[0]!.title : t('超额分配', 'Over-allocation'),
+        content: () =>
+          h('div', [
+            ...warnings.map((w) =>
+              h('p', { style: 'margin: 0 0 8px' }, warnings.length === 1 ? w.text : `${w.title}：${w.text}`),
+            ),
+            h('p', { style: 'margin: 0' }, t('确定继续？', 'Continue?')),
+          ]),
+        negativeText: t('返回修改', 'Back to editing'),
+        positiveText: editingPlanId.value === null ? t('创建计划', 'Create plan') : t('保存计划', 'Save plan'),
+        onPositiveClick: () => handleSavePlan(true),
+      })
+      return
+    }
   }
 
   const members: PlanMemberInput[] = formSelectedUserIds.value.map((uid) => ({
@@ -960,7 +1017,19 @@ async function handleResetPlan(restartCycle: boolean) {
 async function togglePlan(plan: PlanRow, enabled: boolean) {
   togglingPlanIds.value.add(plan.id)
   try {
+    const shareAfter = plan.resource_kind === 'credential'
+      ? credentialShareOfOthers(plan.resource_key, plan.id) + (plan.resource_share_percent || 0)
+      : 0
     await setPlanEnabled(plan.id, enabled)
+    if (enabled && shareAfter > 100.0001) {
+      message.warning(
+        t(
+          `已启用。该凭证被已启用计划合计占用 ${Number(shareAfter.toFixed(2))}%，超过 100%`,
+          `Enabled. Enabled plans now hold ${Number(shareAfter.toFixed(2))}% of this credential, over 100%`,
+        ),
+        { duration: 6000 },
+      )
+    }
     await loadState(true)
   } catch (err) {
     message.error(errorText(err, '更改计划状态失败', 'Failed to change plan status'))
@@ -1539,7 +1608,11 @@ onBeforeUnmount(() => {
                   </NRadioButton>
                 </NRadioGroup>
               </NFormItem>
-              <NFormItem :label="t('计划持有资源占比 (%)', 'Resource Share (%)')" required>
+              <NFormItem
+                :label="t('计划持有资源占比 (%)', 'Resource Share (%)')"
+                required
+                v-bind="resourceShareFeedback"
+              >
                 <NInputNumber
                   v-model:value="formResourceSharePercent"
                   :min="1"

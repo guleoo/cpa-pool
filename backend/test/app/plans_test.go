@@ -168,8 +168,9 @@ func TestPlanValidationAndCouplingRules(t *testing.T) {
 		t.Fatalf("unexpected member allocations: %+v", p1.Members)
 	}
 
-	// 4. Exceeding 100% total credential share across enabled plans on same resource must fail.
-	if _, err := a.createPlan(ctx, planSavePayload{
+	// 4. Enabled plans may hold more than 100% of a credential in total; the
+	// editor only warns about it.
+	overflow, err := a.createPlan(ctx, planSavePayload{
 		PlanID:               "codex-overflow",
 		Name:                 "Codex Overflow",
 		Enabled:              &enabled,
@@ -181,8 +182,16 @@ func TestPlanValidationAndCouplingRules(t *testing.T) {
 		CycleMode:            PlanCycleFixedCycle,
 		AllocationMode:       PlanAllocationFixed,
 		Members:              []planMemberInput{{UserID: u1, FixedBalanceUSD: 1}},
-	}); err == nil {
-		t.Fatal("expected error when credential share sum exceeds 100%")
+	})
+	if err != nil {
+		t.Fatalf("creating a plan past 100%% credential share should be allowed: %v", err)
+	}
+	if !overflow.Enabled || math.Abs(overflow.EffectivePoolUSD-1.0) > 0.01 {
+		t.Fatalf("overflow plan enabled=%v pool=%.4f, want enabled with 1.00", overflow.Enabled, overflow.EffectivePoolUSD)
+	}
+	// Keep the remaining steps' credential layout unchanged.
+	if _, err := a.db.ExecContext(ctx, `UPDATE plans SET enabled = 0 WHERE id = ?`, overflow.ID); err != nil {
+		t.Fatal(err)
 	}
 
 	// 5. Provider plan cannot use follow_resource or window_forecast.
