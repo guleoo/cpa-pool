@@ -85,17 +85,14 @@ defineExpose({ focusExcluded })
     <n-form-item :label="t('模型前缀', 'Model prefix')">
       <n-input v-model:value="form.prefix" />
     </n-form-item>
-    <n-form-item :label="t('上游地址', 'Base URL')">
-      <n-input v-model:value="form.base_url" />
-    </n-form-item>
     <n-form-item :label="t('代理地址', 'Proxy URL')">
       <n-input v-model:value="form.proxy_url" />
     </n-form-item>
     <div class="two-columns">
-      <n-form-item label="WebSocket">
+      <n-form-item v-if="editor.supportsWebsockets" label="WebSocket">
         <n-switch v-model:value="form.websockets" />
       </n-form-item>
-      <n-form-item :label="t('使用 API', 'Use API')">
+      <n-form-item v-if="editor.supportsUsingApi" :label="t('使用 API', 'Use API')">
         <n-switch v-model:value="form.using_api" />
       </n-form-item>
       <n-form-item :label="t('禁用冷却', 'Disable cooling')">

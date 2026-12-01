@@ -304,7 +304,24 @@ func (s *Service) credentialAction(ctx context.Context, item credentialItem, act
 				Disabled:  disabled,
 			})
 		} else {
-			allowed := map[string]bool{"priority": true, "note": true, "prefix": true, "proxy_url": true, "base_url": true, "websockets": true, "using_api": true, "headers": true, "weight": true, "excluded_models": true, "disable_cooling": true, "request_retry": true}
+			allowed := map[string]bool{
+				"priority":        true,
+				"note":            true,
+				"prefix":          true,
+				"proxy_url":       true,
+				"headers":         true,
+				"weight":          true,
+				"excluded_models": true,
+				"disable_cooling": true,
+				"request_retry":   true,
+			}
+			providerKey := pool.NormalizeProviderName(item.Provider)
+			if providerKey == "codex" || providerKey == "xai" {
+				allowed["websockets"] = true
+			}
+			if providerKey == "xai" {
+				allowed["using_api"] = true
+			}
 			patchFields := map[string]any{}
 			for k, v := range fields {
 				if !allowed[k] {

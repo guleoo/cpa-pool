@@ -34,6 +34,7 @@ import { buildAccountDetailViewModel } from '../model/accountDetailViewModel'
 import { credentialHealth } from '../model/credentialHealth'
 const AccountModelsTab = defineAsyncComponent(() => import('../components/accountDetail/AccountModelsTab.vue'))
 import { useCredentialConfiguration } from '../model/useCredentialConfiguration'
+import { supportsCredentialWebsockets } from '../model/configurationDraft'
 const CredentialConfiguration = defineAsyncComponent(() => import('../components/CredentialConfiguration.vue'))
 import { isCodexCredential } from '../model/accountSubscriptionPresentation'
 import { maskQuotaAccountText } from '../model/maskQuotaAccountText'
@@ -975,6 +976,7 @@ onMounted(refresh)
           {{ t('别名', 'Alias') }}
         </n-button>
         <n-button
+          v-if="chosen.every((item) => supportsCredentialWebsockets(item.provider))"
           size="small"
           :disabled="busy"
           @click="perform(chosen, 'fields', { websockets: true })"
@@ -982,6 +984,7 @@ onMounted(refresh)
           {{ t('启用 WebSocket', 'Enable WebSocket') }}
         </n-button>
         <n-button
+          v-if="chosen.every((item) => supportsCredentialWebsockets(item.provider))"
           size="small"
           :disabled="busy"
           @click="perform(chosen, 'fields', { websockets: false })"

@@ -6,6 +6,8 @@ import {
   configurationChanges,
   configurationFieldAliases,
   selectConfigurationRecord,
+  supportsCredentialUsingApi,
+  supportsCredentialWebsockets,
 } from './configurationDraft'
 import { parseExcludedModelsText } from './modelRulesConstants'
 export function useCredentialConfiguration(
@@ -20,11 +22,16 @@ export function useCredentialConfiguration(
     saving = ref(false),
     error = ref(''),
     sharedSourceReadOnly = ref(false)
+  const supportsWebsockets = computed(() =>
+    supportsCredentialWebsockets(credential.value?.provider),
+  )
+  const supportsUsingApi = computed(() =>
+    supportsCredentialUsingApi(credential.value?.provider),
+  )
   const form = ref({
     priority: 0,
     note: '',
     prefix: '',
-    base_url: '',
     proxy_url: '',
     websockets: false,
     using_api: false,
@@ -42,7 +49,6 @@ export function useCredentialConfiguration(
       priority: Number(data.priority ?? 0),
       note: String(data.note ?? '').trim(),
       prefix: String(data.prefix ?? '').trim(),
-      base_url: String(data.base_url ?? '').trim(),
       proxy_url: String(data.proxy_url ?? '').trim(),
       websockets: data.websockets === true,
       using_api: data.using_api === true,
@@ -64,14 +70,22 @@ export function useCredentialConfiguration(
         : [],
     }
   }
+  function filterProviderFields(fields: Record<string, unknown>): Record<string, unknown> {
+    const out = { ...fields }
+    if (!supportsWebsockets.value) delete out.websockets
+    if (!supportsUsingApi.value) delete out.using_api
+    return out
+  }
   function editableFields(): Record<string, unknown> {
-    return normalizedFields({
-      ...form.value,
-      headers: Object.fromEntries(
-        headers.value.map(({ key, value }) => [key, value]),
-      ),
-      excluded_models: parseExcludedModelsText(excluded.value),
-    })
+    return filterProviderFields(
+      normalizedFields({
+        ...form.value,
+        headers: Object.fromEntries(
+          headers.value.map(({ key, value }) => [key, value]),
+        ),
+        excluded_models: parseExcludedModelsText(excluded.value),
+      }),
+    )
   }
   const dirty = computed(
     () =>
@@ -192,7 +206,7 @@ export function useCredentialConfiguration(
       const readback = await actOnCredentials([target], 'detail')
       if (disposed || token !== generation) return
       const { data, sharedReadOnly } = configurationData(readback, target)
-      const actual = normalizedFields(data) as Record<string, unknown>
+      const actual = filterProviderFields(normalizedFields(data))
       const mismatches = Object.keys(changed).filter(
         (key) => JSON.stringify(actual[key]) !== JSON.stringify(desired[key]),
       )
@@ -241,6 +255,8 @@ export function useCredentialConfiguration(
     saving,
     error,
     sharedSourceReadOnly,
+    supportsWebsockets,
+    supportsUsingApi,
     readOnly,
     canSave,
     dirty,

@@ -153,14 +153,14 @@ assert.equal(records.get('a').headers, undefined)
 assert.equal(editor.dirty, false)
 
 // All fields using the same save button are persisted, then cleared/reset.
+assert.equal(editor.supportsWebsockets, true)
+assert.equal(editor.supportsUsingApi, false)
 Object.assign(editor.form, {
   priority: 7,
   note: 'My credential',
   prefix: 'account',
-  base_url: 'https://api.example.com',
   proxy_url: 'http://proxy.example.com',
   websockets: true,
-  using_api: true,
   weight: 3,
   disable_cooling: true,
   request_retry: 2,
@@ -169,14 +169,14 @@ editor.setExcluded('gpt-other')
 await editor.save()
 assert.equal(editor.dirty, false)
 assert.equal(records.get('a').request_retry, 2)
+assert.equal('using_api' in writes.at(-1).fields, false, 'codex never writes using_api')
+assert.equal('base_url' in writes.at(-1).fields, false, 'credentials never write base_url')
 Object.assign(editor.form, {
   priority: 0,
   note: '',
   prefix: '',
-  base_url: '',
   proxy_url: '',
   websockets: false,
-  using_api: false,
   weight: null,
   disable_cooling: false,
   request_retry: null,
