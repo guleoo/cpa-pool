@@ -330,3 +330,28 @@ assert.equal(
   'other',
   'monetary quota is not a model window',
 )
+
+// Ensure zh and en detail dictionaries stay in sync and cover reset expiry keys.
+import { readFileSync } from 'node:fs'
+const zhMessages = JSON.parse(
+  readFileSync(new URL('./detailMessages.zh.json', import.meta.url), 'utf8'),
+)
+const enMessages = JSON.parse(
+  readFileSync(new URL('./detailMessages.en.json', import.meta.url), 'utf8'),
+)
+assert.deepEqual(
+  Object.keys(zhMessages).sort(),
+  Object.keys(enMessages).sort(),
+  'zh and en detail message dictionaries must have identical key sets',
+)
+for (const key of [
+  'codex_quota.reset_credit_expiry_remaining_days',
+  'codex_quota.reset_credit_expiry_remaining_hours',
+  'codex_quota.reset_credit_expiry_remaining_minutes',
+  'codex_quota.reset_credit_expiry_remaining_less_than_minute',
+  'accounts.list_plan_remaining_days',
+  'auth_files.codex_plan_filter_unknown',
+]) {
+  assert.ok(zhMessages[key], `missing zh detail key: ${key}`)
+  assert.ok(enMessages[key], `missing en detail key: ${key}`)
+}
