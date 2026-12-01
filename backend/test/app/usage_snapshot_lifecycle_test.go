@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -84,13 +85,28 @@ func lifecycleSeed(t *testing.T, a *App, day time.Time, n int) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	stmt, err := tx.Prepare(`INSERT INTO usage_records(created_at,timestamp,usage_username,api_key_description,provider,model,input_tokens,output_tokens,total_tokens,dedupe_key,api_key_hash) VALUES(?,?,'snapshot-member','snapshot-one','openai','snapshot-model',100,10,110,?,?)`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stmt.Close()
-	for i := 0; i < n; i++ {
-		if _, err := stmt.Exec(dbTime(time.Now()), dbTime(day.Add(time.Hour)), fmt.Sprintf("seed-%s-%d", day.Format("20060102"), i), hashAPIKey("sk-snapshot-one")); err != nil {
+	createdAt := dbTime(time.Now())
+	recordedAt := dbTime(day.Add(time.Hour))
+	dayPrefix := "seed-" + day.Format("20060102") + "-"
+	keyHash := hashAPIKey("sk-snapshot-one")
+	const batchSize = 500
+	const insertPrefix = `INSERT INTO usage_records(created_at,timestamp,usage_username,api_key_description,provider,model,input_tokens,output_tokens,total_tokens,dedupe_key,api_key_hash) VALUES `
+	const rowTuple = `(?,?,'snapshot-member','snapshot-one','openai','snapshot-model',100,10,110,?,?)`
+	for start := 0; start < n; start += batchSize {
+		end := min(start+batchSize, n)
+		count := end - start
+		var b strings.Builder
+		b.Grow(len(insertPrefix) + count*(len(rowTuple)+1))
+		b.WriteString(insertPrefix)
+		args := make([]any, 0, count*4)
+		for i := start; i < end; i++ {
+			if i > start {
+				b.WriteByte(',')
+			}
+			b.WriteString(rowTuple)
+			args = append(args, createdAt, recordedAt, fmt.Sprintf("%s%d", dayPrefix, i), keyHash)
+		}
+		if _, err := tx.Exec(b.String(), args...); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -100,6 +116,7 @@ func lifecycleSeed(t *testing.T, a *App, day time.Time, n int) {
 }
 
 func TestSnapshotLifecycleDailyRetainsDetailsAndLateArrivalIsIdempotent(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	now := snapshotMidnight(time.Now()).Add(2 * time.Hour)
@@ -151,6 +168,7 @@ func TestSnapshotLifecycleDailyRetainsDetailsAndLateArrivalIsIdempotent(t *testi
 }
 
 func TestSnapshotLifecycleRefreshRepricesCompleteAndAppendsOpaqueDay(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	now := snapshotMidnight(time.Now()).Add(2 * time.Hour)
@@ -196,6 +214,7 @@ func TestSnapshotLifecycleRefreshRepricesCompleteAndAppendsOpaqueDay(t *testing.
 }
 
 func TestSnapshotLifecycleCoveredPurgePreservesFrozenCostAndBilling(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	now := snapshotMidnight(time.Now()).Add(2 * time.Hour)
@@ -278,6 +297,7 @@ func TestSnapshotLifecycleCoveredPurgePreservesFrozenCostAndBilling(t *testing.T
 }
 
 func TestSnapshotLifecyclePendingBillingSurvivesCoveredPurge(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	now := snapshotMidnight(time.Now()).Add(2 * time.Hour)
@@ -334,6 +354,7 @@ func TestSnapshotLifecyclePendingBillingSurvivesCoveredPurge(t *testing.T) {
 }
 
 func TestSnapshotLifecycleBatchesAreAtomicAndRetryDoesNotDoubleCount(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	now := snapshotMidnight(time.Now()).Add(2 * time.Hour)
@@ -376,7 +397,8 @@ func TestSnapshotLifecycleBatchesAreAtomicAndRetryDoesNotDoubleCount(t *testing.
 	}
 }
 
-func TestSnapshotLifecycleRefreshLargeDayAndStartupBeforeSchedule(t *testing.T) {
+func TestSnapshotLifecycleRefreshLargeDay(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	now := snapshotMidnight(time.Now()).Add(time.Hour)
@@ -390,13 +412,19 @@ func TestSnapshotLifecycleRefreshLargeDayAndStartupBeforeSchedule(t *testing.T) 
 	if result.Records != 33000 || lifecycleCovered(t, a) != 33000 {
 		t.Fatal("large day not covered", result)
 	}
+}
+
+func TestSnapshotLifecycleStartupBeforeScheduleAndNonBlockingStop(t *testing.T) {
+	t.Parallel()
+	a := newSnapshotTestApp(t)
+	ctx := context.Background()
+	now := snapshotMidnight(time.Now()).Add(time.Hour)
+	old := now.AddDate(0, 0, -1)
+	lifecycleSeed(t, a, old, 5)
 	// Catch-up before the configured 02:00 schedule still uses today's midnight.
-	lifecycleExec(t, a, `DELETE FROM usage_snapshots`)
-	lifecycleExec(t, a, `DELETE FROM usage_snapshot_days`)
-	lifecycleExec(t, a, `UPDATE usage_records SET snapshot_covered=0`)
 	r := usage.NewSnapshotRunner(a.usageSvc)
 	r.Tick(ctx, now)
-	if lifecycleCovered(t, a) != 33000 {
+	if lifecycleCovered(t, a) != 5 {
 		t.Fatal("startup catch-up stopped at previous scheduled midnight")
 	}
 	// Starting never waits for the background snapshot mutex and Stop cancels it.

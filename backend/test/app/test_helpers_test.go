@@ -2,11 +2,37 @@ package apptest_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	backendApp "cpa-pool/backend/internal/app"
+	"cpa-pool/backend/internal/testutil"
 )
+
+func newExternalTestApp(t *testing.T, opts ...backendApp.NewOptions) *backendApp.App {
+	t.Helper()
+	return newExternalTestAppInDir(t, t.TempDir(), opts...)
+}
+
+func newExternalTestAppInDir(t *testing.T, dataDir string, opts ...backendApp.NewOptions) *backendApp.App {
+	t.Helper()
+	testutil.SeedMigratedDB(t, dataDir)
+	var opt backendApp.NewOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+	opt.DataDir = dataDir
+	opt.Migrate = false
+	app, err := backendApp.NewWithOptions(context.Background(), opt)
+	if err != nil {
+		t.Fatalf("newExternalTestApp failed: %v", err)
+	}
+	t.Cleanup(app.Close)
+	return app
+}
 
 func requestJSON(t *testing.T, handler http.Handler, method, path string, payload any, cookies []*http.Cookie, target any) []*http.Cookie {
 	t.Helper()

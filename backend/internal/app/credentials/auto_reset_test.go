@@ -11,6 +11,7 @@ import (
 )
 
 func TestEvaluateResetCardValueScenarios(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	cfg := DefaultAutoResetConfig() // min_value_ratio=0.50, trigger_remaining=5%, expiry_boost=48h
 
@@ -119,6 +120,7 @@ func TestEvaluateResetCardValueScenarios(t *testing.T) {
 }
 
 func TestAutoResetRunnerScansAndConsumesEligibleCard(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC()
 	var consumes atomic.Int32
 	var cooldowns atomic.Int32

@@ -15,14 +15,9 @@ import (
 
 func newSnapshotTestApp(t *testing.T) *App {
 	t.Helper()
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(a.Close)
+	a := newTestApp(t)
 	now := dbTime(time.Now())
-	_, err = a.db.Exec(`INSERT INTO users(username,created_at,updated_at) VALUES ('snapshot-member',?,?)`, now, now)
+	_, err := a.db.Exec(`INSERT INTO users(username,created_at,updated_at) VALUES ('snapshot-member',?,?)`, now, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,6 +63,7 @@ func snapshotCount(t *testing.T, a *App, table string) int {
 }
 
 func TestUsageSnapshotsGroupBySixDimensionsAndRetainBoundary(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	now := snapshotTestTime("2026-11-17T02:00:00+08:00")
@@ -148,6 +144,7 @@ func TestUsageSnapshotsGroupBySixDimensionsAndRetainBoundary(t *testing.T) {
 }
 
 func TestUsageSnapshotsFreezeCostAndPreserveBilling(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	resKey := seedTestOpenAICompatResource(t, a, "openai")
@@ -223,6 +220,7 @@ func TestUsageSnapshotsFreezeCostAndPreserveBilling(t *testing.T) {
 }
 
 func TestUsageSnapshotBatchRollbackAndPendingBilling(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	now := snapshotTestTime("2026-11-17T02:00:00+08:00")
@@ -266,6 +264,7 @@ func TestUsageSnapshotBatchRollbackAndPendingBilling(t *testing.T) {
 }
 
 func TestUsageSnapshotCalendarAndHistoricalFilters(t *testing.T) {
+	t.Parallel()
 	now := snapshotTestTime("2026-11-17T02:00:00+08:00")
 	if got := snapshotCutoff(now, 7).Format(time.RFC3339); got != "2026-11-10T00:00:00+08:00" {
 		t.Fatal(got)
@@ -305,6 +304,7 @@ func TestUsageSnapshotCalendarAndHistoricalFilters(t *testing.T) {
 }
 
 func TestUsageSnapshotsPreserveRenamedKeyLabelsWithoutExtraGroups(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	saveSnapshotMessage(t, a, snapshotMessage("before-rename", "sk-snapshot-one", "openai", "2026-11-09T12:00:00+08:00", false))
@@ -331,6 +331,7 @@ func TestUsageSnapshotsPreserveRenamedKeyLabelsWithoutExtraGroups(t *testing.T) 
 }
 
 func TestUsageSnapshotRunnerCatchesUpOncePerDayAndStops(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	r := usage.NewSnapshotRunner(a.usageSvc)
@@ -366,6 +367,7 @@ func TestUsageSnapshotRunnerCatchesUpOncePerDayAndStops(t *testing.T) {
 }
 
 func TestUsageSnapshotMultipleBatches(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	tx, err := a.db.Begin()
@@ -401,6 +403,7 @@ func TestUsageSnapshotMultipleBatches(t *testing.T) {
 }
 
 func TestUsageSnapshotsOverviewHTTPAndAccountIsolation(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	saveSnapshotMessage(t, a, snapshotMessage("http-success", "sk-snapshot-one", "openai", "2026-11-09T12:00:00+08:00", false))

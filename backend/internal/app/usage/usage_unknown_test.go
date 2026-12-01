@@ -10,6 +10,7 @@ import (
 )
 
 func TestUnknownUsageFiltersPaginationSummarySnapshotsAndScope(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	// Two different unbound keys and one owned key in both retained and archived data.
@@ -89,6 +90,7 @@ func TestUnknownUsageFiltersPaginationSummarySnapshotsAndScope(t *testing.T) {
 }
 
 func TestUnknownUsageFiltersValidateInput(t *testing.T) {
+	t.Parallel()
 	for _, query := range []string{"unknown_user=maybe", "unknown_key=nope", "api_key_hash=not-a-hash", "api_key_hash=" + strings.Repeat("z", 64)} {
 		if _, err := parseUsageFilters(httptest.NewRequest("GET", "/?"+query, nil)); err == nil {
 			t.Fatalf("accepted invalid %s", query)

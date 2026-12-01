@@ -11,6 +11,7 @@ import (
 )
 
 func TestCredentialWindowUsageRealCurrentPreviousScopesAndPrices(t *testing.T) {
+	t.Parallel()
 	a, _, _ := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"files": []any{}})
 	})
@@ -59,6 +60,7 @@ func TestCredentialWindowUsageRealCurrentPreviousScopesAndPrices(t *testing.T) {
 	}
 }
 func TestCredentialWindowUsageIncompleteExpiredRollingAndUnknown(t *testing.T) {
+	t.Parallel()
 	a, _, _ := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"files": []any{}})
 	})
@@ -90,6 +92,7 @@ func TestCredentialWindowUsageIncompleteExpiredRollingAndUnknown(t *testing.T) {
 	}
 }
 func TestCredentialQuotaMetadataUsesProviderWindowsWithoutGuessing(t *testing.T) {
+	t.Parallel()
 	windows := []map[string]any{}
 	var payload any
 	json.Unmarshal([]byte(`{"rate_limit":{"primary_window":{"used_percent":20,"limit_window_seconds":18000,"reset_at":1794888000}},"seven_day_sonnet":{"utilization":10,"resets_at":"2026-11-24T00:00:00+08:00"}}`), &payload)
@@ -116,6 +119,7 @@ func TestCredentialQuotaMetadataUsesProviderWindowsWithoutGuessing(t *testing.T)
 }
 
 func TestCredentialWindowUsageIncludesVerifiedSub2EmailWithSharedInventory(t *testing.T) {
+	t.Parallel()
 	a, _, _ := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"files": []any{}})
 	})
@@ -180,6 +184,7 @@ func TestCredentialWindowUsageIncludesVerifiedSub2EmailWithSharedInventory(t *te
 }
 
 func TestCredentialWindowUsageDoesNotUseLifetimeFirstAsRetainedCoverage(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	today, _ := defaultTodayRange()
 	now := today.Add(12 * time.Hour)
@@ -208,6 +213,7 @@ func TestCredentialWindowUsageDoesNotUseLifetimeFirstAsRetainedCoverage(t *testi
 }
 
 func TestCredentialWindowUsageReuploadedFileDoesNotOverrideRetainedHistory(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	email := "ggbo21feifei@gmail.com"
 	now := snapshotTestTime("2026-11-18T02:34:00+08:00")

@@ -2,7 +2,6 @@ package apptest
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,14 +12,9 @@ import (
 
 func providersTestApp(t *testing.T, remote http.HandlerFunc) (http.Handler, []*http.Cookie) {
 	t.Helper()
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 	server := httptest.NewServer(remote)
 	t.Cleanup(server.Close)
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { a.Close() })
+	a := newTestApp(t)
 	handler := a.Routes()
 	cookies := requestJSONForPricingTest(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{"username": "admin", "password": "test-password", "nickname": "Admin"}, nil, nil)
 	requestJSONForPricingTest(t, handler, http.MethodPut, "/api/settings", map[string]any{"cliaproxy_url": server.URL, "management_key": "provider-management-secret", "collector_enabled": false}, cookies, nil)
@@ -38,6 +32,7 @@ func providersRequest(handler http.Handler, method, path string, payload any, co
 	return rec
 }
 func TestProvidersCRUDPermissionsLatestMergeAndErrors(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	config := map[string]any{"codex-api-key": []any{map[string]any{"api-key": "key-one", "base-url": "https://test.invalid", "priority": float64(1), "future": "keep", "models": []any{map[string]any{"name": "model", "alias": "old", "future": "initial"}}}}}
 	writes := 0
@@ -129,6 +124,7 @@ func TestProvidersCRUDPermissionsLatestMergeAndErrors(t *testing.T) {
 	}
 }
 func TestProvidersProbeUsesCPAAndDoesNotExposeResponseSecrets(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	handler, cookies := providersTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v0/management/api-call" {
@@ -158,6 +154,7 @@ func TestProvidersProbeUsesCPAAndDoesNotExposeResponseSecrets(t *testing.T) {
 }
 
 func TestProvidersProbeProviderProtocolsAndHeaders(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ kind, base, want, header, value string }{
 		{"gemini", "https://google.invalid", "https://google.invalid/v1beta/models", "x-goog-api-key", "key"},
 		{"interactions", "https://google.invalid/v1beta", "https://google.invalid/v1beta/models", "x-goog-api-key", "key"},
@@ -199,6 +196,7 @@ func TestProvidersProbeProviderProtocolsAndHeaders(t *testing.T) {
 	}
 }
 func TestProvidersProbePaginationVertexFallbackAndOwnerCannotManage(t *testing.T) {
+	t.Parallel()
 	paths := []string{}
 	handler, cookies := providersTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		var request map[string]any

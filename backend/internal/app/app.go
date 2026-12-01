@@ -91,7 +91,7 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	paths, err := core.ResolveRuntimePaths()
+	paths, err := core.ResolveRuntimePathsForDataDir(options.DataDir)
 	if err != nil {
 		return nil, err
 	}
@@ -106,6 +106,10 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 	}
 
 	frontendDist, frontendEnv := core.FrontendDistDir(paths.RepoRoot)
+	if options.FrontendDist != "" {
+		frontendDist = options.FrontendDist
+		frontendEnv = true
+	}
 	frontendFS, _ := web.DistFS()
 	rt := &core.Runtime{
 		DB:           db,

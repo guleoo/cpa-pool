@@ -258,11 +258,17 @@ func (rt *Runtime) RunMigrations(ctx context.Context) error {
 }
 
 func RunMigrations(ctx context.Context, db *sql.DB) error {
-	goose.SetBaseFS(backendMigrations.FS)
-	if err := goose.SetDialect("sqlite3"); err != nil {
+	provider, err := goose.NewProvider(
+		goose.DialectSQLite3,
+		db,
+		backendMigrations.FS,
+		goose.WithLogger(goose.NopLogger()),
+	)
+	if err != nil {
 		return err
 	}
-	return goose.UpContext(ctx, db, ".")
+	_, err = provider.Up(ctx)
+	return err
 }
 
 func (rt *Runtime) Readiness(ctx context.Context) (StartupCheck, error) {

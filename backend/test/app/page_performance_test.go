@@ -15,6 +15,7 @@ import (
 )
 
 func TestModelCatalogListsBoundConcurrencyPreserveEveryKey(t *testing.T) {
+	t.Parallel()
 	var active, maximum atomic.Int32
 	var mu sync.Mutex
 	seen := map[string]int{}
@@ -82,6 +83,7 @@ func TestModelCatalogListsBoundConcurrencyPreserveEveryKey(t *testing.T) {
 }
 
 func TestModelCatalogListsCancelQueuedRequests(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	key := "unused"
@@ -94,6 +96,7 @@ func TestModelCatalogListsCancelQueuedRequests(t *testing.T) {
 }
 
 func TestUserSummaryStreamsHistoryAndPreservesPricingModes(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	today, _ := defaultTodayRange()

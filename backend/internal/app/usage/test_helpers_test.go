@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,23 +13,15 @@ import (
 	"cpa-pool/backend/internal/app/credentials"
 	"cpa-pool/backend/internal/app/pricing"
 	"cpa-pool/backend/internal/pool"
+	"cpa-pool/backend/internal/testutil"
 )
 
 func newTestUsageService(t *testing.T) *Service {
 	t.Helper()
 	dir := t.TempDir()
-	paths := core.RuntimePaths{
-		RepoRoot: dir,
-		DataDir:  dir,
-		DBDir:    filepath.Join(dir, "db"),
-		DBPath:   filepath.Join(dir, "db", core.DefaultDBFileName),
-	}
+	paths := testutil.SeedMigratedDB(t, dir)
 	db, err := core.OpenRuntimeDB(paths, false)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := core.RunMigrations(context.Background(), db); err != nil {
-		db.Close()
 		t.Fatal(err)
 	}
 	rt := &core.Runtime{

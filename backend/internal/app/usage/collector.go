@@ -27,6 +27,22 @@ type CollectorRunner struct {
 	enabled          atomic.Bool
 	lastRemoteSyncAt time.Time
 	remoteIdentity   string
+	pollInterval     time.Duration
+	retryInterval    time.Duration
+}
+
+func (r *CollectorRunner) configPollInterval() time.Duration {
+	if r.pollInterval > 0 {
+		return r.pollInterval
+	}
+	return time.Second
+}
+
+func (r *CollectorRunner) subscriptionRetryDelay(seconds float64) time.Duration {
+	if r.retryInterval > 0 {
+		return r.retryInterval
+	}
+	return durationSeconds(seconds)
 }
 
 type collectorPatch struct {
@@ -95,7 +111,7 @@ func (r *CollectorRunner) loop(ctx context.Context) {
 		}
 		if err := r.spool.prepare(); err != nil {
 			r.setIssue(ctx, "storage", err)
-			if r.sleepOrStop(time.Second) {
+			if r.sleepOrStop(r.configPollInterval()) {
 				return
 			}
 			continue
@@ -112,7 +128,7 @@ func (r *CollectorRunner) loop(ctx context.Context) {
 		cfg, err := r.svc.rt.LoadConfig(ctx)
 		if err != nil {
 			r.setIssue(ctx, "connection", err)
-			if r.sleepOrStop(time.Second) {
+			if r.sleepOrStop(r.configPollInterval()) {
 				return
 			}
 			continue
@@ -120,7 +136,7 @@ func (r *CollectorRunner) loop(ctx context.Context) {
 		r.enabled.Store(cfg.Collector.Enabled)
 		if !cfg.Collector.Enabled {
 			_ = r.updateState(ctx, collectorPatch{Running: boolPtr(false)})
-			if r.sleepOrStop(time.Second) {
+			if r.sleepOrStop(r.configPollInterval()) {
 				return
 			}
 			continue
@@ -133,7 +149,7 @@ func (r *CollectorRunner) loop(ctx context.Context) {
 			continue
 		}
 		r.setIssue(ctx, "connection", err)
-		if r.waitSubscriptionRetry(ctx, cfg.Collector, durationSeconds(cfg.Collector.RetryIntervalSeconds)) {
+		if r.waitSubscriptionRetry(ctx, cfg.Collector, r.subscriptionRetryDelay(cfg.Collector.RetryIntervalSeconds)) {
 			return
 		}
 	}

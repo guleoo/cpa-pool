@@ -12,6 +12,7 @@ import (
 )
 
 func TestArchivedEndpointOverviewPreservesFiltersAndWeightedStatistics(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	for i, item := range []struct {

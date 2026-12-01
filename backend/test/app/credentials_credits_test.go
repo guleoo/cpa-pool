@@ -10,6 +10,7 @@ import (
 )
 
 func TestCredentialCreditsBalanceRequiresRealPositiveFiniteBalance(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, provider, payload string
 		want                    *float64
@@ -52,6 +53,7 @@ func TestCredentialCreditsBalanceRequiresRealPositiveFiniteBalance(t *testing.T)
 func creditsTestPointer(value float64) *float64 { return &value }
 
 func TestCredentialQuotaReturnsCreditsBalanceWithoutResetCountConfusion(t *testing.T) {
+	t.Parallel()
 	item := map[string]any{"name": "credits.json", "auth_index": "credits-index", "provider": "codex"}
 	_, handler, cookies := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v0/management/auth-files" {
@@ -74,6 +76,7 @@ func TestCredentialQuotaReturnsCreditsBalanceWithoutResetCountConfusion(t *testi
 }
 
 func TestCredentialQuotaExhaustedWindowReportsFrozenCapacity(t *testing.T) {
+	t.Parallel()
 	item := map[string]any{"name": "exhausted.json", "auth_index": "exhausted-index", "provider": "codex"}
 	resetAt := time.Now().Add(time.Hour).Unix()
 	used := 20.0

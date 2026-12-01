@@ -10,6 +10,7 @@ import (
 )
 
 func TestSnapshotRefreshKeepsDetailsAndEveryReaderCountsOnce(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	today := snapshotMidnight(time.Now())
@@ -113,6 +114,7 @@ func TestSnapshotRefreshKeepsDetailsAndEveryReaderCountsOnce(t *testing.T) {
 }
 
 func TestRefreshSnapshotsEndpointRequiresAdminAndKeepsTodayLive(t *testing.T) {
+	t.Parallel()
 	a, handler, cookies := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]any{}) })
 	today := snapshotMidnight(time.Now())
 	for i, at := range []time.Time{today.AddDate(0, 0, -1).Add(time.Hour), today.Add(time.Hour)} {

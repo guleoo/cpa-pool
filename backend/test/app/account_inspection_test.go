@@ -14,8 +14,7 @@ import (
 )
 
 func TestAccountInspectionDisableRecoverOwnershipAndHTTP(t *testing.T) {
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
-
+	t.Parallel()
 	var mu sync.Mutex
 	type mockAuth struct {
 		ID          string
@@ -162,11 +161,7 @@ func TestAccountInspectionDisableRecoverOwnershipAndHTTP(t *testing.T) {
 	}))
 	defer cpa.Close()
 
-	app, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer app.Close()
+	app := newTestApp(t)
 
 	handler := app.Routes()
 	adminCookies := requestJSONForPricingTest(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{

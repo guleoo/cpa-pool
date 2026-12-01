@@ -13,14 +13,9 @@ import (
 
 func credentialTestApp(t *testing.T, remote http.HandlerFunc) (*App, http.Handler, []*http.Cookie) {
 	t.Helper()
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 	server := httptest.NewServer(remote)
 	t.Cleanup(server.Close)
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { a.Close() })
+	a := newTestApp(t)
 	handler := a.Routes()
 	cookies := requestJSONForPricingTest(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{"username": "admin", "password": "test-password", "nickname": "Admin"}, nil, nil)
 	requestJSONForPricingTest(t, handler, http.MethodPut, "/api/settings", map[string]any{"cliaproxy_url": server.URL, "management_key": "test-management-key", "collector_enabled": false}, cookies, nil)
@@ -38,6 +33,7 @@ func credentialRecorder(handler http.Handler, path string, payload any, cookies 
 	return rec
 }
 func TestCredentialsIdentityPermissionsAndSharedFileDelete(t *testing.T) {
+	t.Parallel()
 	files := []map[string]any{{"name": "shared.json", "auth_index": "a", "email": "first@example.com", "provider": "codex"}, {"name": "shared.json", "auth_index": "b", "email": "second@example.com", "provider": "codex"}}
 	writes := 0
 	_, handler, cookies := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
@@ -89,6 +85,7 @@ func TestCredentialsIdentityPermissionsAndSharedFileDelete(t *testing.T) {
 	}
 }
 func TestCredentialsQuotaUsesStoredIdentityAndParsesPercent(t *testing.T) {
+	t.Parallel()
 	item := map[string]any{"name": "account.json", "auth_index": "exact-index", "provider": "codex", "account_id": "account-id"}
 	_, handler, cookies := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v0/management/auth-files" {
@@ -131,6 +128,7 @@ func TestCredentialsQuotaUsesStoredIdentityAndParsesPercent(t *testing.T) {
 	}
 }
 func TestCredentialsImportMultipartAndDuplicateProtection(t *testing.T) {
+	t.Parallel()
 	imports := 0
 	existing := false
 	_, handler, cookies := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
@@ -171,6 +169,7 @@ func TestCredentialsImportMultipartAndDuplicateProtection(t *testing.T) {
 	}
 }
 func TestCredentialsUsageProjectsPricingAndAvoidsAmbiguousIdentity(t *testing.T) {
+	t.Parallel()
 	a, _, _ := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"files": []any{}})
 	})
@@ -205,6 +204,7 @@ func TestCredentialsUsageProjectsPricingAndAvoidsAmbiguousIdentity(t *testing.T)
 }
 
 func TestCredentialsQuotaParsersKeepZeroAndMissingEvidence(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		payload string
 		want    float64
@@ -231,6 +231,7 @@ func TestCredentialsQuotaParsersKeepZeroAndMissingEvidence(t *testing.T) {
 }
 
 func TestCredentialsMemberCannotReadOrMutateAndFieldsUseRuntimeSelector(t *testing.T) {
+	t.Parallel()
 	item := map[string]any{"name": "shared.json", "id": "virtual-member-2", "auth_index": "b", "provider": "codex"}
 	writes := 0
 	_, handler, cookies := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
@@ -269,6 +270,7 @@ func TestCredentialsMemberCannotReadOrMutateAndFieldsUseRuntimeSelector(t *testi
 
 // The native fields endpoint treats every key except name as metadata.
 func TestCredentialConfigurationUsesCanonicalFieldsOnly(t *testing.T) {
+	t.Parallel()
 	codexItem := map[string]any{"name": "account.json", "id": "runtime-account", "auth_index": "account-index", "provider": "codex"}
 	xaiItem := map[string]any{"name": "xai.json", "id": "runtime-xai", "auth_index": "xai-index", "provider": "xai"}
 	claudeItem := map[string]any{"name": "claude.json", "id": "runtime-claude", "auth_index": "claude-index", "provider": "claude"}

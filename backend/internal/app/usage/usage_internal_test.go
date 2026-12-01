@@ -7,6 +7,7 @@ import (
 )
 
 func TestNormalizeUsagePrefersTopLevelTokenSummary(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{
 		"provider":"codex",
 		"model":"gpt-5.6-sol",
@@ -44,6 +45,7 @@ func TestNormalizeUsagePrefersTopLevelTokenSummary(t *testing.T) {
 }
 
 func TestNormalizeUsageKeepsLegacyTokenFallbacks(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{
 		"provider":"openai",
 		"usage":{
@@ -68,7 +70,7 @@ func TestNormalizeUsageKeepsLegacyTokenFallbacks(t *testing.T) {
 }
 
 func TestSaveUsageMessageStoresReasoningEffortAndTTFT(t *testing.T) {
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
+	t.Parallel()
 	app := newTestUsageService(t)
 
 	raw := `{"api_key":"sk-usage-ttft","provider":"openai","model":"gpt-5.5","request_id":"usage-ttft","reasoning_effort":"xhigh","ttft_ms":710,"input_tokens":10,"output_tokens":2}`
@@ -94,7 +96,7 @@ func TestSaveUsageMessageStoresReasoningEffortAndTTFT(t *testing.T) {
 }
 
 func TestSaveUsageMessageIgnoresZeroTTFT(t *testing.T) {
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
+	t.Parallel()
 	app := newTestUsageService(t)
 
 	raw := `{"api_key":"sk-usage-ttft-zero","provider":"openai","model":"gpt-5.5","request_id":"usage-ttft-zero","ttft_ms":0,"input_tokens":10,"output_tokens":2}`

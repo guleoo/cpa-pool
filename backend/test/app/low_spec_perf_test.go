@@ -20,12 +20,8 @@ import (
 )
 
 func TestBaselineSchemaWithoutRowIDAndLowSpecIndexes(t *testing.T) {
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
-	app, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
-	if err != nil {
-		t.Fatalf("NewWithOptions: %v", err)
-	}
-	defer app.Close()
+	t.Parallel()
+	app := newTestApp(t)
 
 	ctx := context.Background()
 	if err := requireSchemaShape(ctx, app.db); err != nil {
@@ -63,12 +59,8 @@ func TestBaselineSchemaWithoutRowIDAndLowSpecIndexes(t *testing.T) {
 }
 
 func TestQuotaAllocationLogsRollingRetentionCapsAt500(t *testing.T) {
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
-	app, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer app.Close()
+	t.Parallel()
+	app := newTestApp(t)
 
 	ctx := context.Background()
 	now := dbTime(time.Now())
@@ -109,6 +101,7 @@ func TestQuotaAllocationLogsRollingRetentionCapsAt500(t *testing.T) {
 }
 
 func TestHTTPCompressionStaticPrecompressAndUsageETag304(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	distDir := t.TempDir()
 	assetsDir := filepath.Join(distDir, "assets")
@@ -132,14 +125,7 @@ func TestHTTPCompressionStaticPrecompressAndUsageETag304(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", dataDir)
-	t.Setenv("CPA_HELPER_NEXT_FRONTEND_DIST", distDir)
-
-	app, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer app.Close()
+	app := newTestAppInDir(t, dataDir, NewOptions{FrontendDist: distDir})
 	handler := app.Routes()
 
 	// 1. Precompressed immutable static asset check.
@@ -274,12 +260,8 @@ func TestHTTPCompressionStaticPrecompressAndUsageETag304(t *testing.T) {
 }
 
 func TestCollectorSpoolAndConcurrentFrontendPerformance(t *testing.T) {
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
-	app, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer app.Close()
+	t.Parallel()
+	app := newTestApp(t)
 
 	ctx := context.Background()
 	handler := app.Routes()

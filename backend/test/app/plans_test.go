@@ -89,12 +89,8 @@ func seedTestOpenAICompatResource(t *testing.T, a *App, name string) string {
 }
 
 func TestPlanValidationAndCouplingRules(t *testing.T) {
-	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true, StartBackground: false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	t.Parallel()
+	a := newTestApp(t)
 	ctx := context.Background()
 	u1 := seedQuotaTestUser(t, a, "alice")
 	u2 := seedQuotaTestUser(t, a, "bob")
@@ -238,12 +234,8 @@ func TestPlanValidationAndCouplingRules(t *testing.T) {
 }
 
 func TestPlanDynamicForecastRolloverBillingAndRouterRules(t *testing.T) {
-	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true, StartBackground: false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	t.Parallel()
+	a := newTestApp(t)
 	ctx := context.Background()
 
 	u1 := seedQuotaTestUser(t, a, "alice")
@@ -257,7 +249,7 @@ func TestPlanDynamicForecastRolloverBillingAndRouterRules(t *testing.T) {
 	aliceKey := "sk-alice-universal-key-001"
 	bobKey := "sk-bob-universal-key-002"
 	nowStr := dbTime(time.Now())
-	_, err = a.db.Exec(`INSERT INTO user_api_keys (api_key_hash, user_id, api_key, description, created_at, updated_at) VALUES (?, ?, ?, 'alice key', ?, ?), (?, ?, ?, 'bob key', ?, ?)`,
+	_, err := a.db.Exec(`INSERT INTO user_api_keys (api_key_hash, user_id, api_key, description, created_at, updated_at) VALUES (?, ?, ?, 'alice key', ?, ?), (?, ?, ?, 'bob key', ?, ?)`,
 		hashAPIKey(aliceKey), u1, aliceKey, nowStr, nowStr,
 		hashAPIKey(bobKey), u2, bobKey, nowStr, nowStr,
 	)
@@ -463,13 +455,9 @@ func TestPlanDynamicForecastRolloverBillingAndRouterRules(t *testing.T) {
 }
 
 func TestPlanReviewFixesCoverage(t *testing.T) {
-	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
+	t.Parallel()
 	ctx := context.Background()
-	a, err := NewWithOptions(ctx, NewOptions{Migrate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	a := newTestApp(t)
 
 	handler := a.Routes()
 	cookies := requestJSONForPricingTest(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
@@ -482,7 +470,7 @@ func TestPlanReviewFixesCoverage(t *testing.T) {
 	carolKey := "sk-carol-review-key"
 	seedQuotaTestAPIKey(t, a, carolID, carolKey)
 	deepseekKey := seedTestOpenAICompatResource(t, a, "deepseek")
-	_, err = a.db.ExecContext(ctx, `
+	_, err := a.db.ExecContext(ctx, `
 		INSERT INTO model_prices (
 			provider, model, input_usd_per_million, output_usd_per_million,
 			cache_read_usd_per_million, cache_creation_usd_per_million,
@@ -630,13 +618,9 @@ func TestPlanReviewFixesCoverage(t *testing.T) {
 // - Single universal user API key receives targets for all active plans
 // - AdapterRegistry.MatchUsage attributes usage to each provider's plan independently
 func TestPoolMultiProviderSyncPlansAndInspectionWithFakeGateway(t *testing.T) {
-	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
+	t.Parallel()
 	ctx := context.Background()
-	a, err := NewWithOptions(ctx, NewOptions{Migrate: true, StartBackground: false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	a := newTestApp(t)
 
 	fakeGW := pool.NewFakeCPAGateway()
 	fakeGW.AuthFiles = []pool.RawAuthFile{
@@ -769,12 +753,8 @@ func TestPoolMultiProviderSyncPlansAndInspectionWithFakeGateway(t *testing.T) {
 }
 
 func TestUnifiedObserveWindowsAutoComputesForecastCosts(t *testing.T) {
-	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true, StartBackground: false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	t.Parallel()
+	a := newTestApp(t)
 	ctx := context.Background()
 
 	now := time.Now().Truncate(time.Second)
@@ -879,12 +859,8 @@ func TestUnifiedObserveWindowsAutoComputesForecastCosts(t *testing.T) {
 }
 
 func TestWindowForecastScopedDeltasAndPolicyReset(t *testing.T) {
-	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true, StartBackground: false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	t.Parallel()
+	a := newTestApp(t)
 	ctx := context.Background()
 	seedQuotaTestPrice(t, a, "claude", "claude-sonnet-4", 1.0)
 
@@ -959,12 +935,8 @@ func TestWindowForecastScopedDeltasAndPolicyReset(t *testing.T) {
 func near2(a, b float64) bool { return math.Abs(a-b) <= 0.01 }
 
 func TestDisabledUserRemainsDeniedInRouterRulesWhenAllowUnboundEnabled(t *testing.T) {
-	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true, StartBackground: false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	t.Parallel()
+	a := newTestApp(t)
 	ctx := context.Background()
 
 	u1 := seedQuotaTestUser(t, a, "disabled-user")
@@ -1013,12 +985,8 @@ func TestDisabledUserRemainsDeniedInRouterRulesWhenAllowUnboundEnabled(t *testin
 }
 
 func TestPlanModelLimitsAndPriorityChargeOrder(t *testing.T) {
-	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true, StartBackground: false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	t.Parallel()
+	a := newTestApp(t)
 	ctx := context.Background()
 
 	u := seedQuotaTestUser(t, a, "carol")
@@ -1110,7 +1078,7 @@ func TestPlanModelLimitsAndPriorityChargeOrder(t *testing.T) {
 }
 
 func TestPlanResourceModelsEndpoint(t *testing.T) {
-	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
+	t.Parallel()
 	cpa := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/v0/management/auth-files/models" && r.URL.Query().Get("name") == "codex-live.json":
@@ -1125,11 +1093,7 @@ func TestPlanResourceModelsEndpoint(t *testing.T) {
 	}))
 	defer cpa.Close()
 
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true, StartBackground: false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	a := newTestApp(t)
 	handler := a.Routes()
 	admin := requestJSONForPricingTest(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
 		"username": "admin", "password": "admin-password", "nickname": "Admin",

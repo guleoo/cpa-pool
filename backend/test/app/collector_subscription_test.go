@@ -30,6 +30,7 @@ func subscriptionPayload(id string) string {
 }
 
 func TestCollectorPendingRecoversSQLFailuresAndIdempotentCharges(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	now := dbTime(time.Now().Add(-time.Minute))

@@ -13,6 +13,7 @@ import (
 )
 
 func TestUnboundAPIKeysCombineDetailsSnapshotsAndExcludeRotatedBindings(t *testing.T) {
+	t.Parallel()
 	fullKey := "sk-unbound-real-secret-1234567890"
 	unusedKey := "never-used-unbound-key"
 	a := newCustomAPIKeyTestApp(t, &apiKeyTestCPA{keys: []string{fullKey, "bound-key", "rotated-old-key", "configured-only", unusedKey}})
@@ -112,6 +113,7 @@ func TestUnboundAPIKeysCombineDetailsSnapshotsAndExcludeRotatedBindings(t *testi
 	}
 }
 func TestUnboundAPIKeysAdminOnlyAndListMethod(t *testing.T) {
+	t.Parallel()
 	a := newCustomAPIKeyTestApp(t, &apiKeyTestCPA{keys: []string{}})
 	handler := a.Routes()
 	admin := requestJSONForPricingTest(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{"username": "admin", "password": "test-password", "nickname": "Admin"}, nil, nil)
@@ -152,6 +154,7 @@ func unboundAPIKeyRequest(handler http.Handler, method, path string, cookies []*
 }
 
 func TestDeleteUnboundAPIKeyRequiresAdminConfirmationAndPreservesOtherKeysAndHistory(t *testing.T) {
+	t.Parallel()
 	target, other := "unbound-target-secret-123456789", "unrelated-secret-123456789"
 	remote := &apiKeyTestCPA{keys: []string{other, target, "bound-key", "old-bound-key"}}
 	a := newCustomAPIKeyTestApp(t, remote)
@@ -238,6 +241,7 @@ func TestDeleteUnboundAPIKeyRequiresAdminConfirmationAndPreservesOtherKeysAndHis
 }
 
 func TestDeleteUnboundAPIKeyRechecksBindingAndRejectsAmbiguousRemoteTargets(t *testing.T) {
+	t.Parallel()
 	key := "newly-bound-key"
 	hash := hashAPIKey(key)
 	remote := &apiKeyTestCPA{keys: []string{key}}
@@ -267,6 +271,7 @@ func TestDeleteUnboundAPIKeyRechecksBindingAndRejectsAmbiguousRemoteTargets(t *t
 }
 
 func TestUnboundAPIKeyCPAErrorsAndInvalidListsNeverSucceed(t *testing.T) {
+	t.Parallel()
 	hash := hashAPIKey("target")
 	for _, payload := range []string{`null`, `{}`, `{"data":null}`, `{"api-keys":["target",7]}`, `{"api-keys":["target",""]}`, `invalid`} {
 		t.Run(payload, func(t *testing.T) {
@@ -310,6 +315,7 @@ func TestUnboundAPIKeyCPAErrorsAndInvalidListsNeverSucceed(t *testing.T) {
 }
 
 func TestDeleteUnboundAPIKeyVerifiesCPAStateAndAllowsIntentionalLastKeyRemoval(t *testing.T) {
+	t.Parallel()
 	a, _, _ := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"api-keys": []string{"target", "unrelated"}})
 	})
@@ -326,6 +332,7 @@ func TestDeleteUnboundAPIKeyVerifiesCPAStateAndAllowsIntentionalLastKeyRemoval(t
 }
 
 func TestDeleteUnboundAPIKeySerializesWithBindingTheSameKey(t *testing.T) {
+	t.Parallel()
 	target := "racing-unbound-key"
 	remote := &apiKeyTestCPA{keys: []string{target, "unrelated"}}
 	entered, resume := make(chan struct{}), make(chan struct{})
@@ -381,6 +388,7 @@ func TestDeleteUnboundAPIKeySerializesWithBindingTheSameKey(t *testing.T) {
 }
 
 func TestBindUnboundAPIKeyOnlyChangesFutureOwnersAndPreservesQuotaAndHistoricalCharges(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	native := "bind-native-secret-123456789"
 	remote := &apiKeyTestCPA{keys: []string{native, "unrelated"}}
@@ -493,6 +501,7 @@ func TestBindUnboundAPIKeyOnlyChangesFutureOwnersAndPreservesQuotaAndHistoricalC
 }
 
 func TestBindUnboundAPIKeyEndpointPermissionsValidationAndNoPlaintextResponse(t *testing.T) {
+	t.Parallel()
 	native := "never-send-native-secret-to-browser"
 	remote := &apiKeyTestCPA{keys: []string{native, "bound", "old-bound"}}
 	a := newCustomAPIKeyTestApp(t, remote)
@@ -558,6 +567,7 @@ func TestBindUnboundAPIKeyEndpointPermissionsValidationAndNoPlaintextResponse(t 
 }
 
 func TestBindUnboundAPIKeyRejectsUnavailableMissingDuplicateAndIneligibleTargets(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name      string
@@ -603,6 +613,7 @@ func TestBindUnboundAPIKeyRejectsUnavailableMissingDuplicateAndIneligibleTargets
 }
 
 func TestBindUnboundAPIKeyPreservesExhaustedLimitAndRollsBackFailedRemotePause(t *testing.T) {
+	t.Parallel()
 	for _, failPause := range []bool{false, true} {
 		t.Run(strconv.FormatBool(failPause), func(t *testing.T) {
 			remote := &apiKeyTestCPA{keys: []string{"target", "unrelated"}}
@@ -652,6 +663,7 @@ func TestBindUnboundAPIKeyPreservesExhaustedLimitAndRollsBackFailedRemotePause(t
 }
 
 func TestBindUnboundAPIKeySerializesWithDeletionInBothOrders(t *testing.T) {
+	t.Parallel()
 	for _, bindFirst := range []bool{true, false} {
 		t.Run(strconv.FormatBool(bindFirst), func(t *testing.T) {
 			native := "race-unbound-native-key"

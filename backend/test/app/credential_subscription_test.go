@@ -9,6 +9,7 @@ import (
 )
 
 func TestCredentialSubscriptionSafeTokenTransportAndRealTimePrecedence(t *testing.T) {
+	t.Parallel()
 	payload := `{"plan_type":"pro_20x","chatgpt_subscription_active_until":"2026-11-28T00:00:00Z","private":"never_return_token"}`
 	jwt := "header." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".signature"
 	for _, value := range []any{json.RawMessage(nil), jwt, payload, map[string]any{"chatgpt_subscription_active_until": "2026-11-28T00:00:00Z", "plan_type": "pro_20x"}} {

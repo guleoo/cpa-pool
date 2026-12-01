@@ -9,6 +9,7 @@ import (
 )
 
 func TestCredentialResetCreditsSeparateBalanceAndAccountIdentity(t *testing.T) {
+	t.Parallel()
 	item := credentialItem{Provider: "codex", AuthIndex: "index", Raw: map[string]any{"id_token": map[string]any{"chatgpt_account_id": "workspace"}}}
 	dedicated := 0
 	a, _ := newTestCredentialsService(t, func(w http.ResponseWriter, r *http.Request) {
@@ -37,6 +38,7 @@ func TestCredentialResetCreditsSeparateBalanceAndAccountIdentity(t *testing.T) {
 	}
 }
 func TestCredentialResetQuotaRequiresConfirmationFreshCreditsAndExplicitOutcome(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []string{"reset", "already_redeemed", "nothing_to_reset", "no_credit", "", "other"} {
 		t.Run(outcome, func(t *testing.T) {
 			reads, consumes, cooldowns := 0, 0, 0
@@ -81,6 +83,7 @@ func TestCredentialResetQuotaRequiresConfirmationFreshCreditsAndExplicitOutcome(
 	}
 }
 func TestCredentialResetCreditFailureDoesNotEnableSpendOrLeakProviderBody(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestCredentialsService(t, func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"status_code": 401, "body": "private-provider-secret"})
 	})

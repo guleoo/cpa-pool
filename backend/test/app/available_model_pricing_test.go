@@ -1,7 +1,6 @@
 package apptest
 
 import (
-	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,13 +10,8 @@ import (
 )
 
 func TestAvailableModelsIncludeLongContextAndFastPrices(t *testing.T) {
-	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
-	ctx := context.Background()
-	a, err := NewWithOptions(ctx, NewOptions{Migrate: true, StartBackground: false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	t.Parallel()
+	a := newTestApp(t)
 	cpa := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/models" || r.Header.Get("Authorization") != "Bearer pricing-test-key" {
 			w.WriteHeader(http.StatusNotFound)
@@ -34,7 +28,7 @@ func TestAvailableModelsIncludeLongContextAndFastPrices(t *testing.T) {
 		map[string]any{"cliaproxy_url": cpa.URL, "management_key": "test-management-key"}, cookies, nil)
 	seedQuotaTestAPIKey(t, a, 1, "pricing-test-key")
 	seedQuotaTestPrice(t, a, "openai", "test-model", 1)
-	_, err = a.db.Exec(`
+	_, err := a.db.Exec(`
 		UPDATE model_prices SET long_context_threshold_tokens=200000,
 			long_context_input_usd_per_million=3, long_context_cache_read_usd_per_million=0,
 			fast_enabled=1, fast_output_usd_per_million=6

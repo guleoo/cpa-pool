@@ -26,6 +26,8 @@ type NewOptions struct {
 	Migrate         bool
 	RequireReady    bool
 	StartBackground bool
+	DataDir         string
+	FrontendDist    string
 }
 
 type RuntimePaths struct {
@@ -93,11 +95,18 @@ func CheckStartup(ctx context.Context) (StartupCheck, error) {
 }
 
 func ResolveRuntimePaths() (RuntimePaths, error) {
+	return ResolveRuntimePathsForDataDir("")
+}
+
+func ResolveRuntimePathsForDataDir(overrideDataDir string) (RuntimePaths, error) {
 	repoRoot, err := DetectRepoRoot()
 	if err != nil {
 		return RuntimePaths{}, err
 	}
-	dataDir := EnvWithFallbacks("CPA_POOL_DATA_DIR", "CPA_HELPER_NEXT_DATA_DIR", "CPA_HELPER_DATA_DIR")
+	dataDir := strings.TrimSpace(overrideDataDir)
+	if dataDir == "" {
+		dataDir = EnvWithFallbacks("CPA_POOL_DATA_DIR", "CPA_HELPER_NEXT_DATA_DIR", "CPA_HELPER_DATA_DIR")
+	}
 	if dataDir == "" {
 		dataDir = filepath.Join(repoRoot, "data")
 	} else if absDataDir, err := filepath.Abs(dataDir); err == nil {

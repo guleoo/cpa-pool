@@ -14,6 +14,7 @@ import (
 func pricingModePointer[T any](v T) *T { return &v }
 
 func TestPricingModesStrictThresholdIncludesCacheAndLongOverridesFast(t *testing.T) {
+	t.Parallel()
 	provider, model := "openai", "mode-test"
 	base := ModelPrice{Provider: provider, Model: model, InputUSDPerMillion: 2, OutputUSDPerMillion: 4, CacheReadUSDPerMillion: 1,
 		LongContextThresholdTokens: pricingModePointer(100000), LongContextInputUSDPerMillion: pricingModePointer(6.0), LongContextOutputUSDPerMillion: pricingModePointer(12.0), LongContextCacheReadUSDPerMillion: pricingModePointer(3.0),
@@ -57,6 +58,7 @@ func TestPricingModesStrictThresholdIncludesCacheAndLongOverridesFast(t *testing
 }
 
 func TestPricingModesInheritEachNullableRateAndKeepZeroFree(t *testing.T) {
+	t.Parallel()
 	base := ModelPrice{InputUSDPerMillion: 2, OutputUSDPerMillion: 4, CacheReadUSDPerMillion: 1, CacheCreationUSDPerMillion: 3,
 		LongContextThresholdTokens: pricingModePointer(100), FastEnabled: true,
 		LongContextOutputUSDPerMillion: pricingModePointer(0.0), LongContextCacheCreationUSDPerMillion: pricingModePointer(7.0),
@@ -73,6 +75,7 @@ func TestPricingModesInheritEachNullableRateAndKeepZeroFree(t *testing.T) {
 }
 
 func TestPricingModesServiceTierUsesExecutorSemantics(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, raw, provider, auth, want string }{
 		{"codex executor", `{"executor_type":"codex","request_service_tier":" PRIORITY ","response_service_tier":"default"}`, "openai", "", "priority"},
 		{"codex provider", `{"request_service_tier":"fast","response_service_tier":"default"}`, "codex", "", "fast"},
@@ -95,12 +98,8 @@ func TestPricingModesServiceTierUsesExecutorSemantics(t *testing.T) {
 }
 
 func TestPricingModesPriceAPICRUDPreservesModesAndValidation(t *testing.T) {
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	t.Parallel()
+	a := newTestApp(t)
 	handler := a.Routes()
 	cookies := requestJSONForPricingTest(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{"username": "admin", "password": "test-password", "nickname": "admin"}, nil, nil)
 	payload := map[string]any{"provider": "openai", "model": "modes-api", "input_usd_per_million": 2, "output_usd_per_million": 4, "cache_read_usd_per_million": 1, "cache_creation_usd_per_million": 3,
@@ -158,6 +157,7 @@ func TestPricingModesPriceAPICRUDPreservesModesAndValidation(t *testing.T) {
 }
 
 func TestPricingModesIngestionScanAndListExposeTierAndMode(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	price, err := a.createPrice(ctx, modelPricePayload{Provider: "openai", Model: "modes-ingest", InputUSDPerMillion: 1,
@@ -213,6 +213,7 @@ func TestPricingModesIngestionScanAndListExposeTierAndMode(t *testing.T) {
 }
 
 func TestPricingModesDetailRecomputesWhileChargesAndSnapshotsStayFrozen(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	payload := modelPricePayload{Provider: "openai", Model: "modes-freeze", InputUSDPerMillion: 1, OutputUSDPerMillion: 2, CacheReadUSDPerMillion: 0.5}
@@ -287,6 +288,7 @@ func TestPricingModesDetailRecomputesWhileChargesAndSnapshotsStayFrozen(t *testi
 }
 
 func TestPricingModesCodexUltrafastBuiltInScheduleAndOverride(t *testing.T) {
+	t.Parallel()
 	beforeCutoff := time.Date(2027, time.March, 1, 7, 59, 59, 0, time.UTC)
 	atCutoff := time.Date(2027, time.March, 1, 8, 0, 0, 0, time.UTC)
 	tier := "ultrafast"
@@ -352,12 +354,7 @@ func TestPricingModesCodexUltrafastBuiltInScheduleAndOverride(t *testing.T) {
 	}
 
 	// Verify API CRUD & validation for ultrafast_multiplier.
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	a := newTestApp(t)
 	handler := a.Routes()
 	cookies := requestJSONForPricingTest(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{"username": "admin", "password": "test-password", "nickname": "admin"}, nil, nil)
 

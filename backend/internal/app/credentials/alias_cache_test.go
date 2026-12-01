@@ -38,6 +38,7 @@ func aliasTestRecords() []core.UsageRecord {
 }
 
 func TestCredentialAliasesStayStableThroughSlowAndFailedRefreshes(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	var mode atomic.Int32
 	gate := make(chan struct{})
@@ -102,6 +103,7 @@ func TestCredentialAliasesStayStableThroughSlowAndFailedRefreshes(t *testing.T) 
 }
 
 func TestCredentialAliasEditClearAndDeleteBeatOlderInflightInventory(t *testing.T) {
+	t.Parallel()
 	var note atomic.Value
 	note.Store("First")
 	var block atomic.Bool
@@ -183,6 +185,7 @@ func TestCredentialAliasEditClearAndDeleteBeatOlderInflightInventory(t *testing.
 }
 
 func TestCredentialAliasColdRequestsShareFetchAndRespectCallerCancellation(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	gate := make(chan struct{})
 	a, _ := newTestCredentialsService(t, func(w http.ResponseWriter, r *http.Request) {
@@ -238,6 +241,7 @@ func TestCredentialAliasColdRequestsShareFetchAndRespectCallerCancellation(t *te
 }
 
 func TestCredentialAliasConfigSwitchDoesNotReuseOtherCPAAliases(t *testing.T) {
+	t.Parallel()
 	first := httptestAliasServer(t, "First")
 	second := httptestAliasServer(t, "Second")
 	a, _ := newTestCredentialsService(t, first)

@@ -7,6 +7,7 @@ import (
 )
 
 func TestImageTokenBillingFreezesAtArchiveAndDoesNotRecharge(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	_, err := a.db.Exec(`INSERT INTO model_prices(provider,model,input_usd_per_million,output_usd_per_million,cache_read_usd_per_million,updated_at) VALUES('openai','gpt-image-2',5,30,1.25,?)`, dbTime(snapshotTestTime("2026-11-17T02:00:00+08:00")))
