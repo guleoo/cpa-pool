@@ -999,6 +999,9 @@ func (r *AccountInspectionRunner) Scan(ctx context.Context, force bool) {
 	defer r.mu.Unlock()
 	r.lastChecked = time.Now().Unix()
 	if r.lastError == "" {
+		for i := range r.pendingRows {
+			applyConfigToRow(&r.pendingRows[i], r.config)
+		}
 		r.rows = r.pendingRows
 	}
 	r.checkGeneration++
@@ -1027,6 +1030,32 @@ func (r *AccountInspectionRunner) Scan(ctx context.Context, force bool) {
 	}
 }
 
+func applyConfigToRow(row *InspectionRow, cfg InspectionConfig) {
+	row.Managed = true
+	row.FiveHourThreshold = cfg.FiveHour
+	row.WeeklyThreshold = cfg.Weekly
+	if ov, exists := cfg.Overrides[row.Identity.AuthIndex]; exists {
+		if ov.Identity == row.Identity {
+			if ov.FiveHour != nil {
+				row.FiveHourThreshold = *ov.FiveHour
+			}
+			if ov.Weekly != nil {
+				row.WeeklyThreshold = *ov.Weekly
+			}
+			if ov.Managed != nil {
+				row.Managed = *ov.Managed
+			}
+		}
+	}
+	if (!cfg.Enabled || !row.Managed) && row.Status != "未确认" && row.Status != "手动接管" {
+		if row.Reason == "" || strings.HasPrefix(row.Reason, "自动管理") {
+			row.Reason = "自动管理已关闭"
+		}
+	} else if cfg.Enabled && row.Managed && row.Reason == "自动管理已关闭" {
+		row.Reason = ""
+	}
+}
+
 func (r *AccountInspectionRunner) State(ctx context.Context) InspectionStateResponse {
 	appCfg, err := r.svc.rt.LoadConfig(ctx)
 	cpaConfigured := err == nil && strings.TrimSpace(appCfg.Collector.CLIProxyURL) != "" && strings.TrimSpace(appCfg.Collector.ManagementKey) != ""
@@ -1039,6 +1068,7 @@ func (r *AccountInspectionRunner) State(ctx context.Context) InspectionStateResp
 	rows := make([]InspectionRow, len(r.rows))
 	copy(rows, r.rows)
 	for i := range rows {
+		applyConfigToRow(&rows[i], r.config)
 		if slot, ok := r.schedules[rows[i].Identity.AuthIndex]; ok {
 			rows[i].ActivityTotal = slot.schedule.Generation()
 			rows[i].NextCheck = nowUnix + int64(math.Ceil(math.Max(0, slot.schedule.Due-nowMono)))
@@ -1071,7 +1101,12 @@ func (r *AccountInspectionRunner) SaveConfig(ctx context.Context, next Inspectio
 
 	r.mu.Lock()
 	old := r.config
+	oldRows := make([]InspectionRow, len(r.rows))
+	copy(oldRows, r.rows)
 	r.config = cloneInspectionConfig(next)
+	for i := range r.rows {
+		applyConfigToRow(&r.rows[i], r.config)
+	}
 	nowMono := r.tickSec()
 	limits := r.limitsLocked()
 	for _, slot := range r.schedules {
@@ -1079,6 +1114,7 @@ func (r *AccountInspectionRunner) SaveConfig(ctx context.Context, next Inspectio
 	}
 	if err := r.persistLocked(ctx); err != nil {
 		r.config = old
+		r.rows = oldRows
 		r.mu.Unlock()
 		return InspectionStateResponse{}, err
 	}
