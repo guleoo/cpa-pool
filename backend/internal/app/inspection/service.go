@@ -60,6 +60,25 @@ func (svc *Service) RecordActivity(authIndex, requestID string) {
 	}
 }
 
+func (svc *Service) IsOwned(authIndex string) bool {
+	svc.runnerMu.Lock()
+	r := svc.runner
+	svc.runnerMu.Unlock()
+	if r == nil {
+		return false
+	}
+	return r.IsOwned(authIndex)
+}
+
+func (svc *Service) TriggerCheck() {
+	svc.runnerMu.Lock()
+	r := svc.runner
+	svc.runnerMu.Unlock()
+	if r != nil {
+		r.TriggerCheck()
+	}
+}
+
 func (svc *Service) HandleAccountInspection(w http.ResponseWriter, r *http.Request) error {
 	return svc.handleAccountInspection(w, r)
 }

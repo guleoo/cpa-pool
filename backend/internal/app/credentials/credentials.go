@@ -169,6 +169,36 @@ func (s *Service) handleCredentials(w http.ResponseWriter, r *http.Request) erro
 		core.WriteJSON(w, http.StatusOK, map[string]any{"items": items, "usage_from": coverage.First, "usage_scope": "lifetime", "usage_incomplete": coverage.Incomplete})
 		return nil
 	}
+	if suffix == "auto-reset" {
+		runner := s.ensureAutoResetRunner(r.Context())
+		switch r.Method {
+		case http.MethodGet:
+			core.WriteJSON(w, http.StatusOK, runner.State())
+			return nil
+		case http.MethodPut:
+			var cfg AutoResetConfig
+			if err := core.DecodeJSON(r, &cfg); err != nil {
+				return err
+			}
+			state, err := runner.SaveConfig(r.Context(), cfg)
+			if err != nil {
+				return err
+			}
+			core.WriteJSON(w, http.StatusOK, state)
+			return nil
+		default:
+			return core.MethodNotAllowed()
+		}
+	}
+	if suffix == "auto-reset/check" {
+		if err := core.RequireMethod(r, http.MethodPost); err != nil {
+			return err
+		}
+		runner := s.ensureAutoResetRunner(r.Context())
+		runner.TriggerCheck()
+		core.WriteJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
+		return nil
+	}
 	if err := core.RequireMethod(r, http.MethodPost); err != nil {
 		return err
 	}
@@ -455,6 +485,14 @@ func (s *Service) credentialQuota(ctx context.Context, item credentialItem) (any
 		_ = json.Unmarshal(obs.RawBody, &decoded)
 	}
 	plan, subscriptionUntil := credentialLiveSubscription(decoded, item.Provider)
+	resetCredits := s.credentialResetCredits(ctx, item, decoded)
+	if pool.NormalizeProviderName(item.Provider) == "codex" && (resetCredits.Observed || len(obs.Windows) > 0) {
+		cfg := s.ensureAutoResetRunner(ctx).Config()
+		eval := EvaluateResetCardFromWindows(obs.Windows, resetCredits, observed, cfg)
+		if eval.Eligible {
+			resetCredits.ValueEvaluation = &eval
+		}
+	}
 	return map[string]any{
 		"plan_type":                 plan,
 		"subscription_active_until": subscriptionUntil,
@@ -462,7 +500,7 @@ func (s *Service) credentialQuota(ctx context.Context, item credentialItem) (any
 		"windows":                   windows,
 		"available":                 len(windows) > 0,
 		"credits_balance":           credentialCreditsBalance(decoded, item.Provider),
-		"reset_credits":             s.credentialResetCredits(ctx, item, decoded),
+		"reset_credits":             resetCredits,
 	}, nil
 }
 

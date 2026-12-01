@@ -22,6 +22,7 @@ import {
 } from 'naive-ui'
 import {
   actOnCredentials,
+  getAutoResetState,
   importCredential,
   listCredentials,
   type Credential,
@@ -30,6 +31,7 @@ import {
 } from '../api/credentialsApi'
 const AccountOverviewTab = defineAsyncComponent(() => import('../components/accountDetail/AccountOverviewTab.vue'))
 const AccountQuotaTab = defineAsyncComponent(() => import('../components/accountDetail/AccountQuotaTab.vue'))
+const AutoResetModal = defineAsyncComponent(() => import('../components/AutoResetModal.vue'))
 import { buildAccountDetailViewModel } from '../model/accountDetailViewModel'
 import { credentialHealth } from '../model/credentialHealth'
 const AccountModelsTab = defineAsyncComponent(() => import('../components/accountDetail/AccountModelsTab.vue'))
@@ -55,6 +57,7 @@ import {
   Gauge,
   Ban,
   CircleHelp,
+  Sparkles,
 } from 'lucide-vue-next'
 import { useI18n } from '@/shared/i18n'
 import { formatDateTime } from '@/shared/utils/format'
@@ -147,6 +150,8 @@ const configurationEditor = useCredentialConfiguration(
 )
 const modelsLoading = ref(false)
 const importOpen = ref(false)
+const autoResetOpen = ref(false)
+const autoResetEnabled = ref(false)
 const importName = ref('')
 const importText = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -683,7 +688,14 @@ const allShownSelected = computed(
 function toggleShownSelection(checked: boolean) {
   for (const item of shown.value) selectCredential(item, checked)
 }
-onMounted(refresh)
+onMounted(() => {
+  void refresh()
+  void getAutoResetState()
+    .then((res) => {
+      if (!disposed) autoResetEnabled.value = Boolean(res.config?.enabled)
+    })
+    .catch(() => {})
+})
 </script>
 
 <template>
@@ -701,6 +713,18 @@ onMounted(refresh)
         </p>
       </div>
       <n-space>
+        <n-button
+          :type="autoResetEnabled ? 'success' : 'default'"
+          :secondary="autoResetEnabled"
+          @click="autoResetOpen = true"
+        >
+          <Sparkles :size="14" />
+          {{
+            autoResetEnabled
+              ? t('自动重置卡 · 已启用', 'Auto Reset · ON')
+              : t('自动重置卡', 'Auto Reset')
+          }}
+        </n-button>
         <n-button :loading="loading" @click="refresh">
           <RefreshCw :size="14" />
           {{ t('刷新', 'Refresh') }}
@@ -1117,6 +1141,11 @@ onMounted(refresh)
         </n-button>
       </n-space>
     </n-modal>
+    <AutoResetModal
+      v-model:show="autoResetOpen"
+      :credentials="items"
+      @changed="autoResetEnabled = $event"
+    />
   </div>
 </template>
 

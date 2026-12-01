@@ -24,11 +24,12 @@ type credentialResetCreditExpiry struct {
 	ExpiresAt string `json:"expires_at"`
 }
 type credentialResetCreditState struct {
-	AvailableCount *int                          `json:"available_count"`
-	Observed       bool                          `json:"observed"`
-	Expiries       []credentialResetCreditExpiry `json:"expiries"`
-	Error          *string                       `json:"error"`
-	CanReset       bool                          `json:"can_reset"`
+	AvailableCount  *int                          `json:"available_count"`
+	Observed        bool                          `json:"observed"`
+	Expiries        []credentialResetCreditExpiry `json:"expiries"`
+	Error           *string                       `json:"error"`
+	CanReset        bool                          `json:"can_reset"`
+	ValueEvaluation *ResetCardEvaluation          `json:"value_evaluation,omitempty"`
 }
 
 func credentialCodexAccountID(raw map[string]any) (string, error) {

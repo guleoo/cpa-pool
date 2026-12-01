@@ -331,6 +331,9 @@ export function buildAccountDetailViewModel(
         ),
       resetError: codex ? (quota?.reset_credits?.error ?? null) : null,
       canReset: codex && quota?.reset_credits?.can_reset === true,
+      resetValueEvaluation: codex
+        ? (quota?.reset_credits?.value_evaluation ?? null)
+        : null,
     },
     history: {
       totalRequests: requests,

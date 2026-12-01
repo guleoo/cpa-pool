@@ -27,6 +27,7 @@ func TestRunMigrationsCreatesGooseVersionAndFinalSchema(t *testing.T) {
 		"user_api_keys",
 		"collector_state",
 		"account_inspection_state",
+		"credential_auto_reset_state",
 		"pool_resources",
 		"pool_resource_windows",
 		"plans",

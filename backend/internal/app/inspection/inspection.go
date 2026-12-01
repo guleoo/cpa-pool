@@ -519,6 +519,17 @@ func (r *AccountInspectionRunner) TriggerCheck() {
 	r.signalWake()
 }
 
+func (r *AccountInspectionRunner) IsOwned(authIndex string) bool {
+	authIndex = strings.TrimSpace(authIndex)
+	if authIndex == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	owner, ok := r.owners[authIndex]
+	return ok && owner.Phase == "owned"
+}
+
 func (r *AccountInspectionRunner) listAuthFiles(ctx context.Context) ([]map[string]any, error) {
 	files, err := r.svc.rt.Gateway().ListAuthFiles(ctx)
 	if err != nil {

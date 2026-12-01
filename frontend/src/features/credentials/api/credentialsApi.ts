@@ -57,6 +57,55 @@ export interface QuotaWindow {
   current_usage?: MonitoringAccountWindowUsageItem
   previous_usage?: MonitoringAccountWindowUsageItem
 }
+export interface ResetCardEvaluation {
+  eligible: boolean
+  should_reset: boolean
+  value_ratio: number
+  base_ratio: number
+  used_ratio: number
+  time_saved_ratio: number
+  expiry_boost: number
+  expires_before_reset: boolean
+  weekly_used_percent: number
+  weekly_remaining_percent: number
+  weekly_reset_at?: string | null
+  earliest_expiry_at?: string | null
+  threshold: number
+  reason: string
+}
+
+export interface AutoResetConfig {
+  enabled: boolean
+  check_interval_minutes: number
+  min_value_ratio: number
+  trigger_remaining_percent: number
+  expiry_boost_hours: number
+  excluded_auth_indexes: string[]
+}
+
+export interface AutoResetEvent {
+  time: number
+  auth_index: string
+  name: string
+  account: string
+  action: 'auto_reset' | 'failed' | string
+  value_ratio: number
+  threshold: number
+  weekly_used_percent: number
+  time_saved_ratio: number
+  expiry_boost: number
+  reason: string
+}
+
+export interface AutoResetStateResponse {
+  config: AutoResetConfig
+  events: AutoResetEvent[]
+  running: boolean
+  last_checked: number
+  next_check: number
+  last_error: string
+}
+
 export interface CredentialQuota {
   plan_type: string | null
   subscription_active_until: string | null
@@ -66,6 +115,7 @@ export interface CredentialQuota {
     expiries: Array<{ id: string; expires_at: string }>
     error?: string | null
     can_reset: boolean
+    value_evaluation?: ResetCardEvaluation | null
   }
   credits_balance?: number | null
   observed_at: string
@@ -113,6 +163,18 @@ export async function actOnCredentials(
 }
 export function importCredential(name: string, content: unknown) {
   return apiClient.post('/credentials/import', { name, content })
+}
+
+export function getAutoResetState() {
+  return apiClient.get<AutoResetStateResponse>('/credentials/auto-reset')
+}
+
+export function updateAutoResetSettings(config: AutoResetConfig) {
+  return apiClient.put<AutoResetStateResponse>('/credentials/auto-reset', config)
+}
+
+export function triggerAutoResetCheck() {
+  return apiClient.post<{ ok: boolean }>('/credentials/auto-reset/check')
 }
 
 export interface CredentialModel {

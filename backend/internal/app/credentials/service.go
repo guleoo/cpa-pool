@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"cpa-pool/backend/internal/app/core"
@@ -18,12 +19,16 @@ type Deps struct {
 	Pricing                    *pricing.Service
 	EnsurePoolResourceExists   func(ctx context.Context, res pool.PoolResource) error
 	ObservePoolResourceWindows func(ctx context.Context, res pool.PoolResource, windows []pool.ObservedWindow, curCosts, prevCosts map[string]float64, observed time.Time) error
+	IsInspectionOwned          func(authIndex string) bool
+	TriggerInspectionCheck     func()
 }
 
 type Service struct {
-	rt      *core.Runtime
-	deps    Deps
-	aliases credentialAliasCache
+	rt          *core.Runtime
+	deps        Deps
+	aliases     credentialAliasCache
+	autoResetMu sync.Mutex
+	autoReset   *AutoResetRunner
 }
 
 func NewService(rt *core.Runtime, deps Deps) *Service {
@@ -31,7 +36,52 @@ func NewService(rt *core.Runtime, deps Deps) *Service {
 }
 
 func (s *Service) Close() {
+	s.StopAutoReset()
 	s.aliases.close()
+}
+
+func (s *Service) ensureAutoResetRunner(ctx context.Context) *AutoResetRunner {
+	s.autoResetMu.Lock()
+	if s.autoReset == nil {
+		s.autoReset = NewAutoResetRunner(s)
+		s.autoReset.loadPersisted(ctx)
+	}
+	r := s.autoReset
+	s.autoResetMu.Unlock()
+	return r
+}
+
+func (s *Service) StartAutoReset(ctx context.Context) *AutoResetRunner {
+	s.autoResetMu.Lock()
+	if s.autoReset == nil {
+		s.autoReset = NewAutoResetRunner(s)
+	}
+	r := s.autoReset
+	s.autoResetMu.Unlock()
+	r.Start(ctx)
+	return r
+}
+
+func (s *Service) StopAutoReset() {
+	s.autoResetMu.Lock()
+	r := s.autoReset
+	s.autoResetMu.Unlock()
+	if r != nil {
+		r.Stop()
+	}
+}
+
+func (s *Service) isInspectionOwned(authIndex string) bool {
+	if s.deps.IsInspectionOwned != nil {
+		return s.deps.IsInspectionOwned(authIndex)
+	}
+	return false
+}
+
+func (s *Service) triggerInspectionCheck() {
+	if s.deps.TriggerInspectionCheck != nil {
+		s.deps.TriggerInspectionCheck()
+	}
 }
 
 func (s *Service) ensurePoolResourceExists(ctx context.Context, res pool.PoolResource) error {
