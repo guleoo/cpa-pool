@@ -120,6 +120,7 @@ const form = reactive<ModelPricePayload & ModelPriceModes>({
   fast_output_usd_per_million: null,
   fast_cache_read_usd_per_million: null,
   fast_cache_creation_usd_per_million: null,
+  ultrafast_multiplier: null,
 })
 const proxyForm = reactive<LiteLLMProxySettingsPayload>({
   enabled: false,
@@ -365,6 +366,7 @@ function loadModeForm(price: Partial<ModelPriceModes>) {
   form.fast_output_usd_per_million = price.fast_output_usd_per_million ?? null
   form.fast_cache_read_usd_per_million = price.fast_cache_read_usd_per_million ?? null
   form.fast_cache_creation_usd_per_million = price.fast_cache_creation_usd_per_million ?? null
+  form.ultrafast_multiplier = price.ultrafast_multiplier ?? null
 }
 
 function setLongContextEnabled(enabled: boolean) {
@@ -451,6 +453,10 @@ async function savePrice() {
     message.error(t('长上下文阈值必须为正整数', 'The long-context threshold must be a positive integer'))
     return
   }
+  if (form.ultrafast_multiplier !== null && (!Number.isFinite(form.ultrafast_multiplier) || form.ultrafast_multiplier <= 0)) {
+    message.error(t('Ultra Fast 倍率必须为大于 0 的数字', 'Ultra Fast multiplier must be a positive number'))
+    return
+  }
   const payload: ModelPricePayload = {
     provider: form.provider.trim(),
     model: form.model.trim(),
@@ -468,7 +474,7 @@ async function savePrice() {
     fast_output_usd_per_million: form.fast_enabled ? form.fast_output_usd_per_million : null,
     fast_cache_read_usd_per_million: form.fast_enabled ? form.fast_cache_read_usd_per_million : null,
     fast_cache_creation_usd_per_million: form.fast_enabled ? form.fast_cache_creation_usd_per_million : null,
-
+    ultrafast_multiplier: form.ultrafast_multiplier,
   }
   if (!payload.provider || !payload.model) {
     message.error(t('服务商和模型不能为空', 'Provider and model are required'))
@@ -612,6 +618,18 @@ function renderModePrices(row: PriceDisplayRow) {
   }
   if (price.long_context_threshold_tokens !== null) badges.push(addBadge('long_context', `>${formatInteger(price.long_context_threshold_tokens)}`))
   if (price.fast_enabled) badges.push(addBadge('fast', 'Fast / priority'))
+  if (price.ultrafast_multiplier != null && price.ultrafast_multiplier > 0) {
+    const mult = price.ultrafast_multiplier
+    const input = price.input_usd_per_million * mult
+    const output = price.output_usd_per_million * mult
+    const read = price.cache_read_usd_per_million * mult
+    const write = price.cache_creation_usd_per_million * mult
+    const title = t(
+      `Ultra Fast (${mult}×) 输入 / 输出 / 缓存读 / 缓存写 ($/MTok)：${formatDecimal(input)} / ${formatDecimal(output)} / ${formatDecimal(read)} / ${formatDecimal(write)}`,
+      `Ultra Fast (${mult}×) Input / output / cache read / cache write ($/MTok): ${formatDecimal(input)} / ${formatDecimal(output)} / ${formatDecimal(read)} / ${formatDecimal(write)}`,
+    )
+    badges.push(h('span', { class: 'mode-price-badge', title }, [h('strong', `Ultra Fast ${mult}×`), h('small', `${formatDecimal(input)} / ${formatDecimal(output)}`)]))
+  }
   return badges.length ? h('div', { class: 'mode-price-list' }, badges) : '-'
 }
 
@@ -933,6 +951,30 @@ onBeforeUnmount(() => {
             </NFormItem>
           </div>
           <p class="mode-editor-help">{{ t('留空继承基础价格；0 表示免费。', 'Leave blank to inherit the base price; zero means free.') }}</p>
+        </section>
+        <section class="mode-editor-section">
+          <div class="mode-editor-heading">
+            <h3>{{ t('Ultra Fast 倍率', 'Ultra Fast multiplier') }}</h3>
+          </div>
+          <p class="mode-editor-help">
+            {{
+              t(
+                '匹配 service_tier 为 ultrafast 的请求。留空时沿用模型内置倍率：GPT-6.2 Sol / Astra 在太平洋时间 2027 年 3 月 1 日前为 3×、之后为 6×，GPT-6 Astra 与 GPT-6.1 Sol 为 6×，其余为 2×。填写后固定按该倍率计费，不受 Fast 价格影响。',
+                'Matches requests with service_tier ultrafast. Leave blank to use the built-in model multiplier: 3× before Mar 1, 2027 00:00 PT and 6× after for GPT-6.2 Sol/Astra, 6× for GPT-6 Astra and GPT-6.1 Sol, and 2× otherwise. When set, overrides the built-in schedule independently of Fast.',
+              )
+            }}
+          </p>
+          <div class="form-grid">
+            <NFormItem :label="t('Ultra Fast 倍率', 'Ultra Fast multiplier')">
+              <NInputNumber
+                v-model:value="form.ultrafast_multiplier"
+                :min="0.000001"
+                :step="0.5"
+                :placeholder="t('模型默认', 'Model default')"
+                clearable
+              />
+            </NFormItem>
+          </div>
         </section>
       </NForm>
       <p class="price-save-hint">{{ priceSaveHint }}</p>

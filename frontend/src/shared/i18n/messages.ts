@@ -86,6 +86,7 @@ const exactServerMessages: MessagePair[] = [
   ['性价比系数阈值必须在 0.05 到 1.00 之间', 'Value ratio threshold must be between 0.05 and 1.00'],
   ['周剩余额度触发阈值必须在 0 到 100 之间', 'Weekly remaining trigger threshold must be between 0 and 100'],
   ['临期加速窗口须为 0–720 小时之间的整数', 'Expiry boost window must be an integer between 0 and 720 hours'],
+  ['Ultra Fast 倍率必须为大于 0 的有限数字', 'Ultra Fast multiplier must be a finite number greater than 0'],
 ]
 
 const serverCodeFallbackMessages = new Map<string, MessagePair>([

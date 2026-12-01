@@ -27,6 +27,7 @@ type ModelPrice struct {
 	FastOutputUSDPerMillion               *float64 `json:"fast_output_usd_per_million"`
 	FastCacheReadUSDPerMillion            *float64 `json:"fast_cache_read_usd_per_million"`
 	FastCacheCreationUSDPerMillion        *float64 `json:"fast_cache_creation_usd_per_million"`
+	UltrafastMultiplier                   *float64 `json:"ultrafast_multiplier"`
 
 	ID                         int        `json:"id"`
 	Provider                   string     `json:"provider"`
@@ -54,6 +55,7 @@ type ModelPricePayload struct {
 	FastOutputUSDPerMillion               *float64 `json:"fast_output_usd_per_million"`
 	FastCacheReadUSDPerMillion            *float64 `json:"fast_cache_read_usd_per_million"`
 	FastCacheCreationUSDPerMillion        *float64 `json:"fast_cache_creation_usd_per_million"`
+	UltrafastMultiplier                   *float64 `json:"ultrafast_multiplier"`
 
 	Provider                   string  `json:"provider"`
 	Model                      string  `json:"model"`
@@ -280,7 +282,8 @@ func (s *Service) ListPrices(ctx context.Context) ([]ModelPrice, error) {
 		       long_context_input_usd_per_million, long_context_output_usd_per_million,
 		       long_context_cache_read_usd_per_million, long_context_cache_creation_usd_per_million,
 		       fast_input_usd_per_million, fast_output_usd_per_million,
-		       fast_cache_read_usd_per_million, fast_cache_creation_usd_per_million
+		       fast_cache_read_usd_per_million, fast_cache_creation_usd_per_million,
+		       ultrafast_multiplier
 		FROM model_prices
 		ORDER BY auto_synced ASC, lower(provider), lower(model)
 	`)
@@ -547,7 +550,7 @@ func scanPrices(rows *sql.Rows) ([]ModelPrice, error) {
 	for rows.Next() {
 		var price ModelPrice
 		var sourceModel, lastSynced, updatedAt sql.NullString
-		if err := rows.Scan(&price.ID, &price.Provider, &price.Model, &price.InputUSDPerMillion, &price.OutputUSDPerMillion, &price.CacheReadUSDPerMillion, &price.CacheCreationUSDPerMillion, &price.Source, &sourceModel, &price.AutoSynced, &lastSynced, &updatedAt, &price.LongContextThresholdTokens, &price.FastEnabled, &price.LongContextInputUSDPerMillion, &price.LongContextOutputUSDPerMillion, &price.LongContextCacheReadUSDPerMillion, &price.LongContextCacheCreationUSDPerMillion, &price.FastInputUSDPerMillion, &price.FastOutputUSDPerMillion, &price.FastCacheReadUSDPerMillion, &price.FastCacheCreationUSDPerMillion); err != nil {
+		if err := rows.Scan(&price.ID, &price.Provider, &price.Model, &price.InputUSDPerMillion, &price.OutputUSDPerMillion, &price.CacheReadUSDPerMillion, &price.CacheCreationUSDPerMillion, &price.Source, &sourceModel, &price.AutoSynced, &lastSynced, &updatedAt, &price.LongContextThresholdTokens, &price.FastEnabled, &price.LongContextInputUSDPerMillion, &price.LongContextOutputUSDPerMillion, &price.LongContextCacheReadUSDPerMillion, &price.LongContextCacheCreationUSDPerMillion, &price.FastInputUSDPerMillion, &price.FastOutputUSDPerMillion, &price.FastCacheReadUSDPerMillion, &price.FastCacheCreationUSDPerMillion, &price.UltrafastMultiplier); err != nil {
 			return nil, err
 		}
 		price.BillingUnit = ModelBillingUnitToken
@@ -576,9 +579,10 @@ func (s *Service) CreatePrice(ctx context.Context, payload ModelPricePayload) (M
 			long_context_input_usd_per_million, long_context_output_usd_per_million,
 			long_context_cache_read_usd_per_million, long_context_cache_creation_usd_per_million,
 			fast_input_usd_per_million, fast_output_usd_per_million,
-			fast_cache_read_usd_per_million, fast_cache_creation_usd_per_million
-		) VALUES (?, ?, ?, ?, ?, ?, 'manual', NULL, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, payload.Provider, payload.Model, payload.InputUSDPerMillion, payload.OutputUSDPerMillion, payload.CacheReadUSDPerMillion, payload.CacheCreationUSDPerMillion, now, payload.LongContextThresholdTokens, payload.FastEnabled, payload.LongContextInputUSDPerMillion, payload.LongContextOutputUSDPerMillion, payload.LongContextCacheReadUSDPerMillion, payload.LongContextCacheCreationUSDPerMillion, payload.FastInputUSDPerMillion, payload.FastOutputUSDPerMillion, payload.FastCacheReadUSDPerMillion, payload.FastCacheCreationUSDPerMillion)
+			fast_cache_read_usd_per_million, fast_cache_creation_usd_per_million,
+			ultrafast_multiplier
+		) VALUES (?, ?, ?, ?, ?, ?, 'manual', NULL, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, payload.Provider, payload.Model, payload.InputUSDPerMillion, payload.OutputUSDPerMillion, payload.CacheReadUSDPerMillion, payload.CacheCreationUSDPerMillion, now, payload.LongContextThresholdTokens, payload.FastEnabled, payload.LongContextInputUSDPerMillion, payload.LongContextOutputUSDPerMillion, payload.LongContextCacheReadUSDPerMillion, payload.LongContextCacheCreationUSDPerMillion, payload.FastInputUSDPerMillion, payload.FastOutputUSDPerMillion, payload.FastCacheReadUSDPerMillion, payload.FastCacheCreationUSDPerMillion, payload.UltrafastMultiplier)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
 			return ModelPrice{}, core.ConflictError("该 provider/model 价格已存在")
@@ -605,9 +609,10 @@ func (s *Service) UpdatePrice(ctx context.Context, id int, payload ModelPricePay
 		    long_context_input_usd_per_million = ?, long_context_output_usd_per_million = ?,
 		    long_context_cache_read_usd_per_million = ?, long_context_cache_creation_usd_per_million = ?,
 		    fast_input_usd_per_million = ?, fast_output_usd_per_million = ?,
-		    fast_cache_read_usd_per_million = ?, fast_cache_creation_usd_per_million = ?
+		    fast_cache_read_usd_per_million = ?, fast_cache_creation_usd_per_million = ?,
+		    ultrafast_multiplier = ?
 		WHERE id = ?
-	`, payload.Provider, payload.Model, payload.InputUSDPerMillion, payload.OutputUSDPerMillion, payload.CacheReadUSDPerMillion, payload.CacheCreationUSDPerMillion, core.DBTime(time.Now()), payload.LongContextThresholdTokens, payload.FastEnabled, payload.LongContextInputUSDPerMillion, payload.LongContextOutputUSDPerMillion, payload.LongContextCacheReadUSDPerMillion, payload.LongContextCacheCreationUSDPerMillion, payload.FastInputUSDPerMillion, payload.FastOutputUSDPerMillion, payload.FastCacheReadUSDPerMillion, payload.FastCacheCreationUSDPerMillion, id)
+	`, payload.Provider, payload.Model, payload.InputUSDPerMillion, payload.OutputUSDPerMillion, payload.CacheReadUSDPerMillion, payload.CacheCreationUSDPerMillion, core.DBTime(time.Now()), payload.LongContextThresholdTokens, payload.FastEnabled, payload.LongContextInputUSDPerMillion, payload.LongContextOutputUSDPerMillion, payload.LongContextCacheReadUSDPerMillion, payload.LongContextCacheCreationUSDPerMillion, payload.FastInputUSDPerMillion, payload.FastOutputUSDPerMillion, payload.FastCacheReadUSDPerMillion, payload.FastCacheCreationUSDPerMillion, payload.UltrafastMultiplier, id)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
 			return ModelPrice{}, core.ConflictError("该 provider/model 价格已存在")
@@ -644,7 +649,8 @@ func (s *Service) GetPrice(ctx context.Context, id int) (ModelPrice, error) {
 		       long_context_input_usd_per_million, long_context_output_usd_per_million,
 		       long_context_cache_read_usd_per_million, long_context_cache_creation_usd_per_million,
 		       fast_input_usd_per_million, fast_output_usd_per_million,
-		       fast_cache_read_usd_per_million, fast_cache_creation_usd_per_million
+		       fast_cache_read_usd_per_million, fast_cache_creation_usd_per_million,
+		       ultrafast_multiplier
 		FROM model_prices WHERE id = ?
 	`, id)
 	if err != nil {

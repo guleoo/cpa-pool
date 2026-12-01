@@ -84,6 +84,7 @@ type AvailableModelPrice struct {
 	FastOutputUSDPerMillion               *float64 `json:"fast_output_usd_per_million"`
 	FastCacheReadUSDPerMillion            *float64 `json:"fast_cache_read_usd_per_million"`
 	FastCacheCreationUSDPerMillion        *float64 `json:"fast_cache_creation_usd_per_million"`
+	UltrafastMultiplier                   *float64 `json:"ultrafast_multiplier"`
 }
 
 type AvailableModelItem struct {

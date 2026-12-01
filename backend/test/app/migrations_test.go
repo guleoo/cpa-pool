@@ -88,6 +88,7 @@ func TestRunMigrationsCreatesGooseVersionAndFinalSchema(t *testing.T) {
 		{"model_prices", "cache_creation_usd_per_million"},
 		{"model_prices", "request_usd"},
 		{"model_prices", "fast_enabled"},
+		{"model_prices", "ultrafast_multiplier"},
 		{"model_prices", "long_context_threshold_tokens"},
 		{"app_settings", "litellm_proxy_enabled"},
 		{"app_settings", "litellm_proxy_url"},

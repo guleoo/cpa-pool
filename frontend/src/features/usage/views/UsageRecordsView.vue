@@ -601,6 +601,7 @@ function handleRecordsLayoutChange(event: MediaQueryListEvent) {
 function pricingModeLabel(mode: UsageRecordListItem['pricing_mode']): string {
   if (mode === 'long_context') return t('长上下文', 'Long context')
   if (mode === 'fast') return 'Fast'
+  if (mode === 'ultrafast') return 'Ultra Fast'
   return t('标准', 'Standard')
 }
 
@@ -705,7 +706,7 @@ function renderTokenUsage(row: UsageRecordListItem) {
         role: 'img',
         'aria-label': pricingModeLabel(row.pricing_mode),
         tabindex: 0,
-      }, [h(row.pricing_mode === 'fast' ? Zap : Expand, { size: 13, strokeWidth: 1.9, 'aria-hidden': 'true' })])) : null,
+      }, [h(row.pricing_mode === 'fast' || row.pricing_mode === 'ultrafast' ? Zap : Expand, { size: 13, strokeWidth: 1.9, 'aria-hidden': 'true' })])) : null,
     ]),
     h('span', { class: 'record-token-flow' }, [
       h('span', `↑ ${formatCompact(row.input_tokens)}`),
@@ -1142,6 +1143,9 @@ onBeforeUnmount(() => {
 }
 .records-table :deep(.record-pricing-icon.is-fast) {
   color: var(--cpa-accent-orange);
+}
+.records-table :deep(.record-pricing-icon.is-ultrafast) {
+  color: var(--cpa-danger);
 }
 .records-table :deep(.record-settings),
 .records-table :deep(.record-duration) {
