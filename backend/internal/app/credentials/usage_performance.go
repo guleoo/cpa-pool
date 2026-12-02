@@ -139,17 +139,31 @@ func credentialUsageAggregateSQL(where string) string {
 }
 
 func (s *Service) accumulateCredentialDetails(ctx context.Context, items []credentialItem, matcher *credentialUsageMatcher, totals *credentialUsageAccumulator, coverage *credentialUsageCoverage, prices map[[2]string]pricing.ModelPrice) error {
+	return s.accumulateCredentialDetailsFiltered(ctx, items, matcher, totals, coverage, prices, "", nil, nil)
+}
+
+func (s *Service) accumulateCredentialDetailsFiltered(ctx context.Context, items []credentialItem, matcher *credentialUsageMatcher, totals *credentialUsageAccumulator, coverage *credentialUsageCoverage, prices map[[2]string]pricing.ModelPrice, extraWhere string, extraArgs []any, snapshotRecent [][]credentialRecentEntry) error {
 	where, args := matcher.detailCandidatesSQL()
 	if where == "" {
 		return nil
+	}
+	fullWhere := where
+	fullArgs := args
+	if extraWhere != "" {
+		fullWhere = extraWhere + " AND " + where
+		fullArgs = make([]any, 0, len(extraArgs)+len(args))
+		fullArgs = append(fullArgs, extraArgs...)
+		fullArgs = append(fullArgs, args...)
 	}
 	encoded, err := credentialUsagePricesJSON(prices)
 	if err != nil {
 		return err
 	}
 	detailCounts := make([]int, len(items))
-	arguments := append([]any{string(encoded)}, args...)
-	rows, err := s.rt.ReadConn().QueryContext(ctx, credentialUsageAggregateSQL(where), arguments...)
+	arguments := make([]any, 0, 1+len(fullArgs))
+	arguments = append(arguments, string(encoded))
+	arguments = append(arguments, fullArgs...)
+	rows, err := s.rt.ReadConn().QueryContext(ctx, credentialUsageAggregateSQL(fullWhere), arguments...)
 	if err != nil {
 		return err
 	}
@@ -181,41 +195,65 @@ func (s *Service) accumulateCredentialDetails(ctx context.Context, items []crede
 	if err != nil {
 		return err
 	}
-	return s.loadCredentialRecent(ctx, items, matcher, where, args, detailCounts)
+	return s.loadCredentialRecentMerged(ctx, items, matcher, fullWhere, fullArgs, detailCounts, snapshotRecent)
 }
 
 func (s *Service) loadCredentialRecent(ctx context.Context, items []credentialItem, matcher *credentialUsageMatcher, where string, args []any, detailCounts []int) error {
+	return s.loadCredentialRecentMerged(ctx, items, matcher, where, args, detailCounts, nil)
+}
+
+func (s *Service) loadCredentialRecentMerged(ctx context.Context, items []credentialItem, matcher *credentialUsageMatcher, where string, args []any, detailCounts []int, snapshotRecent [][]credentialRecentEntry) error {
 	remaining := 0
 	for _, count := range detailCounts {
 		if count > 0 {
 			remaining++
 		}
 	}
-	if remaining == 0 {
-		return nil
-	}
-	rows, err := s.rt.ReadConn().QueryContext(ctx, `SELECT provider,auth_index,source_account,auth,source,failed FROM usage_records WHERE `+where+` ORDER BY timestamp DESC,id DESC`, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var provider, index, account, auth, source sql.NullString
-		var failed bool
-		if err := rows.Scan(&provider, &index, &account, &auth, &source, &failed); err != nil {
+	liveRecent := make([][]credentialRecentEntry, len(items))
+	if remaining > 0 {
+		rows, err := s.rt.ReadConn().QueryContext(ctx, `SELECT u.id,CAST(u.timestamp AS TEXT),u.provider,u.auth_index,u.source_account,u.auth,u.source,u.failed FROM usage_records u WHERE `+where+` ORDER BY u.timestamp DESC,u.id DESC`, args...)
+		if err != nil {
 			return err
 		}
-		i, _ := matcher.match(archivedCredentialIdentity{provider.String, index.String, account.String, auth.String, source.String})
-		if i < 0 || len(items[i].Stats.Recent) >= min(20, detailCounts[i]) {
-			continue
-		}
-		items[i].Stats.Recent = append(items[i].Stats.Recent, !failed)
-		if len(items[i].Stats.Recent) == min(20, detailCounts[i]) {
-			remaining--
-			if remaining == 0 {
-				break
+		defer rows.Close()
+		for rows.Next() {
+			var id int
+			var ts string
+			var provider, index, account, auth, source sql.NullString
+			var failed bool
+			if err := rows.Scan(&id, &ts, &provider, &index, &account, &auth, &source, &failed); err != nil {
+				return err
+			}
+			i, _ := matcher.match(archivedCredentialIdentity{provider.String, index.String, account.String, auth.String, source.String})
+			if i < 0 || len(liveRecent[i]) >= min(credentialRecentLimit, detailCounts[i]) {
+				continue
+			}
+			liveRecent[i] = append(liveRecent[i], credentialRecentEntry{Timestamp: ts, ID: id, OK: !failed})
+			if len(liveRecent[i]) == min(credentialRecentLimit, detailCounts[i]) {
+				remaining--
+				if remaining == 0 {
+					break
+				}
 			}
 		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
 	}
-	return rows.Err()
+	for i := range items {
+		var snap []credentialRecentEntry
+		if i < len(snapshotRecent) {
+			snap = snapshotRecent[i]
+		}
+		merged := mergeCredentialRecentEntries(snap, liveRecent[i], credentialRecentLimit)
+		if len(merged) == 0 {
+			continue
+		}
+		recent := make([]bool, len(merged))
+		for j, entry := range merged {
+			recent[j] = entry.OK
+		}
+		items[i].Stats.Recent = recent
+	}
+	return nil
 }

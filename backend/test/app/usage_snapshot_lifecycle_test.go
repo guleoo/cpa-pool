@@ -128,8 +128,8 @@ func TestSnapshotLifecycleDailyRetainsDetailsAndLateArrivalIsIdempotent(t *testi
 	if err := a.buildDailyUsageSnapshots(ctx, snapshotMidnight(now), now); err != nil {
 		t.Fatal(err)
 	}
-	if snapshotCount(t, a, "usage_records") != 2 || lifecycleCovered(t, a) != 1 || snapshotCount(t, a, "usage_archive_dedup") != 0 || snapshotCount(t, a, "credential_usage_totals") != 0 {
-		t.Fatal("materialization deleted details or archived billing/credential identity")
+	if snapshotCount(t, a, "usage_records") != 2 || lifecycleCovered(t, a) != 1 || snapshotCount(t, a, "usage_archive_dedup") != 0 || snapshotCount(t, a, "credential_usage_snapshots") != 1 {
+		t.Fatal("materialization deleted details, archived tombstones, or missed credential snapshot")
 	}
 	if err := a.buildDailyUsageSnapshots(ctx, snapshotMidnight(now), now); err != nil {
 		t.Fatal(err)
@@ -262,7 +262,7 @@ func TestSnapshotLifecycleCoveredPurgePreservesFrozenCostAndBilling(t *testing.T
 	if err := a.archiveUsage(ctx, now); err == nil {
 		t.Fatal("expected purge rollback")
 	}
-	if snapshotCount(t, a, "usage_archive_dedup") != 0 || snapshotCount(t, a, "credential_usage_totals") != 0 || snapshotCount(t, a, "plan_charges") != 1 {
+	if snapshotCount(t, a, "usage_archive_dedup") != 0 || snapshotCount(t, a, "credential_usage_snapshots") != 1 || snapshotCount(t, a, "plan_charges") != 1 {
 		t.Fatal("purge partially committed")
 	}
 	lifecycleExec(t, a, `DROP TRIGGER fail_covered_purge`)
@@ -277,8 +277,9 @@ func TestSnapshotLifecycleCoveredPurgePreservesFrozenCostAndBilling(t *testing.T
 	}
 	var credentialRequests int
 	var credentialCost float64
-	if err := a.db.QueryRow(`SELECT requests,cost_usd FROM credential_usage_totals WHERE source='account@example.com'`).Scan(&credentialRequests, &credentialCost); err != nil || credentialRequests != 1 || math.Abs(credentialCost-.22) > 1e-9 {
-		t.Fatal("credential deletion totals", credentialRequests, credentialCost, err)
+	var recentJSON string
+	if err := a.db.QueryRow(`SELECT requests,cost_usd,recent_json FROM credential_usage_snapshots WHERE day=? AND source='account@example.com'`, day).Scan(&credentialRequests, &credentialCost, &recentJSON); err != nil || credentialRequests != 1 || math.Abs(credentialCost-.00022) > 1e-9 || recentJSON != "[]" {
+		t.Fatal("credential covered purge snapshot", credentialRequests, credentialCost, recentJSON, err)
 	}
 	var complete bool
 	if err := a.db.QueryRow(`SELECT details_complete FROM usage_snapshot_days WHERE day=?`, day).Scan(&complete); err != nil || complete {

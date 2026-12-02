@@ -275,3 +275,19 @@ func (s *Service) UsageAliases(ctx context.Context, records []core.UsageRecord, 
 func ArchiveUsage(ctx context.Context, tx *sql.Tx, records []core.UsageRecord, prices map[[2]string]pricing.ModelPrice) error {
 	return archiveCredentialUsage(ctx, tx, records, prices)
 }
+
+func ArchiveUsageWithCoverage(ctx context.Context, tx *sql.Tx, records []core.UsageRecord, alreadySnapshotted map[int]bool, prices map[[2]string]pricing.ModelPrice, now time.Time) error {
+	return archiveCredentialUsageWithCoverage(ctx, tx, records, alreadySnapshotted, prices, now)
+}
+
+func UpsertSnapshotRecordsTx(ctx context.Context, tx *sql.Tx, day string, records []core.UsageRecord, prices map[[2]string]pricing.ModelPrice, now time.Time, keepRecent bool) error {
+	return upsertCredentialSnapshotsTx(ctx, tx, day, records, prices, now, keepRecent)
+}
+
+func DeleteSnapshotDayTx(ctx context.Context, tx *sql.Tx, day string) error {
+	return deleteCredentialSnapshotDayTx(ctx, tx, day)
+}
+
+func ClearArchivedRecentTx(ctx context.Context, tx *sql.Tx, day string, start, end time.Time) error {
+	return clearArchivedCredentialRecentTx(ctx, tx, day, start, end)
+}

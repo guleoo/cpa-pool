@@ -179,7 +179,21 @@ func (s *Service) archiveUsageBatch(ctx context.Context, records []core.UsageRec
 	}
 
 	if len(archivedRecords) > 0 {
-		if err = credentials.ArchiveUsage(ctx, tx, archivedRecords, prices); err != nil {
+		dayCredCovered := make(map[string]bool, len(archivedDays))
+		for day := range archivedDays {
+			var credCovered bool
+			if err := tx.QueryRowContext(ctx, `SELECT credential_covered FROM usage_snapshot_days WHERE day=?`, day).Scan(&credCovered); err == nil {
+				dayCredCovered[day] = credCovered
+			}
+		}
+		alreadySnapshotted := make(map[int]bool, len(archivedRecords))
+		for _, r := range archivedRecords {
+			day := snapshotMidnight(r.Timestamp).Format("2006-01-02")
+			if coveredByID[r.ID] && dayCredCovered[day] {
+				alreadySnapshotted[r.ID] = true
+			}
+		}
+		if err = credentials.ArchiveUsageWithCoverage(ctx, tx, archivedRecords, alreadySnapshotted, prices, now); err != nil {
 			return err
 		}
 		marks := snapshotIDMarks(len(archivedIDs))
@@ -191,8 +205,19 @@ func (s *Service) archiveUsageBatch(ctx context.Context, records []core.UsageRec
 		}
 		nowStr := core.DBTime(now)
 		for day := range archivedDays {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO usage_snapshot_days(day,details_complete,updated_at) VALUES(?,0,?) ON CONFLICT(day) DO UPDATE SET details_complete=0,updated_at=excluded.updated_at`, day, nowStr); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO usage_snapshot_days(day,details_complete,credential_covered,updated_at) VALUES(?,0,1,?) ON CONFLICT(day) DO UPDATE SET details_complete=0,updated_at=excluded.updated_at`, day, nowStr); err != nil {
 				return err
+			}
+			if start, parseErr := time.ParseInLocation("2006-01-02", day, core.TimeLocation); parseErr == nil {
+				end := start.AddDate(0, 0, 1)
+				if err := credentials.ClearArchivedRecentTx(ctx, tx, day, start, end); err != nil {
+					return err
+				}
+				if !dayCredCovered[day] {
+					if _, err := tx.ExecContext(ctx, `UPDATE usage_snapshot_days SET credential_covered=1 WHERE day=? AND NOT EXISTS (SELECT 1 FROM usage_records WHERE snapshot_covered=1 AND timestamp>=? AND timestamp<?)`, day, core.DBTime(start), core.DBTime(end)); err != nil {
+						return err
+					}
+				}
 			}
 		}
 	}
@@ -443,6 +468,10 @@ func snapshotDueDay(now time.Time, at string) (string, error) {
 	return day.Format("2006-01-02"), nil
 }
 func (r *UsageSnapshotRunner) tick(ctx context.Context, now time.Time) {
+	if err := r.svc.backfillCredentialSnapshots(ctx, now); err != nil {
+		r.logError(err)
+		return
+	}
 	cfg, err := r.svc.rt.LoadConfig(ctx)
 	if err != nil {
 		r.logError(err)
