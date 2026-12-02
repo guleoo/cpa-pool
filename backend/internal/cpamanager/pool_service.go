@@ -33,7 +33,7 @@ const (
 
 // CurrentPoolVersion and DefaultPoolRepo can be overridden at build time via -ldflags -X.
 var (
-	CurrentPoolVersion = "0.1.7"
+	CurrentPoolVersion = "0.1.8"
 	DefaultPoolRepo    = "guleoo/cpa-pool"
 )
 
