@@ -7,8 +7,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	backendApp "cpa-pool/backend/internal/app"
 )
 
 type apiKeyCreateResponse struct {
@@ -17,13 +15,9 @@ type apiKeyCreateResponse struct {
 }
 
 func TestListAPIKeysReturnsEmptyArrayForFreshAccount(t *testing.T) {
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
+	t.Parallel()
 
-	app, err := backendApp.New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-	defer app.Close()
+	app := newExternalTestApp(t)
 
 	handler := app.Routes()
 	cookies := requestJSON(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
@@ -43,13 +37,9 @@ func TestListAPIKeysReturnsEmptyArrayForFreshAccount(t *testing.T) {
 }
 
 func TestAccountModelRequestGuideUsesConfiguredURL(t *testing.T) {
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
+	t.Parallel()
 
-	app, err := backendApp.New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-	defer app.Close()
+	app := newExternalTestApp(t)
 
 	handler := app.Routes()
 	cookies := requestJSON(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
@@ -93,7 +83,7 @@ func TestAccountModelRequestGuideUsesConfiguredURL(t *testing.T) {
 }
 
 func TestAccountModelRequestTestUsesCurrentUserAPIKey(t *testing.T) {
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
+	t.Parallel()
 
 	var expectedAuth string
 	remoteKeys := []string{}
@@ -150,11 +140,7 @@ func TestAccountModelRequestTestUsesCurrentUserAPIKey(t *testing.T) {
 	}))
 	defer cpa.Close()
 
-	app, err := backendApp.New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-	defer app.Close()
+	app := newExternalTestApp(t)
 
 	handler := app.Routes()
 	cookies := requestJSON(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
@@ -204,7 +190,7 @@ func TestAccountModelRequestTestUsesCurrentUserAPIKey(t *testing.T) {
 }
 
 func TestAccountModelRequestTestSupportsResponsesEndpoint(t *testing.T) {
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
+	t.Parallel()
 
 	var expectedAuth string
 	remoteKeys := []string{}
@@ -256,11 +242,7 @@ func TestAccountModelRequestTestSupportsResponsesEndpoint(t *testing.T) {
 	}))
 	defer cpa.Close()
 
-	app, err := backendApp.New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-	defer app.Close()
+	app := newExternalTestApp(t)
 
 	handler := app.Routes()
 	cookies := requestJSON(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
@@ -307,7 +289,7 @@ func TestAccountModelRequestTestSupportsResponsesEndpoint(t *testing.T) {
 }
 
 func TestAccountModelRequestTestSupportsClaudeMessagesEndpoint(t *testing.T) {
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
+	t.Parallel()
 
 	var expectedAPIKey string
 	remoteKeys := []string{}
@@ -367,11 +349,7 @@ func TestAccountModelRequestTestSupportsClaudeMessagesEndpoint(t *testing.T) {
 	}))
 	defer cpa.Close()
 
-	app, err := backendApp.New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-	defer app.Close()
+	app := newExternalTestApp(t)
 
 	handler := app.Routes()
 	cookies := requestJSON(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
@@ -418,7 +396,7 @@ func TestAccountModelRequestTestSupportsClaudeMessagesEndpoint(t *testing.T) {
 }
 
 func TestAccountModelRequestTestRejectsOtherUserAPIKey(t *testing.T) {
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
+	t.Parallel()
 
 	cpa := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -430,11 +408,7 @@ func TestAccountModelRequestTestRejectsOtherUserAPIKey(t *testing.T) {
 	}))
 	defer cpa.Close()
 
-	app, err := backendApp.New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-	defer app.Close()
+	app := newExternalTestApp(t)
 
 	handler := app.Routes()
 	adminCookies := requestJSON(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
@@ -472,13 +446,9 @@ func TestAccountModelRequestTestRejectsOtherUserAPIKey(t *testing.T) {
 }
 
 func TestCreateAPIKeyWithoutCPAConfigGuidesToSettings(t *testing.T) {
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
+	t.Parallel()
 
-	app, err := backendApp.New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-	defer app.Close()
+	app := newExternalTestApp(t)
 
 	handler := app.Routes()
 	cookies := requestJSON(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
@@ -511,7 +481,7 @@ func TestCreateAPIKeyWithoutCPAConfigGuidesToSettings(t *testing.T) {
 }
 
 func TestCreateAPIKeyUsesPatchAppendWhenRemoteListIsEmpty(t *testing.T) {
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
+	t.Parallel()
 
 	remoteKeys := []string{}
 	getCalls := 0
@@ -564,11 +534,7 @@ func TestCreateAPIKeyUsesPatchAppendWhenRemoteListIsEmpty(t *testing.T) {
 	}))
 	defer cpa.Close()
 
-	app, err := backendApp.New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-	defer app.Close()
+	app := newExternalTestApp(t)
 
 	handler := app.Routes()
 	cookies := requestJSON(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{

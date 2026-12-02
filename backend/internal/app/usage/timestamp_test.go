@@ -8,6 +8,7 @@ import (
 )
 
 func TestUsageTimestampUsesEventTimeAndPreservesPrecision(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		payload  string
@@ -38,6 +39,7 @@ func TestUsageTimestampUsesEventTimeAndPreservesPrecision(t *testing.T) {
 	}
 }
 func TestUsageTimestampInvalidProvidedTimeNeverBecomesNow(t *testing.T) {
+	t.Parallel()
 	for _, input := range []string{`"not-a-date"`, `""`, `true`, `{}`, `"NaN"`, `"Infinity"`, `-1`, `1794932751932000000`} {
 		payload := []byte(`{"timestamp":` + input + `}`)
 		if _, err := normalizeUsage(payload); err == nil {
@@ -60,6 +62,7 @@ func TestUsageTimestampInvalidProvidedTimeNeverBecomesNow(t *testing.T) {
 }
 
 func TestNormalizeUsageRejectsMalformedPendingPayload(t *testing.T) {
+	t.Parallel()
 	for _, payload := range []string{`{"timestamp":"2026-11-17T16:00:00Z"`, `not-json`, `null`, `[]`, `"text"`} {
 		if _, err := normalizeUsage([]byte(payload)); err == nil {
 			t.Errorf("accepted malformed event %q", payload)
@@ -68,6 +71,7 @@ func TestNormalizeUsageRejectsMalformedPendingPayload(t *testing.T) {
 }
 
 func TestUsageExecutionIdentitySurvivesRedactionAndReplay(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	first := []byte(`{"execution_id":"execution-unique-1","timestamp":"2026-11-17T16:25:51Z","provider":"openai","model":"snapshot-model","api_key":"sk-snapshot-one","input_tokens":100,"output_tokens":10,"response_headers":{"authorization":"original"}}`)
 	replay := []byte(`{"execution_id":"execution-unique-1","timestamp":"2026-11-17T16:25:51Z","provider":"openai","model":"snapshot-model","api_key":"sk-snapshot-one","input_tokens":100,"output_tokens":10,"response_headers":{"authorization":"redacted"}}`)

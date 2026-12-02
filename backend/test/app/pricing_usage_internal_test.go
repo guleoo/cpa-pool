@@ -14,6 +14,7 @@ import (
 )
 
 func TestRecordCostUsesClaudeCacheReadAndCreationTokens(t *testing.T) {
+	t.Parallel()
 	provider := "claude"
 	model := "claude-sonnet-test"
 	record := UsageRecord{
@@ -48,6 +49,7 @@ func TestRecordCostUsesClaudeCacheReadAndCreationTokens(t *testing.T) {
 }
 
 func TestRecordCostTruncatesGenericCachedTokens(t *testing.T) {
+	t.Parallel()
 	provider := "openai"
 	model := "gpt-test"
 	record := UsageRecord{
@@ -79,6 +81,7 @@ func TestRecordCostTruncatesGenericCachedTokens(t *testing.T) {
 }
 
 func TestRecordCostUsesTokensForEveryModel(t *testing.T) {
+	t.Parallel()
 	provider := "openai"
 	for _, model := range []string{"gpt-image-2", "custom-image-model", "gpt-text"} {
 		t.Run(model, func(t *testing.T) {
@@ -104,12 +107,8 @@ func TestRecordCostUsesTokensForEveryModel(t *testing.T) {
 }
 
 func TestModelPriceAPIUpdatesImageTokenPriceIgnoringLegacyRequestPrice(t *testing.T) {
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
-	app, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer app.Close()
+	t.Parallel()
+	app := newTestApp(t)
 	handler := app.Routes()
 	cookies := requestJSONForPricingTest(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{"username": "admin", "password": "test-password", "nickname": "admin"}, nil, nil)
 	payload := map[string]any{"provider": "openai", "model": "gpt-image-2", "input_usd_per_million": 5, "output_usd_per_million": 30, "cache_read_usd_per_million": 1.25, "cache_creation_usd_per_million": 0}
@@ -151,6 +150,7 @@ func TestModelPriceAPIUpdatesImageTokenPriceIgnoringLegacyRequestPrice(t *testin
 }
 
 func TestUsageAggregatesClaudeCacheReadAndCreationTokens(t *testing.T) {
+	t.Parallel()
 	provider := "claude"
 	model := "claude-sonnet-test"
 	record := UsageRecord{
@@ -205,12 +205,8 @@ func TestUsageAggregatesClaudeCacheReadAndCreationTokens(t *testing.T) {
 }
 
 func TestListPricesOrdersManualBeforeSynced(t *testing.T) {
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
-	app, err := New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-	defer app.Close()
+	t.Parallel()
+	app := newTestApp(t)
 
 	now := dbTime(time.Now().In(appTimeLocation))
 	if _, err := app.db.Exec(`
@@ -241,7 +237,7 @@ func TestListPricesOrdersManualBeforeSynced(t *testing.T) {
 }
 
 func TestModelPriceCatalogListsCPAModelsWithMatchedPrices(t *testing.T) {
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
+	t.Parallel()
 	var seenAuth string
 	cpa := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/models" {
@@ -259,11 +255,7 @@ func TestModelPriceCatalogListsCPAModelsWithMatchedPrices(t *testing.T) {
 	}))
 	defer cpa.Close()
 
-	app, err := New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-	defer app.Close()
+	app := newTestApp(t)
 
 	cfg, err := app.loadConfig(context.Background())
 	if err != nil {
@@ -325,7 +317,7 @@ func TestModelPriceCatalogListsCPAModelsWithMatchedPrices(t *testing.T) {
 }
 
 func TestModelPriceCatalogTreatsImageTokenPriceAsPriced(t *testing.T) {
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
+	t.Parallel()
 	cpa := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/models" {
 			http.NotFound(w, r)
@@ -340,11 +332,7 @@ func TestModelPriceCatalogTreatsImageTokenPriceAsPriced(t *testing.T) {
 	}))
 	defer cpa.Close()
 
-	app, err := New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-	defer app.Close()
+	app := newTestApp(t)
 
 	cfg, err := app.loadConfig(context.Background())
 	if err != nil {
@@ -394,7 +382,7 @@ func TestModelPriceCatalogTreatsImageTokenPriceAsPriced(t *testing.T) {
 }
 
 func TestLiteLLMSyncUsesConfiguredHTTPProxy(t *testing.T) {
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
+	t.Parallel()
 	targetCalls := 0
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		targetCalls++
@@ -418,11 +406,7 @@ func TestLiteLLMSyncUsesConfiguredHTTPProxy(t *testing.T) {
 	}))
 	defer proxy.Close()
 
-	app, err := New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-	defer app.Close()
+	app := newTestApp(t)
 
 	handler := app.Routes()
 	cookies := requestJSONForPricingTest(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
@@ -465,6 +449,7 @@ func TestLiteLLMSyncUsesConfiguredHTTPProxy(t *testing.T) {
 }
 
 func TestNormalizeLiteLLMProxyURLAcceptsSock5Alias(t *testing.T) {
+	t.Parallel()
 	normalized, err := normalizeLiteLLMProxyURL("sock5://127.0.0.1:1080")
 	if err != nil {
 		t.Fatalf("normalizeLiteLLMProxyURL failed: %v", err)

@@ -82,6 +82,11 @@ const exactServerMessages: MessagePair[] = [
   ['计算间隔须为 1–1440 分钟的整数', 'Recalculation interval must be an integer between 1 and 1440 minutes'],
   ['允许误差范围无效', 'Tolerance range is invalid'],
   ['用户分配比例必须在 0 到 100 之间', 'User share percent must be between 0 and 100'],
+  ['自动重置检查间隔须为 1–1440 分钟的整数', 'Auto-reset check interval must be an integer between 1 and 1440 minutes'],
+  ['性价比系数阈值必须在 0.05 到 1.00 之间', 'Value ratio threshold must be between 0.05 and 1.00'],
+  ['周剩余额度触发阈值必须在 0 到 100 之间', 'Weekly remaining trigger threshold must be between 0 and 100'],
+  ['临期加速窗口须为 0–720 小时之间的整数', 'Expiry boost window must be an integer between 0 and 720 hours'],
+  ['Ultra Fast 倍率必须为大于 0 的有限数字', 'Ultra Fast multiplier must be a finite number greater than 0'],
 ]
 
 const serverCodeFallbackMessages = new Map<string, MessagePair>([

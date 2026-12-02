@@ -7,6 +7,7 @@ import (
 )
 
 func TestUsageCredentialAliasRequiresAnUnambiguousCurrentIdentity(t *testing.T) {
+	t.Parallel()
 	ptr := func(v string) *string { return &v }
 	inventory := []credentialItem{{Name: "one.json", AuthIndex: "one", Provider: "codex", Account: "one@example.com", Note: " First "}, {Name: "shared.json", AuthIndex: "two", Provider: "codex", Account: "shared@example.com", Note: "Second"}, {Name: "shared.json", AuthIndex: "three", Provider: "codex", Account: "shared@example.com", Note: ""}}
 	for _, tc := range []struct {

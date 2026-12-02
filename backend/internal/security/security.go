@@ -10,15 +10,36 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/pbkdf2"
 )
 
 const (
-	sessionCookieName    = "cpa_helper_next_session"
-	sessionMaxAgeSeconds = 60 * 60 * 24 * 7
+	sessionCookieName             = "cpa_helper_next_session"
+	sessionMaxAgeSeconds          = 60 * 60 * 24 * 7
+	DefaultPasswordHashIterations = 260000
 )
+
+var passwordHashIterations atomic.Int64
+
+func init() {
+	passwordHashIterations.Store(DefaultPasswordHashIterations)
+}
+
+// SetPasswordHashIterationsForTesting overrides the PBKDF2 iteration count
+// used by HashPassword/VerifyPassword in tests and returns a restore function.
+// Production code must never call this.
+func SetPasswordHashIterationsForTesting(iterations int) func() {
+	if iterations <= 0 {
+		iterations = DefaultPasswordHashIterations
+	}
+	prev := passwordHashIterations.Swap(int64(iterations))
+	return func() {
+		passwordHashIterations.Store(prev)
+	}
+}
 
 type Identity struct {
 	UserID   *int
@@ -38,7 +59,11 @@ func CreateSecret() (string, error) {
 }
 
 func HashPassword(password, salt string) string {
-	digest := pbkdf2.Key([]byte(password), []byte(salt), 260000, 32, sha256.New)
+	iterations := int(passwordHashIterations.Load())
+	if iterations <= 0 {
+		iterations = DefaultPasswordHashIterations
+	}
+	digest := pbkdf2.Key([]byte(password), []byte(salt), iterations, 32, sha256.New)
 	return base64.URLEncoding.EncodeToString(digest)
 }
 

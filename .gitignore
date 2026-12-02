@@ -17,7 +17,7 @@ __pycache__/
 .playwright-cli/
 coverage/
 *.tsbuildinfo
-data/
+out/
 *.pyc
 *.pyo
 *.pyd
@@ -30,3 +30,4 @@ release/
 .env.*
 !.env.example
 !.env.*.example
+.claude

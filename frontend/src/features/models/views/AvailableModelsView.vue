@@ -96,6 +96,9 @@ function renderPriceValue(row: AvailableModel, field: PriceField) {
     price.fast_enabled
       ? h('span', `Fast ${formatUsdPerMtok(price[`fast_${field}`] ?? base)}`)
       : null,
+    price.ultrafast_multiplier != null && price.ultrafast_multiplier > 0
+      ? h('span', `Ultra Fast (${price.ultrafast_multiplier}×) ${formatUsdPerMtok(base * price.ultrafast_multiplier)}`)
+      : null,
   ])
 }
 

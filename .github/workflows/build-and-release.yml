@@ -267,8 +267,11 @@ jobs:
             plugin_name="cpa-pool-router.${PLUGIN_EXT}"
             (
               cd cpa-pool-router
+              # -buildvcs=false keeps the commit out of the plugin, so unchanged
+              # router source gives an identical file and `cpa-pool update`
+              # only asks for a plugin reinstall when the plugin really changed.
               CGO_ENABLED=1 CC="$PLUGIN_CC" GOOS="$GOOS" GOARCH="$GOARCH" \
-                go build -buildmode=c-shared -trimpath -ldflags="-s -w" \
+                go build -buildmode=c-shared -trimpath -buildvcs=false -ldflags="-s -w" \
                   -o "$package_dir/$plugin_name" .
             )
             rm -f "$package_dir/cpa-pool-router.h"

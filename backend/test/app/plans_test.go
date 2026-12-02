@@ -89,12 +89,8 @@ func seedTestOpenAICompatResource(t *testing.T, a *App, name string) string {
 }
 
 func TestPlanValidationAndCouplingRules(t *testing.T) {
-	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true, StartBackground: false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	t.Parallel()
+	a := newTestApp(t)
 	ctx := context.Background()
 	u1 := seedQuotaTestUser(t, a, "alice")
 	u2 := seedQuotaTestUser(t, a, "bob")
@@ -238,12 +234,8 @@ func TestPlanValidationAndCouplingRules(t *testing.T) {
 }
 
 func TestPlanDynamicForecastRolloverBillingAndRouterRules(t *testing.T) {
-	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true, StartBackground: false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	t.Parallel()
+	a := newTestApp(t)
 	ctx := context.Background()
 
 	u1 := seedQuotaTestUser(t, a, "alice")
@@ -257,7 +249,7 @@ func TestPlanDynamicForecastRolloverBillingAndRouterRules(t *testing.T) {
 	aliceKey := "sk-alice-universal-key-001"
 	bobKey := "sk-bob-universal-key-002"
 	nowStr := dbTime(time.Now())
-	_, err = a.db.Exec(`INSERT INTO user_api_keys (api_key_hash, user_id, api_key, description, created_at, updated_at) VALUES (?, ?, ?, 'alice key', ?, ?), (?, ?, ?, 'bob key', ?, ?)`,
+	_, err := a.db.Exec(`INSERT INTO user_api_keys (api_key_hash, user_id, api_key, description, created_at, updated_at) VALUES (?, ?, ?, 'alice key', ?, ?), (?, ?, ?, 'bob key', ?, ?)`,
 		hashAPIKey(aliceKey), u1, aliceKey, nowStr, nowStr,
 		hashAPIKey(bobKey), u2, bobKey, nowStr, nowStr,
 	)
@@ -345,13 +337,13 @@ func TestPlanDynamicForecastRolloverBillingAndRouterRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Capacity = 100*$5/(25+0.5) = $19.61 (25% is a whole-number reading, true value in [25,26));
-	// 3% safety buffer => $19.02 pool, alice 50% => $9.51.
-	if math.Abs(pCodexAfter.EffectivePoolUSD-19.02) > 0.01 {
-		t.Fatalf("pCodexAfter EffectivePoolUSD = %.2f, want 19.02", pCodexAfter.EffectivePoolUSD)
+	// Capacity T = 100*$5/(25+0.5) = $19.61 (25% is a whole-number reading, true value in [25,26));
+	// no safety buffer => $19.61 pool, alice 50% => $9.80.
+	if math.Abs(pCodexAfter.EffectivePoolUSD-19.61) > 0.01 {
+		t.Fatalf("pCodexAfter EffectivePoolUSD = %.2f, want 19.61", pCodexAfter.EffectivePoolUSD)
 	}
-	if math.Abs(pCodexAfter.Members[0].AllocatedUSD-9.51) > 0.01 {
-		t.Fatalf("alice codex allocated = %.2f, want 9.51", pCodexAfter.Members[0].AllocatedUSD)
+	if math.Abs(pCodexAfter.Members[0].AllocatedUSD-9.80) > 0.01 {
+		t.Fatalf("alice codex allocated = %.2f, want 9.80", pCodexAfter.Members[0].AllocatedUSD)
 	}
 
 	// Alice spends $3.00 on Custom Provider X -> exhausted; Codex-A stays active.
@@ -463,13 +455,9 @@ func TestPlanDynamicForecastRolloverBillingAndRouterRules(t *testing.T) {
 }
 
 func TestPlanReviewFixesCoverage(t *testing.T) {
-	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
+	t.Parallel()
 	ctx := context.Background()
-	a, err := NewWithOptions(ctx, NewOptions{Migrate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	a := newTestApp(t)
 
 	handler := a.Routes()
 	cookies := requestJSONForPricingTest(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
@@ -482,7 +470,7 @@ func TestPlanReviewFixesCoverage(t *testing.T) {
 	carolKey := "sk-carol-review-key"
 	seedQuotaTestAPIKey(t, a, carolID, carolKey)
 	deepseekKey := seedTestOpenAICompatResource(t, a, "deepseek")
-	_, err = a.db.ExecContext(ctx, `
+	_, err := a.db.ExecContext(ctx, `
 		INSERT INTO model_prices (
 			provider, model, input_usd_per_million, output_usd_per_million,
 			cache_read_usd_per_million, cache_creation_usd_per_million,
@@ -630,13 +618,9 @@ func TestPlanReviewFixesCoverage(t *testing.T) {
 // - Single universal user API key receives targets for all active plans
 // - AdapterRegistry.MatchUsage attributes usage to each provider's plan independently
 func TestPoolMultiProviderSyncPlansAndInspectionWithFakeGateway(t *testing.T) {
-	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
+	t.Parallel()
 	ctx := context.Background()
-	a, err := NewWithOptions(ctx, NewOptions{Migrate: true, StartBackground: false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	a := newTestApp(t)
 
 	fakeGW := pool.NewFakeCPAGateway()
 	fakeGW.AuthFiles = []pool.RawAuthFile{
@@ -716,8 +700,8 @@ func TestPoolMultiProviderSyncPlansAndInspectionWithFakeGateway(t *testing.T) {
 	if err != nil {
 		t.Fatalf("createPlan claude: %v", err)
 	}
-	// Claude weekly capacity = 100*$10/10.5 = $95.24; minus 3% buffer = $92.38; 98% share = $90.53; 50% member = $45.27.
-	if math.Abs(pClaude.EffectivePoolUSD-90.53) > 0.01 || math.Abs(pClaude.Members[0].AllocatedUSD-45.27) > 0.01 {
+	// Claude weekly capacity T = 100*$10/10.5 = $95.24; 98% share = $93.33; 50% member = $46.67.
+	if math.Abs(pClaude.EffectivePoolUSD-93.33) > 0.01 || math.Abs(pClaude.Members[0].AllocatedUSD-46.67) > 0.01 {
 		t.Fatalf("unexpected claude forecast pool/alloc: pool=%.2f alloc=%.2f", pClaude.EffectivePoolUSD, pClaude.Members[0].AllocatedUSD)
 	}
 
@@ -769,12 +753,8 @@ func TestPoolMultiProviderSyncPlansAndInspectionWithFakeGateway(t *testing.T) {
 }
 
 func TestUnifiedObserveWindowsAutoComputesForecastCosts(t *testing.T) {
-	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true, StartBackground: false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	t.Parallel()
+	a := newTestApp(t)
 	ctx := context.Background()
 
 	now := time.Now().Truncate(time.Second)
@@ -830,8 +810,8 @@ func TestUnifiedObserveWindowsAutoComputesForecastCosts(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing claude 5h window in %+v", byRes)
 	}
-	// Capacity = 100*$3/30.5 = $9.84; remaining = 9.84*(1-30.5%) - 3% buffer = $6.54.
-	if math.Abs(win.CurrentCostUSD-3.0) > 0.01 || math.Abs(win.ForecastTotalUSD-9.84) > 0.01 || math.Abs(win.ForecastRemainingUSD-6.54) > 0.01 || win.ForecastBasis != "quota" {
+	// Capacity T = 100*$3/30.5 = $9.84; remaining = $9.84 - $3 = $6.84.
+	if math.Abs(win.CurrentCostUSD-3.0) > 0.01 || math.Abs(win.ForecastTotalUSD-9.84) > 0.01 || math.Abs(win.ForecastRemainingUSD-6.84) > 0.01 || win.ForecastBasis != "quota" {
 		t.Fatalf("unexpected auto-costed forecast window: %+v", win)
 	}
 
@@ -872,19 +852,15 @@ func TestUnifiedObserveWindowsAutoComputesForecastCosts(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing devin daily window in %+v", byRes)
 	}
-	// Capacity = 100*$4/40.5 = $9.88; remaining = 9.88*(1-40.5%) - 3% buffer = $5.58.
-	if math.Abs(devinWin.CurrentCostUSD-4.0) > 0.01 || math.Abs(devinWin.ForecastTotalUSD-9.88) > 0.01 || math.Abs(devinWin.ForecastRemainingUSD-5.58) > 0.01 || devinWin.ForecastBasis != "quota" {
+	// Capacity T = 100*$4/40.5 = $9.88; remaining = $9.88 - $4 = $5.88.
+	if math.Abs(devinWin.CurrentCostUSD-4.0) > 0.01 || math.Abs(devinWin.ForecastTotalUSD-9.88) > 0.01 || math.Abs(devinWin.ForecastRemainingUSD-5.88) > 0.01 || devinWin.ForecastBasis != "quota" {
 		t.Fatalf("unexpected devin forecast window: %+v", devinWin)
 	}
 }
 
 func TestWindowForecastScopedDeltasAndPolicyReset(t *testing.T) {
-	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true, StartBackground: false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	t.Parallel()
+	a := newTestApp(t)
 	ctx := context.Background()
 	seedQuotaTestPrice(t, a, "claude", "claude-sonnet-4", 1.0)
 
@@ -916,12 +892,12 @@ func TestWindowForecastScopedDeltasAndPolicyReset(t *testing.T) {
 		return byRes[res.ResourceKey]
 	}
 
-	// $10.25 at 20% (true 20.5%) => capacity $50, remaining 50*(1-20.5%) - 3% = $38.25.
+	// $10.25 at 20% (true 20.5%) => T = $50, remaining = $50 - $10.25 = $39.75 (no buffer).
 	if err := a.observePoolResourceWindows(ctx, res, windows(20), map[string]float64{pool.Window5h: 10.25, "weekly:opus": 20.25}, map[string]float64{}, now); err != nil {
 		t.Fatal(err)
 	}
 	w := load()
-	if !near2(w[pool.Window5h].ForecastTotalUSD, 50) || !near2(w[pool.Window5h].ForecastRemainingUSD, 38.25) {
+	if !near2(w[pool.Window5h].ForecastTotalUSD, 50) || !near2(w[pool.Window5h].ForecastRemainingUSD, 39.75) {
 		t.Fatalf("5h after observe: %+v", w[pool.Window5h])
 	}
 	opusBefore := w["weekly:opus"]
@@ -931,27 +907,28 @@ func TestWindowForecastScopedDeltasAndPolicyReset(t *testing.T) {
 		t.Fatalf("saveUsageMessage: created=%v err=%v", created, err)
 	}
 	w = load()
-	if !near2(w[pool.Window5h].CurrentCostUSD, 11.25) || !near2(w[pool.Window5h].ForecastRemainingUSD, 37.25) || !near2(w[pool.Window5h].ForecastTotalUSD, 50) {
+	if !near2(w[pool.Window5h].CurrentCostUSD, 11.25) || !near2(w[pool.Window5h].ForecastRemainingUSD, 38.75) || !near2(w[pool.Window5h].ForecastTotalUSD, 50) {
 		t.Fatalf("5h after request: %+v (capacity must stay fixed, remaining drop by $1)", w[pool.Window5h])
 	}
 	if w["weekly:opus"].CurrentCostUSD != opusBefore.CurrentCostUSD || w["weekly:opus"].ForecastRemainingUSD != opusBefore.ForecastRemainingUSD {
 		t.Fatalf("opus window charged for a sonnet request: before %+v after %+v", opusBefore, w["weekly:opus"])
 	}
 
-	// Provider resets usage to 2% mid-cycle (same reset time): warm-up keeps the capacity frozen.
+	// Provider resets usage to 2% mid-cycle (same reset time): warm-up keeps slope K=50,
+	// so remaining = 50*(1-2.5%) = 48.75 and T = 12.25 + 48.75 = 61.
 	if err := a.observePoolResourceWindows(ctx, res, windows(2), map[string]float64{pool.Window5h: 12.25, "weekly:opus": 20.25}, map[string]float64{}, now.Add(10*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	w = load()
-	if w[pool.Window5h].ForecastBasis != "warmup" || !near2(w[pool.Window5h].ForecastTotalUSD, 50) {
-		t.Fatalf("5h after policy reset: %+v, want warmup with frozen capacity", w[pool.Window5h])
+	if w[pool.Window5h].ForecastBasis != "warmup" || !near2(w[pool.Window5h].ForecastTotalUSD, 61) || !near2(w[pool.Window5h].ForecastRemainingUSD, 48.75) {
+		t.Fatalf("5h after policy reset: %+v, want warmup with T=61 remaining=48.75", w[pool.Window5h])
 	}
 
 	// Cost lookup failing for an observation must not wipe the estimate.
 	if err := a.observePoolResourceWindows(ctx, res, windows(2), map[string]float64{}, map[string]float64{}, now.Add(20*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if got := load()[pool.Window5h]; !near2(got.ForecastTotalUSD, 50) || !near2(got.CurrentCostUSD, 12.25) {
+	if got := load()[pool.Window5h]; !near2(got.ForecastTotalUSD, 61) || !near2(got.CurrentCostUSD, 12.25) {
 		t.Fatalf("5h after cost lookup failure: %+v", got)
 	}
 }
@@ -959,12 +936,8 @@ func TestWindowForecastScopedDeltasAndPolicyReset(t *testing.T) {
 func near2(a, b float64) bool { return math.Abs(a-b) <= 0.01 }
 
 func TestDisabledUserRemainsDeniedInRouterRulesWhenAllowUnboundEnabled(t *testing.T) {
-	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true, StartBackground: false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	t.Parallel()
+	a := newTestApp(t)
 	ctx := context.Background()
 
 	u1 := seedQuotaTestUser(t, a, "disabled-user")
@@ -1013,12 +986,8 @@ func TestDisabledUserRemainsDeniedInRouterRulesWhenAllowUnboundEnabled(t *testin
 }
 
 func TestPlanModelLimitsAndPriorityChargeOrder(t *testing.T) {
-	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true, StartBackground: false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	t.Parallel()
+	a := newTestApp(t)
 	ctx := context.Background()
 
 	u := seedQuotaTestUser(t, a, "carol")
@@ -1110,7 +1079,7 @@ func TestPlanModelLimitsAndPriorityChargeOrder(t *testing.T) {
 }
 
 func TestPlanResourceModelsEndpoint(t *testing.T) {
-	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
+	t.Parallel()
 	cpa := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/v0/management/auth-files/models" && r.URL.Query().Get("name") == "codex-live.json":
@@ -1125,11 +1094,7 @@ func TestPlanResourceModelsEndpoint(t *testing.T) {
 	}))
 	defer cpa.Close()
 
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true, StartBackground: false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	a := newTestApp(t)
 	handler := a.Routes()
 	admin := requestJSONForPricingTest(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
 		"username": "admin", "password": "admin-password", "nickname": "Admin",

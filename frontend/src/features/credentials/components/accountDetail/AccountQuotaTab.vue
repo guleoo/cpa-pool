@@ -244,6 +244,63 @@ const time = (value: number | null) =>
         <p v-if="detailView.quota.resetError" class="coverageNote">
           {{ detailView.quota.resetError }}
         </p>
+        <div
+          v-if="detailView.quota.resetValueEvaluation?.eligible"
+          class="quotaResetValueBox"
+        >
+          <div class="quotaResetValueHeader">
+            <span>{{ t('重置卡性价比系数', 'Reset card value ratio') }}</span>
+            <strong
+              class="quotaResetValueScore"
+              :class="{
+                'is-recommended':
+                  detailView.quota.resetValueEvaluation.should_reset,
+              }"
+            >
+              {{ detailView.quota.resetValueEvaluation.value_ratio.toFixed(2) }}
+              <small>
+                /
+                {{
+                  t(
+                    `阈值 ${detailView.quota.resetValueEvaluation.threshold.toFixed(2)}`,
+                    `min ${detailView.quota.resetValueEvaluation.threshold.toFixed(2)}`,
+                  )
+                }}
+              </small>
+            </strong>
+          </div>
+          <div class="quotaResetValueMeta">
+            <span>
+              {{
+                t(
+                  `周已用 ${detailView.quota.resetValueEvaluation.weekly_used_percent.toFixed(1)}%`,
+                  `Weekly used ${detailView.quota.resetValueEvaluation.weekly_used_percent.toFixed(1)}%`,
+                )
+              }}
+            </span>
+            <span>
+              {{
+                t(
+                  `剩余周期 ${(detailView.quota.resetValueEvaluation.time_saved_ratio * 100).toFixed(0)}%`,
+                  `Cycle left ${(detailView.quota.resetValueEvaluation.time_saved_ratio * 100).toFixed(0)}%`,
+                )
+              }}
+            </span>
+            <span v-if="detailView.quota.resetValueEvaluation.expiry_boost > 1.001">
+              {{
+                detailView.quota.resetValueEvaluation.expires_before_reset
+                  ? t('卡先于重置过期', 'Expires before reset')
+                  : t(
+                    `临期加成 ${detailView.quota.resetValueEvaluation.expiry_boost.toFixed(2)}×`,
+                    `Expiry boost ${detailView.quota.resetValueEvaluation.expiry_boost.toFixed(2)}×`,
+                  )
+              }}
+            </span>
+          </div>
+          <p class="quotaResetValueReason">
+            {{ detailView.quota.resetValueEvaluation.reason }}
+          </p>
+        </div>
         <div v-if="expiries.length" class="quotaResetExpirySection">
           <span class="quotaResetExpiryLabel">{{
             d('codex_quota.reset_credits_expected_expiry_label')

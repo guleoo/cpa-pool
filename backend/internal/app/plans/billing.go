@@ -159,10 +159,10 @@ func computePlanEffectivePool(plan planRecord, windowsByRes map[string]map[strin
 //   - it does not reset before the bound window does, so its remaining quota
 //     will not be refilled within the bound window's cycle.
 //
-// The remaining quota of an outer window is its forecast remaining USD (already
-// net of the safety buffer), or zero when it is exhausted without a forecast.
-// Windows with neither are skipped. It returns the capped budget and the key of
-// the binding window, or by == "" when no outer window lowers the budget.
+// The remaining quota of an outer window is its forecast remaining USD, or zero
+// when it is exhausted without a forecast. Windows with neither are skipped. It
+// returns the capped budget and the key of the binding window, or by == "" when
+// no outer window lowers the budget.
 func capByOuterWindows(bound PoolResourceWindow, budget float64, resWindows map[string]PoolResourceWindow) (capped float64, by string) {
 	capped = budget
 	keys := make([]string, 0, len(resWindows))
@@ -248,10 +248,10 @@ func windowPeriodSeconds(w PoolResourceWindow) int64 {
 	return 0
 }
 
-// budgetCapacityUSD is the estimated window capacity minus the safety buffer
-// that is never handed out to plan members.
+// budgetCapacityUSD is the window capacity T estimated on the credential side
+// (pool.ObserveWindowForecast). A plan's window budget is T × its share.
 func budgetCapacityUSD(w PoolResourceWindow) float64 {
-	return core.MathRound(w.ForecastTotalUSD*(1-pool.ForecastBufferFraction), 4)
+	return core.MathRound(w.ForecastTotalUSD, 4)
 }
 
 func defaultPeriodSecondsForWindow(windowKey string) int64 {

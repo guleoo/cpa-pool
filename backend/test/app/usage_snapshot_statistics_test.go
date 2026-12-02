@@ -7,6 +7,7 @@ import (
 )
 
 func TestArchivedUsageRemainsInFilterOptionsAndUserTotals(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	first := snapshotTestTime("2026-11-09T13:15:00+08:00")
@@ -44,6 +45,7 @@ func TestArchivedUsageRemainsInFilterOptionsAndUserTotals(t *testing.T) {
 }
 
 func TestUsageStatisticsCombineWeightedSnapshotsWithDetails(t *testing.T) {
+	t.Parallel()
 	provider, model, username, description, endpoint := "claude", "test-model", "member", "MyKey", "/v1/messages"
 	start := time.Date(2026, 11, 1, 0, 0, 0, 0, appTimeLocation)
 	end := start.Add(24 * time.Hour)
@@ -90,6 +92,7 @@ func TestUsageStatisticsCombineWeightedSnapshotsWithDetails(t *testing.T) {
 }
 
 func TestSnapshotCostsStayFrozenAfterPriceChanges(t *testing.T) {
+	t.Parallel()
 	provider, model, cost := "openai", "gpt-image-test", 42.0
 	record := UsageRecord{Snapshot: true, RecordCount: 50, Provider: &provider, Model: &model, FrozenCostUSD: &cost, UnpricedCount: 7}
 	for _, price := range []float64{1, 1000} {
@@ -102,6 +105,7 @@ func TestSnapshotCostsStayFrozenAfterPriceChanges(t *testing.T) {
 }
 
 func TestDetailOnlyTrendsKeepHourlyPrecision(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2026, 11, 1, 0, 0, 0, 0, appTimeLocation)
 	end := start.Add(24 * time.Hour)
 	records := []UsageRecord{{Timestamp: start.Add(time.Hour)}, {Timestamp: start.Add(2 * time.Hour)}}

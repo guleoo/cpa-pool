@@ -51,7 +51,7 @@ jobs:
         run: |
           go vet ./...
           go test -race -count=1 ./...
-          CGO_ENABLED=1 go build -buildmode=c-shared -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/cpa-pool-router.so" .
+          CGO_ENABLED=1 go build -buildmode=c-shared -trimpath -buildvcs=false -ldflags="-s -w" -o "$RUNNER_TEMP/cpa-pool-router.so" .
 
   frontend:
     name: Frontend typecheck & build

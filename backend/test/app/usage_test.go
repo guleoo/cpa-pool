@@ -11,8 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	backendApp "cpa-pool/backend/internal/app"
 )
 
 type usageRecordsResponse struct {
@@ -81,14 +79,9 @@ type usageDistributionItem struct {
 }
 
 func TestUsageRecordsReturnBeijingOffsetTimes(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", dataDir)
-
-	app, err := backendApp.New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-	defer app.Close()
+	app := newExternalTestAppInDir(t, dataDir)
 
 	handler := app.Routes()
 	cookies := requestJSON(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
@@ -120,14 +113,9 @@ func TestUsageRecordsReturnBeijingOffsetTimes(t *testing.T) {
 }
 
 func TestUsageRecordsExposeReasoningEffortTTFTAndSummaryAverage(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", dataDir)
-
-	app, err := backendApp.New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-	defer app.Close()
+	app := newExternalTestAppInDir(t, dataDir)
 
 	handler := app.Routes()
 	cookies := requestJSON(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
@@ -230,14 +218,9 @@ func TestUsageRecordsExposeReasoningEffortTTFTAndSummaryAverage(t *testing.T) {
 }
 
 func TestUsageOverviewIncludesModelDistribution(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", dataDir)
-
-	app, err := backendApp.New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-	defer app.Close()
+	app := newExternalTestAppInDir(t, dataDir)
 
 	handler := app.Routes()
 	cookies := requestJSON(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
@@ -263,14 +246,9 @@ func TestUsageOverviewIncludesModelDistribution(t *testing.T) {
 }
 
 func TestUsageOptionsRespectDateRange(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", dataDir)
-
-	app, err := backendApp.New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-	defer app.Close()
+	app := newExternalTestAppInDir(t, dataDir)
 
 	handler := app.Routes()
 	cookies := requestJSON(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
@@ -346,14 +324,9 @@ func TestUsageOptionsRespectDateRange(t *testing.T) {
 }
 
 func TestUsageRecordsFilterBySourceForAdmin(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", dataDir)
-
-	app, err := backendApp.New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-	defer app.Close()
+	app := newExternalTestAppInDir(t, dataDir)
 
 	handler := app.Routes()
 	cookies := requestJSON(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
@@ -398,14 +371,9 @@ func TestUsageRecordsFilterBySourceForAdmin(t *testing.T) {
 }
 
 func TestUsageResponsesRedactAPIKeySourceWithoutChangingStoredRecord(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", dataDir)
-
-	app, err := backendApp.New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-	defer app.Close()
+	app := newExternalTestAppInDir(t, dataDir)
 
 	handler := app.Routes()
 	cookies := requestJSON(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
@@ -467,14 +435,9 @@ func TestUsageResponsesRedactAPIKeySourceWithoutChangingStoredRecord(t *testing.
 }
 
 func TestUsageDetailRedactsSourceWhenRawJSONAuthTypeIsAPIKey(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", dataDir)
-
-	app, err := backendApp.New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-	defer app.Close()
+	app := newExternalTestAppInDir(t, dataDir)
 
 	handler := app.Routes()
 	cookies := requestJSON(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
@@ -508,14 +471,9 @@ func TestUsageDetailRedactsSourceWhenRawJSONAuthTypeIsAPIKey(t *testing.T) {
 }
 
 func TestUsageRecordDetailRedactsAccountSourceForNonAdminOnly(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", dataDir)
-
-	app, err := backendApp.New()
-	if err != nil {
-		t.Fatalf("New() failed: %v", err)
-	}
-	defer app.Close()
+	app := newExternalTestAppInDir(t, dataDir)
 
 	handler := app.Routes()
 	adminCookies := requestJSON(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{

@@ -9,12 +9,8 @@ import (
 )
 
 func TestPlanIDValidationUniquenessAndImmutability(t *testing.T) {
-	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true, StartBackground: false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	t.Parallel()
+	a := newTestApp(t)
 	ctx := context.Background()
 
 	u1 := seedQuotaTestUser(t, a, "alice")
@@ -91,12 +87,8 @@ func TestPlanIDValidationUniquenessAndImmutability(t *testing.T) {
 }
 
 func TestUsageSnapshotsGroupedByPlanIDAndFilterable(t *testing.T) {
-	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true, StartBackground: false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	t.Parallel()
+	a := newTestApp(t)
 	ctx := context.Background()
 
 	u1 := seedQuotaTestUser(t, a, "alice")
@@ -108,7 +100,7 @@ func TestUsageSnapshotsGroupedByPlanIDAndFilterable(t *testing.T) {
 	credB := seedTestCodexResource(t, a, "idx-snap-b", "codex-b.json", "b@example.com")
 	enabled := true
 
-	_, err = a.createPlan(ctx, planSavePayload{
+	_, err := a.createPlan(ctx, planSavePayload{
 		PlanID:               "plan-alpha",
 		Name:                 "Alpha Plan",
 		Enabled:              &enabled,

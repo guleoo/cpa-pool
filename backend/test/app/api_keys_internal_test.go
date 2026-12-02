@@ -93,14 +93,9 @@ func (c *apiKeyTestCPA) snapshot() ([]string, []string) {
 
 func newCustomAPIKeyTestApp(t *testing.T, remote *apiKeyTestCPA) *App {
 	t.Helper()
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 	cpa := httptest.NewServer(remote)
 	t.Cleanup(cpa.Close)
-	app, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(app.Close)
+	app := newTestApp(t)
 	cfg, err := app.loadConfig(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -123,6 +118,7 @@ func requireAPIKeyErrorStatus(t *testing.T, err error, status int) {
 }
 
 func TestCustomAPIKeyCreateAndRotatePreserveBindingAndUsage(t *testing.T) {
+	t.Parallel()
 	for _, patchStatus := range []int{0, http.StatusNotFound, http.StatusMethodNotAllowed} {
 		t.Run(http.StatusText(patchStatus), func(t *testing.T) {
 			remote := &apiKeyTestCPA{keys: []string{"unrelated-key"}, patchStatus: patchStatus}
@@ -201,6 +197,7 @@ func TestCustomAPIKeyCreateAndRotatePreserveBindingAndUsage(t *testing.T) {
 }
 
 func TestCustomAPIKeyConflictsAndOwnership(t *testing.T) {
+	t.Parallel()
 	remote := &apiKeyTestCPA{keys: []string{"alice-key", "bob-key", "remote-only-key"}}
 	app := newCustomAPIKeyTestApp(t, remote)
 	ctx := context.Background()
@@ -236,6 +233,7 @@ func TestCustomAPIKeyConflictsAndOwnership(t *testing.T) {
 }
 
 func TestCustomAPIKeyConcurrentCreateDoesNotStealBinding(t *testing.T) {
+	t.Parallel()
 	remote := &apiKeyTestCPA{}
 	app := newCustomAPIKeyTestApp(t, remote)
 	first := seedQuotaTestUser(t, app, "first")
@@ -262,6 +260,7 @@ func TestCustomAPIKeyConcurrentCreateDoesNotStealBinding(t *testing.T) {
 }
 
 func TestCustomAPIKeyInputValidationAndBlankCompatibility(t *testing.T) {
+	t.Parallel()
 	remote := &apiKeyTestCPA{keys: []string{"existing-key"}}
 	app := newCustomAPIKeyTestApp(t, remote)
 	ctx := context.Background()
@@ -303,6 +302,7 @@ func TestCustomAPIKeyInputValidationAndBlankCompatibility(t *testing.T) {
 }
 
 func TestCustomAPIKeyAllowsUserKeyMutationsWithoutFixedUserBalance(t *testing.T) {
+	t.Parallel()
 	remote := &apiKeyTestCPA{}
 	app := newCustomAPIKeyTestApp(t, remote)
 	ctx := context.Background()
@@ -319,6 +319,7 @@ func TestCustomAPIKeyAllowsUserKeyMutationsWithoutFixedUserBalance(t *testing.T)
 }
 
 func TestCustomAPIKeySyncFailuresPreserveOriginalBinding(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name                string
 		remote              *apiKeyTestCPA
@@ -362,6 +363,7 @@ func TestCustomAPIKeySyncFailuresPreserveOriginalBinding(t *testing.T) {
 }
 
 func TestCustomAPIKeyCreationFailureRestoresEmptyRemoteList(t *testing.T) {
+	t.Parallel()
 	remote := &apiKeyTestCPA{failPatchAfterWrite: true}
 	app := newCustomAPIKeyTestApp(t, remote)
 	userID := seedQuotaTestUser(t, app, "member")
@@ -381,6 +383,7 @@ func TestCustomAPIKeyCreationFailureRestoresEmptyRemoteList(t *testing.T) {
 }
 
 func TestCustomAPIKeyCancelledRequestStillRollsBackCPA(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	remote := &apiKeyTestCPA{keys: []string{"original-key"}, afterPatch: cancel}
@@ -401,6 +404,7 @@ func TestCustomAPIKeyCancelledRequestStillRollsBackCPA(t *testing.T) {
 }
 
 func TestCustomAPIKeyDatabaseFailureDoesNotChangeCPA(t *testing.T) {
+	t.Parallel()
 	remote := &apiKeyTestCPA{keys: []string{"original-key"}}
 	app := newCustomAPIKeyTestApp(t, remote)
 	ctx := context.Background()
@@ -424,6 +428,7 @@ func TestCustomAPIKeyDatabaseFailureDoesNotChangeCPA(t *testing.T) {
 }
 
 func TestCustomAPIKeyCommitFailureRollsBackLocalAndRemoteChanges(t *testing.T) {
+	t.Parallel()
 	remote := &apiKeyTestCPA{keys: []string{"original-key", "unrelated-key"}}
 	app := newCustomAPIKeyTestApp(t, remote)
 	ctx := context.Background()

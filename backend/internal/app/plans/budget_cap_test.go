@@ -34,7 +34,7 @@ func approx(t *testing.T, name string, got, want float64) {
 
 func TestPlanBudgetCappedByOuterWindow(t *testing.T) {
 	five := capWindow(PlanWindow5h, 4, planFiveHourPeriodSeconds)
-	five.ForecastTotalUSD = 100 // budget 97 after the 3% buffer
+	five.ForecastTotalUSD = 100 // budget T = 100
 	five.RemainingPercent = 80
 	five.CurrentCostUSD = 20
 	weekly := capWindow(PlanWindowWeekly, 72, planWeeklyPeriodSeconds)
@@ -56,7 +56,7 @@ func TestPlanBudgetCappedByOuterWindow(t *testing.T) {
 	weekly.ForecastRemainingUSD = 400
 	windows["res"][PlanWindowWeekly] = weekly
 	windowUSD, _, basis, _ = computePlanEffectivePool(plan, windows)
-	approx(t, "windowUSD", windowUSD, 97)
+	approx(t, "windowUSD", windowUSD, 100)
 	if basis != "quota" {
 		t.Fatalf("basis = %q, want quota", basis)
 	}
@@ -89,7 +89,7 @@ func TestPlanBudgetCapRules(t *testing.T) {
 		windowUSD, _, _, _ := computePlanEffectivePool(plan, map[string]map[string]PoolResourceWindow{
 			"res": {PlanWindow5h: base(), PlanWindowWeekly: weekly},
 		})
-		approx(t, "windowUSD", windowUSD, 97)
+		approx(t, "windowUSD", windowUSD, 100)
 	})
 
 	t.Run("window resetting before the bound window is ignored", func(t *testing.T) {
@@ -100,7 +100,7 @@ func TestPlanBudgetCapRules(t *testing.T) {
 		windowUSD, _, _, _ := computePlanEffectivePool(plan, map[string]map[string]PoolResourceWindow{
 			"res": {PlanWindow5h: base(), PlanWindowDaily: daily},
 		})
-		approx(t, "windowUSD", windowUSD, 97)
+		approx(t, "windowUSD", windowUSD, 100)
 	})
 
 	t.Run("model-scoped outer window does not cap an all-model window", func(t *testing.T) {
@@ -111,7 +111,7 @@ func TestPlanBudgetCapRules(t *testing.T) {
 		windowUSD, _, _, _ := computePlanEffectivePool(plan, map[string]map[string]PoolResourceWindow{
 			"res": {PlanWindow5h: base(), "weekly_opus": scoped},
 		})
-		approx(t, "windowUSD", windowUSD, 97)
+		approx(t, "windowUSD", windowUSD, 100)
 	})
 
 	t.Run("same model scope caps", func(t *testing.T) {

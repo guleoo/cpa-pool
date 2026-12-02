@@ -13,14 +13,9 @@ import (
 
 func credentialTestApp(t *testing.T, remote http.HandlerFunc) (*App, http.Handler, []*http.Cookie) {
 	t.Helper()
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
 	server := httptest.NewServer(remote)
 	t.Cleanup(server.Close)
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { a.Close() })
+	a := newTestApp(t)
 	handler := a.Routes()
 	cookies := requestJSONForPricingTest(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{"username": "admin", "password": "test-password", "nickname": "Admin"}, nil, nil)
 	requestJSONForPricingTest(t, handler, http.MethodPut, "/api/settings", map[string]any{"cliaproxy_url": server.URL, "management_key": "test-management-key", "collector_enabled": false}, cookies, nil)
@@ -38,6 +33,7 @@ func credentialRecorder(handler http.Handler, path string, payload any, cookies 
 	return rec
 }
 func TestCredentialsIdentityPermissionsAndSharedFileDelete(t *testing.T) {
+	t.Parallel()
 	files := []map[string]any{{"name": "shared.json", "auth_index": "a", "email": "first@example.com", "provider": "codex"}, {"name": "shared.json", "auth_index": "b", "email": "second@example.com", "provider": "codex"}}
 	writes := 0
 	_, handler, cookies := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
@@ -89,6 +85,7 @@ func TestCredentialsIdentityPermissionsAndSharedFileDelete(t *testing.T) {
 	}
 }
 func TestCredentialsQuotaUsesStoredIdentityAndParsesPercent(t *testing.T) {
+	t.Parallel()
 	item := map[string]any{"name": "account.json", "auth_index": "exact-index", "provider": "codex", "account_id": "account-id"}
 	_, handler, cookies := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v0/management/auth-files" {
@@ -131,6 +128,7 @@ func TestCredentialsQuotaUsesStoredIdentityAndParsesPercent(t *testing.T) {
 	}
 }
 func TestCredentialsImportMultipartAndDuplicateProtection(t *testing.T) {
+	t.Parallel()
 	imports := 0
 	existing := false
 	_, handler, cookies := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
@@ -171,6 +169,7 @@ func TestCredentialsImportMultipartAndDuplicateProtection(t *testing.T) {
 	}
 }
 func TestCredentialsUsageProjectsPricingAndAvoidsAmbiguousIdentity(t *testing.T) {
+	t.Parallel()
 	a, _, _ := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"files": []any{}})
 	})
@@ -205,6 +204,7 @@ func TestCredentialsUsageProjectsPricingAndAvoidsAmbiguousIdentity(t *testing.T)
 }
 
 func TestCredentialsQuotaParsersKeepZeroAndMissingEvidence(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		payload string
 		want    float64
@@ -231,6 +231,7 @@ func TestCredentialsQuotaParsersKeepZeroAndMissingEvidence(t *testing.T) {
 }
 
 func TestCredentialsMemberCannotReadOrMutateAndFieldsUseRuntimeSelector(t *testing.T) {
+	t.Parallel()
 	item := map[string]any{"name": "shared.json", "id": "virtual-member-2", "auth_index": "b", "provider": "codex"}
 	writes := 0
 	_, handler, cookies := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
@@ -269,31 +270,63 @@ func TestCredentialsMemberCannotReadOrMutateAndFieldsUseRuntimeSelector(t *testi
 
 // The native fields endpoint treats every key except name as metadata.
 func TestCredentialConfigurationUsesCanonicalFieldsOnly(t *testing.T) {
-	item := map[string]any{"name": "account.json", "id": "runtime-account", "auth_index": "account-index", "provider": "codex"}
+	t.Parallel()
+	codexItem := map[string]any{"name": "account.json", "id": "runtime-account", "auth_index": "account-index", "provider": "codex"}
+	xaiItem := map[string]any{"name": "xai.json", "id": "runtime-xai", "auth_index": "xai-index", "provider": "xai"}
+	claudeItem := map[string]any{"name": "claude.json", "id": "runtime-claude", "auth_index": "claude-index", "provider": "claude"}
 	var received map[string]any
 	_, handler, cookies := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
-			json.NewEncoder(w).Encode(map[string]any{"files": []any{item}})
+			json.NewEncoder(w).Encode(map[string]any{"files": []any{codexItem, xaiItem, claudeItem}})
 			return
 		}
 		if r.Method != http.MethodPatch || r.URL.Path != "/v0/management/auth-files/fields" {
 			t.Errorf("unexpected mutation %s %s", r.Method, r.URL.Path)
 		}
+		received = nil
 		json.NewDecoder(r.Body).Decode(&received)
 		json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	})
 	fields := map[string]any{
 		"excluded_models": []any{"gpt-example"}, "priority": float64(0), "note": "Alias", "prefix": "account",
-		"base_url": "https://api.example.com", "proxy_url": "", "websockets": false, "using_api": false,
+		"proxy_url": "", "websockets": false,
 		"weight": nil, "disable_cooling": false, "request_retry": nil,
 		"headers": map[string]any{"Old": "", "New": "value"},
 	}
-	requestJSONForPricingTest(t, handler, http.MethodPost, "/api/credentials/action", map[string]any{"targets": []CredentialTarget{credentialIdentity(item)}, "action": "fields", "fields": fields}, cookies, nil)
+	requestJSONForPricingTest(t, handler, http.MethodPost, "/api/credentials/action", map[string]any{"targets": []CredentialTarget{credentialIdentity(codexItem)}, "action": "fields", "fields": fields}, cookies, nil)
 	want := map[string]any{"name": "runtime-account"}
 	for key, value := range fields {
 		want[key] = value
 	}
 	if !reflect.DeepEqual(received, want) {
 		t.Fatalf("fields mismatch got=%+v want=%+v", received, want)
+	}
+
+	// base_url is not a credential field and must be rejected.
+	var resp struct {
+		Items []struct {
+			Error string `json:"error"`
+		} `json:"items"`
+	}
+	requestJSONForPricingTest(t, handler, http.MethodPost, "/api/credentials/action", map[string]any{"targets": []CredentialTarget{credentialIdentity(codexItem)}, "action": "fields", "fields": map[string]any{"base_url": "https://api.example.com"}}, cookies, &resp)
+	if len(resp.Items) != 1 || resp.Items[0].Error == "" {
+		t.Fatalf("expected base_url to be rejected, got %+v", resp)
+	}
+	// using_api is only allowed for xai credentials.
+	resp.Items = nil
+	requestJSONForPricingTest(t, handler, http.MethodPost, "/api/credentials/action", map[string]any{"targets": []CredentialTarget{credentialIdentity(codexItem)}, "action": "fields", "fields": map[string]any{"using_api": true}}, cookies, &resp)
+	if len(resp.Items) != 1 || resp.Items[0].Error == "" {
+		t.Fatalf("expected using_api to be rejected for codex, got %+v", resp)
+	}
+	resp.Items = nil
+	requestJSONForPricingTest(t, handler, http.MethodPost, "/api/credentials/action", map[string]any{"targets": []CredentialTarget{credentialIdentity(xaiItem)}, "action": "fields", "fields": map[string]any{"using_api": true, "websockets": true}}, cookies, &resp)
+	if len(resp.Items) != 1 || resp.Items[0].Error != "" {
+		t.Fatalf("expected using_api and websockets to succeed for xai, got %+v", resp)
+	}
+	// websockets is not allowed for claude credentials.
+	resp.Items = nil
+	requestJSONForPricingTest(t, handler, http.MethodPost, "/api/credentials/action", map[string]any{"targets": []CredentialTarget{credentialIdentity(claudeItem)}, "action": "fields", "fields": map[string]any{"websockets": true}}, cookies, &resp)
+	if len(resp.Items) != 1 || resp.Items[0].Error == "" {
+		t.Fatalf("expected websockets to be rejected for claude, got %+v", resp)
 	}
 }

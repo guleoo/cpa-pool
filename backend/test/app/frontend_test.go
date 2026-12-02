@@ -12,6 +12,7 @@ import (
 )
 
 func TestDetectRepoRootFromPrefersProjectAncestor(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "backend", "bin"), 0o755); err != nil {
 		t.Fatal(err)
@@ -32,6 +33,7 @@ func TestDetectRepoRootFromPrefersProjectAncestor(t *testing.T) {
 }
 
 func TestDetectRepoRootFromFallsBackToExecutableDir(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	releaseDir := t.TempDir()
 	executablePath := filepath.Join(releaseDir, "cpa-helper-next.exe")
@@ -46,6 +48,7 @@ func TestDetectRepoRootFromFallsBackToExecutableDir(t *testing.T) {
 }
 
 func TestHandleSPAServesEmbeddedFrontendAsset(t *testing.T) {
+	t.Parallel()
 	app := &App{rt: &core.Runtime{FrontendFS: fstest.MapFS{
 		"index.html":    &fstest.MapFile{Data: []byte("<html>embedded</html>")},
 		"assets/app.js": &fstest.MapFile{Data: []byte("console.log('embedded')")},
@@ -62,6 +65,7 @@ func TestHandleSPAServesEmbeddedFrontendAsset(t *testing.T) {
 }
 
 func TestHandleSPAFallsBackToEmbeddedIndex(t *testing.T) {
+	t.Parallel()
 	app := &App{rt: &core.Runtime{FrontendFS: fstest.MapFS{
 		"index.html": &fstest.MapFile{Data: []byte("<html>embedded index</html>")},
 	}}}
@@ -77,6 +81,7 @@ func TestHandleSPAFallsBackToEmbeddedIndex(t *testing.T) {
 }
 
 func TestHandleSPAFrontendDistOverrideUsesExternalFiles(t *testing.T) {
+	t.Parallel()
 	distDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(distDir, "index.html"), []byte("<html>external</html>"), 0o644); err != nil {
 		t.Fatal(err)

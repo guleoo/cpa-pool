@@ -44,6 +44,7 @@ func sourceOptions(server *httptest.Server) []pricecatalog.Source {
 	return []pricecatalog.Source{{Name: pricecatalog.SyncSourceModelsDev, URL: server.URL + "/modelsdev"}, {Name: pricecatalog.SyncSourceLiteLLM, URL: server.URL + "/litellm"}, {Name: pricecatalog.SyncSourceOpenRouter, URL: server.URL + "/openrouter"}}
 }
 func TestPriceSyncOnlyNativeAvailableModelsAndProtectsManualPrices(t *testing.T) {
+	t.Parallel()
 	a, empty := priceSyncTestApp(t, []string{"protected", "gpt-new", "fallback-model", "router-only"})
 	ctx := context.Background()
 	manual, err := a.createPrice(ctx, modelPricePayload{Provider: "openai", Model: "protected", InputUSDPerMillion: 99, OutputUSDPerMillion: 199})
@@ -126,6 +127,7 @@ func TestPriceSyncOnlyNativeAvailableModelsAndProtectsManualPrices(t *testing.T)
 }
 
 func TestPriceSyncPreferredFailurePreservesExistingPrice(t *testing.T) {
+	t.Parallel()
 	a, _ := priceSyncTestApp(t, []string{"priced"})
 	ctx := context.Background()
 	p, err := a.createPrice(ctx, modelPricePayload{Provider: "openai", Model: "priced", InputUSDPerMillion: 77})
@@ -153,6 +155,7 @@ func TestPriceSyncPreferredFailurePreservesExistingPrice(t *testing.T) {
 }
 
 func TestPriceSyncRechecksManualPriceAfterDownload(t *testing.T) {
+	t.Parallel()
 	a, _ := priceSyncTestApp(t, []string{"new-model"})
 	ctx := context.Background()
 	entered := make(chan struct{})
@@ -185,6 +188,7 @@ func TestPriceSyncRechecksManualPriceAfterDownload(t *testing.T) {
 }
 
 func TestPriceSyncRejectsUnrepresentableModesAndIsAtomic(t *testing.T) {
+	t.Parallel()
 	a, _ := priceSyncTestApp(t, []string{"many-contexts"})
 	ctx := context.Background()
 	item := ModelPriceCatalogItem{ID: "many-contexts", SuggestedProvider: "openai"}
@@ -215,6 +219,7 @@ func TestPriceSyncRejectsUnrepresentableModesAndIsAtomic(t *testing.T) {
 }
 
 func TestPriceSyncRouteOnlyAllowsAdmin(t *testing.T) {
+	t.Parallel()
 	a, handler, cookies := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"api-keys": []string{}})
 	})
@@ -236,6 +241,7 @@ func TestPriceSyncRouteOnlyAllowsAdmin(t *testing.T) {
 }
 
 func TestPriceSyncKeepsCPABillingIdentityAcrossCatalogProviders(t *testing.T) {
+	t.Parallel()
 	for _, source := range []string{pricecatalog.SyncSourceModelsDev, pricecatalog.SyncSourceLiteLLM, pricecatalog.SyncSourceOpenRouter} {
 		t.Run(source, func(t *testing.T) {
 			a, _ := priceSyncTestApp(t, []string{"gpt-custom"})

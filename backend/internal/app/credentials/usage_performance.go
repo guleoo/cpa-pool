@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Keep the live scan bounded by credential identities rather than request count.
@@ -44,15 +45,19 @@ func credentialUsagePricesJSON(prices map[[2]string]pricing.ModelPrice) ([]byte,
 		}
 		return keys[i][1] < keys[j][1]
 	})
+	beforeCutoff := pricing.UltrafastGPT62CutoffUTC.Add(-time.Second)
+	afterCutoff := pricing.UltrafastGPT62CutoffUTC
 	rows := make([][]any, 0, len(keys))
 	for _, key := range keys {
 		p := expanded[key]
+		ufBefore := pricing.EffectiveUltrafastMultiplier(p, key[1], beforeCutoff)
+		ufAfter := pricing.EffectiveUltrafastMultiplier(p, key[1], afterCutoff)
 		rows = append(rows, []any{key[0], key[1], p.InputUSDPerMillion, p.OutputUSDPerMillion,
 			p.CacheReadUSDPerMillion, p.CacheCreationUSDPerMillion, p.LongContextThresholdTokens,
 			p.FastEnabled, p.LongContextInputUSDPerMillion, p.LongContextOutputUSDPerMillion,
 			p.LongContextCacheReadUSDPerMillion, p.LongContextCacheCreationUSDPerMillion,
 			p.FastInputUSDPerMillion, p.FastOutputUSDPerMillion, p.FastCacheReadUSDPerMillion,
-			p.FastCacheCreationUSDPerMillion})
+			p.FastCacheCreationUSDPerMillion, ufBefore, ufAfter})
 	}
 	return json.Marshal(rows)
 }
@@ -84,7 +89,7 @@ func credentialUsageTierSQL() string {
 }
 
 func credentialUsageAggregateSQL(where string) string {
-	names := []string{"provider", "model", "input_rate", "output_rate", "cache_rate", "creation_rate", "threshold", "fast_enabled", "long_input", "long_output", "long_cache", "long_creation", "fast_input", "fast_output", "fast_cache", "fast_creation"}
+	names := []string{"provider", "model", "input_rate", "output_rate", "cache_rate", "creation_rate", "threshold", "fast_enabled", "long_input", "long_output", "long_cache", "long_creation", "fast_input", "fast_output", "fast_cache", "fast_creation", "uf_before", "uf_after"}
 	columns := make([]string, len(names))
 	for i, name := range names {
 		columns[i] = fmt.Sprintf("json_extract(value,'$[%d]') AS %s", i, name)
@@ -100,9 +105,11 @@ func credentialUsageAggregateSQL(where string) string {
 	long := "p.threshold IS NOT NULL AND (" + aggregateInput + ")>p.threshold"
 	// Use the materialized service_tier column directly (zero raw_json parsing).
 	tier := "lower(coalesce(u.service_tier,''))"
+	ufMult := fmt.Sprintf("CASE WHEN CAST(coalesce(strftime('%%s',timestamp),'0') AS INTEGER)<%d THEN uf_before ELSE uf_after END", pricing.UltrafastGPT62CutoffUnix)
 	rates := make([]string, 0, 4)
 	for _, field := range []string{"input", "output", "cache", "creation"} {
-		rates = append(rates, "CASE WHEN is_long THEN coalesce(long_"+field+","+field+"_rate) WHEN fast_enabled=1 AND tier IN ('fast','priority') THEN coalesce(fast_"+field+","+field+"_rate) ELSE "+field+"_rate END AS effective_"+field)
+		baseOrLong := "CASE WHEN is_long THEN coalesce(long_" + field + "," + field + "_rate) ELSE " + field + "_rate END"
+		rates = append(rates, "CASE WHEN tier IN ('ultrafast','ultra_fast','ultra-fast') THEN ("+baseOrLong+")*("+ufMult+") WHEN is_long THEN coalesce(long_"+field+","+field+"_rate) WHEN fast_enabled=1 AND tier IN ('fast','priority') THEN coalesce(fast_"+field+","+field+"_rate) ELSE "+field+"_rate END AS effective_"+field)
 	}
 	return `WITH prices AS MATERIALIZED (SELECT ` + strings.Join(columns, ",") + ` FROM json_each(?)),
  prepared AS MATERIALIZED (
@@ -114,7 +121,7 @@ func credentialUsageAggregateSQL(where string) string {
  ` + claude + ` AS is_claude,p.model IS NOT NULL AS priced,` + aggregateInput + ` AS aggregate_input,
  ` + long + ` AS is_long,` + tier + ` AS tier,
  p.input_rate,p.output_rate,p.cache_rate,p.creation_rate,p.fast_enabled,
- p.long_input,p.long_output,p.long_cache,p.long_creation,p.fast_input,p.fast_output,p.fast_cache,p.fast_creation
+ p.long_input,p.long_output,p.long_cache,p.long_creation,p.fast_input,p.fast_output,p.fast_cache,p.fast_creation,p.uf_before,p.uf_after
  FROM usage_records u LEFT JOIN prices p ON lower(` + trim("u.provider") + `)=p.provider AND lower(` + trim("u.model") + `)=p.model
  WHERE ` + where + `),
  rated AS (SELECT *,` + strings.Join(rates, ",") + ` FROM prepared),

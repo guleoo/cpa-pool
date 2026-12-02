@@ -12,6 +12,7 @@ import (
 )
 
 func TestCPAManagementRequestUsesServerConfigurationAndProtectsErrors(t *testing.T) {
+	t.Parallel()
 	const secret = "management-secret-must-stay-server-side"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+secret || r.Header.Get("X-Management-Key") != secret {
@@ -36,12 +37,7 @@ func TestCPAManagementRequestUsesServerConfigurationAndProtectsErrors(t *testing
 		_, _ = io.WriteString(w, `{"ok":true}`)
 	}))
 	defer server.Close()
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	a := newTestApp(t)
 	cfg, err := a.loadConfig(context.Background())
 	if err != nil {
 		t.Fatal(err)

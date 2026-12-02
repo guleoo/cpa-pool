@@ -297,8 +297,10 @@ func (s *Service) accumulateRawUsageSummary(ctx context.Context, filters UsageFi
 	// Fast path: SQLite GROUP BY pushdown when no source_key post-filter and no
 	// model uses a per-request long-context threshold.
 	if filters.SourceKey == nil && !hasLongContext {
+		cutoff := pricing.UltrafastGPT62CutoffUnix
 		rows, err := s.rt.ReadConn().QueryContext(ctx, `
 			SELECT provider, model, service_tier, failed,
+			       CASE WHEN CAST(COALESCE(strftime('%s', timestamp), '0') AS INTEGER) < ? THEN 0 ELSE 1 END,
 			       COUNT(*),
 			       SUM(MAX(input_tokens, 0)),
 			       SUM(MAX(output_tokens, 0)),
@@ -310,7 +312,7 @@ func (s *Service) accumulateRawUsageSummary(ctx context.Context, filters UsageFi
 			       SUM(CASE WHEN ttft_ms > 0 THEN ttft_ms ELSE 0 END),
 			       SUM(CASE WHEN ttft_ms > 0 THEN 1 ELSE 0 END)
 			FROM usage_records `+where+`
-			GROUP BY provider, model, service_tier, failed`, args...)
+			GROUP BY provider, model, service_tier, failed, CASE WHEN CAST(COALESCE(strftime('%s', timestamp), '0') AS INTEGER) < ? THEN 0 ELSE 1 END`, append(append([]any{cutoff}, args...), cutoff)...)
 		if err != nil {
 			return err
 		}
@@ -318,12 +320,17 @@ func (s *Service) accumulateRawUsageSummary(ctx context.Context, filters UsageFi
 		for rows.Next() {
 			var provider, model, tier sql.NullString
 			var failed bool
-			var count, input, output, cached, cacheRead, cacheCreation, reasoning, total, ttftCount int
+			var afterCutoff, count, input, output, cached, cacheRead, cacheCreation, reasoning, total, ttftCount int
 			var ttftSum float64
-			if err := rows.Scan(&provider, &model, &tier, &failed, &count, &input, &output, &cached, &cacheRead, &cacheCreation, &reasoning, &total, &ttftSum, &ttftCount); err != nil {
+			if err := rows.Scan(&provider, &model, &tier, &failed, &afterCutoff, &count, &input, &output, &cached, &cacheRead, &cacheCreation, &reasoning, &total, &ttftSum, &ttftCount); err != nil {
 				return err
 			}
+			ts := pricing.UltrafastGPT62CutoffUTC.Add(-time.Second)
+			if afterCutoff != 0 {
+				ts = pricing.UltrafastGPT62CutoffUTC
+			}
 			r := core.UsageRecord{
+				Timestamp:           ts,
 				Provider:            core.NullableString(provider),
 				Model:               core.NullableString(model),
 				Failed:              failed,
@@ -360,17 +367,21 @@ func (s *Service) accumulateRawUsageSummary(ctx context.Context, filters UsageFi
 	}
 
 	// Exact per-row streaming path (still zero raw_json, zero ORDER BY).
-	rows, err := s.rt.ReadConn().QueryContext(ctx, `SELECT provider,model,source,service_tier,failed,input_tokens,output_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens,ttft_ms FROM usage_records `+where, args...)
+	rows, err := s.rt.ReadConn().QueryContext(ctx, `SELECT CAST(timestamp AS TEXT),provider,model,source,service_tier,failed,input_tokens,output_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,total_tokens,ttft_ms FROM usage_records `+where, args...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var r core.UsageRecord
+		var tsText string
 		var provider, model, source, tier sql.NullString
 		var ttft sql.NullFloat64
-		if err := rows.Scan(&provider, &model, &source, &tier, &r.Failed, &r.InputTokens, &r.OutputTokens, &r.CachedTokens, &r.CacheReadTokens, &r.CacheCreationTokens, &r.ReasoningTokens, &r.TotalTokens, &ttft); err != nil {
+		if err := rows.Scan(&tsText, &provider, &model, &source, &tier, &r.Failed, &r.InputTokens, &r.OutputTokens, &r.CachedTokens, &r.CacheReadTokens, &r.CacheCreationTokens, &r.ReasoningTokens, &r.TotalTokens, &ttft); err != nil {
 			return err
+		}
+		if parsed, ok := core.ParseDBTime(tsText); ok {
+			r.Timestamp = parsed
 		}
 		r.Provider = core.NullableString(provider)
 		r.Model = core.NullableString(model)

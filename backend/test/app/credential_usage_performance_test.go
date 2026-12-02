@@ -15,6 +15,7 @@ import (
 )
 
 func TestCredentialUsageAggregateMatchesRecordCosts(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	threshold := 200
@@ -171,6 +172,7 @@ func TestCredentialUsageAggregateMatchesRecordCosts(t *testing.T) {
 // Opt-in local-only comparison using the compact anonymized production fixture.
 // No network or production access is performed by this test.
 func TestCredentialUsagePerformanceFixture(t *testing.T) {
+	t.Parallel()
 	path := os.Getenv("CPA_CREDENTIAL_STATS_FIXTURE")
 	if path == "" {
 		t.Skip("set CPA_CREDENTIAL_STATS_FIXTURE to a compact anonymized .jsonl.gz")
@@ -268,6 +270,7 @@ func TestCredentialUsagePerformanceFixture(t *testing.T) {
 }
 
 func TestCredentialUsageEmptyInventoryDoesNotRequirePriceTables(t *testing.T) {
+	t.Parallel()
 	a := legacyCredentialTotalsDB(t)
 	if _, err := a.loadCredentialUsage(context.Background(), nil); err != nil {
 		t.Fatalf("empty inventory unexpectedly queried live model prices: %v", err)
@@ -275,6 +278,7 @@ func TestCredentialUsageEmptyInventoryDoesNotRequirePriceTables(t *testing.T) {
 }
 
 func TestCredentialRecentUsesRetainedCountsAndSkipsArchiveOnlyCredentials(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	now := time.Now().Add(-time.Hour)
 	for i := 0; i < 7; i++ {

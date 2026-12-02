@@ -12,6 +12,7 @@ import (
 )
 
 func TestCredentialModelsCompositeIdentityAndMetadata(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	reads := map[string]int{}
 	files := []map[string]any{{"name": "credential.json", "auth_index": "auth-a", "email": "a@example.com", "provider": "codex"}}
@@ -124,6 +125,7 @@ func TestCredentialModelsCompositeIdentityAndMetadata(t *testing.T) {
 	}
 }
 func TestCredentialModelsPartialFailuresAreSafe(t *testing.T) {
+	t.Parallel()
 	a, _, _ := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v0/management/auth-files/models":
@@ -163,6 +165,7 @@ func TestCredentialModelsPartialFailuresAreSafe(t *testing.T) {
 }
 
 func TestCredentialModelsOfficialEmptyConfiguration(t *testing.T) {
+	t.Parallel()
 	for _, wrapped := range []bool{false, true} {
 		t.Run(fmt.Sprint(wrapped), func(t *testing.T) {
 			a, _, _ := credentialTestApp(t, func(w http.ResponseWriter, r *http.Request) {

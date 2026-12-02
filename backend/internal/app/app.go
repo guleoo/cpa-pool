@@ -91,7 +91,7 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	paths, err := core.ResolveRuntimePaths()
+	paths, err := core.ResolveRuntimePathsForDataDir(options.DataDir)
 	if err != nil {
 		return nil, err
 	}
@@ -106,6 +106,10 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 	}
 
 	frontendDist, frontendEnv := core.FrontendDistDir(paths.RepoRoot)
+	if options.FrontendDist != "" {
+		frontendDist = options.FrontendDist
+		frontendEnv = true
+	}
 	frontendFS, _ := web.DistFS()
 	rt := &core.Runtime{
 		DB:           db,
@@ -177,6 +181,14 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 		},
 		ObservePoolResourceWindows: func(c context.Context, res pool.PoolResource, windows []pool.ObservedWindow, curCosts, prevCosts map[string]float64, observed time.Time) error {
 			return app.plansSvc.ObservePoolResourceWindows(c, res, windows, curCosts, prevCosts, observed)
+		},
+		IsInspectionOwned: func(authIndex string) bool {
+			return app.inspectionSvc != nil && app.inspectionSvc.IsOwned(authIndex)
+		},
+		TriggerInspectionCheck: func() {
+			if app.inspectionSvc != nil {
+				app.inspectionSvc.TriggerCheck()
+			}
 		},
 	})
 	app.usageSvc = usage.NewService(rt, usage.Deps{
@@ -259,6 +271,7 @@ func (a *App) startBackground(ctx context.Context) {
 	a.collector = usage.NewCollectorRunner(a.usageSvc)
 	a.collector.Start()
 	a.inspection = a.inspectionSvc.Start(ctx)
+	a.credentialsSvc.StartAutoReset(ctx)
 	a.plans = plans.NewPlanRunner(a.plansSvc)
 	a.plans.Start(ctx)
 }

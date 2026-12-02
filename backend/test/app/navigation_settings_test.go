@@ -1,21 +1,14 @@
 package apptest_test
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	backendApp "cpa-pool/backend/internal/app"
 )
 
 func TestNavigationSettingsPersistCPAEntryText(t *testing.T) {
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
-	app, err := backendApp.NewWithOptions(context.Background(), backendApp.NewOptions{Migrate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(app.Close)
+	t.Parallel()
+	app := newExternalTestApp(t)
 	handler := app.Routes()
 	cookies := requestJSON(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
 		"username": "admin", "password": "test-password", "nickname": "Administrator",
@@ -85,7 +78,7 @@ func TestNavigationSettingsPersistCPAEntryText(t *testing.T) {
 }
 
 func TestCPAVersionCollectedForAdminOnly(t *testing.T) {
-	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
+	t.Parallel()
 	cpaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-CPA-VERSION", "8.1.4")
 		w.Header().Set("Content-Type", "application/json")
@@ -93,11 +86,7 @@ func TestCPAVersionCollectedForAdminOnly(t *testing.T) {
 	}))
 	defer cpaServer.Close()
 
-	app, err := backendApp.NewWithOptions(context.Background(), backendApp.NewOptions{Migrate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(app.Close)
+	app := newExternalTestApp(t)
 	handler := app.Routes()
 	adminCookies := requestJSON(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
 		"username": "admin", "password": "test-password", "nickname": "Administrator",

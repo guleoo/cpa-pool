@@ -71,6 +71,7 @@ func dashboardJSONEqual(t *testing.T, label string, got, want any) {
 }
 
 func TestDashboardMatchesIndependentFullTelemetryQueries(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	today := snapshotMidnight(time.Now())
@@ -174,6 +175,7 @@ func TestDashboardMatchesIndependentFullTelemetryQueries(t *testing.T) {
 func timePointer(v time.Time) *time.Time { return &v }
 
 func TestUsageStatisticsProjectionKeepsPricingButNotTelemetry(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	today := snapshotMidnight(time.Now())
@@ -214,6 +216,7 @@ func TestUsageStatisticsProjectionKeepsPricingButNotTelemetry(t *testing.T) {
 }
 
 func TestUsageSourceOptionsCompactProjectionRetainsMaskPreference(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	today := snapshotMidnight(time.Now())
@@ -261,6 +264,7 @@ func normalizeDashboardRankings(v any) {
 }
 
 func TestCostRankingSortsAllGroupsBeforeLimit(t *testing.T) {
+	t.Parallel()
 	provider := "openai"
 	records := make([]core.UsageRecord, 0, 26)
 	for i := 0; i < 26; i++ {
@@ -287,6 +291,7 @@ func TestCostRankingSortsAllGroupsBeforeLimit(t *testing.T) {
 }
 
 func TestCostRankingCombinesLiveAndFrozenSnapshotCosts(t *testing.T) {
+	t.Parallel()
 	provider, model, username := "openai", "priced-model", "member"
 	frozen := 7.25
 	records := []core.UsageRecord{

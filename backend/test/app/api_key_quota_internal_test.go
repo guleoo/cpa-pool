@@ -10,6 +10,7 @@ import (
 )
 
 func TestAPIKeyQuotaSyncMissingRawKeyDoesNotBlockRevocation(t *testing.T) {
+	t.Parallel()
 	remote := &apiKeyTestCPA{keys: []string{"unrelated"}}
 	a := newCustomAPIKeyTestApp(t, remote)
 	ctx := context.Background()
@@ -50,6 +51,7 @@ func TestAPIKeyQuotaSyncMissingRawKeyDoesNotBlockRevocation(t *testing.T) {
 }
 
 func TestAPIKeyQuotaAndPlanBalanceBothApplyWithoutDoubleCharging(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	remote := &apiKeyTestCPA{}
 	a := newCustomAPIKeyTestApp(t, remote)
@@ -105,6 +107,7 @@ func TestAPIKeyQuotaAndPlanBalanceBothApplyWithoutDoubleCharging(t *testing.T) {
 }
 
 func TestAPIKeyQuotaHTTPEnforcesOwnerAndAdminPermissions(t *testing.T) {
+	t.Parallel()
 	a := newCustomAPIKeyTestApp(t, &apiKeyTestCPA{})
 	handler := a.Routes()
 	adminCookies := requestJSONForPricingTest(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{"username": "admin", "password": "test-password", "nickname": "admin"}, nil, nil)

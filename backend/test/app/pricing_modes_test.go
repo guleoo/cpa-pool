@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func pricingModePointer[T any](v T) *T { return &v }
 
 func TestPricingModesStrictThresholdIncludesCacheAndLongOverridesFast(t *testing.T) {
+	t.Parallel()
 	provider, model := "openai", "mode-test"
 	base := ModelPrice{Provider: provider, Model: model, InputUSDPerMillion: 2, OutputUSDPerMillion: 4, CacheReadUSDPerMillion: 1,
 		LongContextThresholdTokens: pricingModePointer(100000), LongContextInputUSDPerMillion: pricingModePointer(6.0), LongContextOutputUSDPerMillion: pricingModePointer(12.0), LongContextCacheReadUSDPerMillion: pricingModePointer(3.0),
@@ -56,6 +58,7 @@ func TestPricingModesStrictThresholdIncludesCacheAndLongOverridesFast(t *testing
 }
 
 func TestPricingModesInheritEachNullableRateAndKeepZeroFree(t *testing.T) {
+	t.Parallel()
 	base := ModelPrice{InputUSDPerMillion: 2, OutputUSDPerMillion: 4, CacheReadUSDPerMillion: 1, CacheCreationUSDPerMillion: 3,
 		LongContextThresholdTokens: pricingModePointer(100), FastEnabled: true,
 		LongContextOutputUSDPerMillion: pricingModePointer(0.0), LongContextCacheCreationUSDPerMillion: pricingModePointer(7.0),
@@ -72,6 +75,7 @@ func TestPricingModesInheritEachNullableRateAndKeepZeroFree(t *testing.T) {
 }
 
 func TestPricingModesServiceTierUsesExecutorSemantics(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, raw, provider, auth, want string }{
 		{"codex executor", `{"executor_type":"codex","request_service_tier":" PRIORITY ","response_service_tier":"default"}`, "openai", "", "priority"},
 		{"codex provider", `{"request_service_tier":"fast","response_service_tier":"default"}`, "codex", "", "fast"},
@@ -94,12 +98,8 @@ func TestPricingModesServiceTierUsesExecutorSemantics(t *testing.T) {
 }
 
 func TestPricingModesPriceAPICRUDPreservesModesAndValidation(t *testing.T) {
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
-	a, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	t.Parallel()
+	a := newTestApp(t)
 	handler := a.Routes()
 	cookies := requestJSONForPricingTest(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{"username": "admin", "password": "test-password", "nickname": "admin"}, nil, nil)
 	payload := map[string]any{"provider": "openai", "model": "modes-api", "input_usd_per_million": 2, "output_usd_per_million": 4, "cache_read_usd_per_million": 1, "cache_creation_usd_per_million": 3,
@@ -157,6 +157,7 @@ func TestPricingModesPriceAPICRUDPreservesModesAndValidation(t *testing.T) {
 }
 
 func TestPricingModesIngestionScanAndListExposeTierAndMode(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	price, err := a.createPrice(ctx, modelPricePayload{Provider: "openai", Model: "modes-ingest", InputUSDPerMillion: 1,
@@ -212,6 +213,7 @@ func TestPricingModesIngestionScanAndListExposeTierAndMode(t *testing.T) {
 }
 
 func TestPricingModesDetailRecomputesWhileChargesAndSnapshotsStayFrozen(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	payload := modelPricePayload{Provider: "openai", Model: "modes-freeze", InputUSDPerMillion: 1, OutputUSDPerMillion: 2, CacheReadUSDPerMillion: 0.5}
@@ -282,5 +284,97 @@ func TestPricingModesDetailRecomputesWhileChargesAndSnapshotsStayFrozen(t *testi
 	}
 	if err := a.db.QueryRow(`SELECT used_usd FROM plan_members WHERE plan_id=? AND user_id=1`, modePlan.ID).Scan(&used); err != nil || math.Abs(used-2.15) > 1e-6 {
 		t.Fatalf("repricing changed plan used=%v err=%v", used, err)
+	}
+}
+
+func TestPricingModesCodexUltrafastBuiltInScheduleAndOverride(t *testing.T) {
+	t.Parallel()
+	beforeCutoff := time.Date(2027, time.March, 1, 7, 59, 59, 0, time.UTC)
+	atCutoff := time.Date(2027, time.March, 1, 8, 0, 0, 0, time.UTC)
+	tier := "ultrafast"
+	provider := "codex"
+
+	cases := []struct {
+		name     string
+		model    string
+		at       time.Time
+		override *float64
+		wantMult float64
+	}{
+		{"gpt-6.2-sol before 2027-03-01 PT", "gpt-6.2-sol", beforeCutoff, nil, 3.0},
+		{"gpt-6.2-sol at 2027-03-01 PT", "gpt-6.2-sol", atCutoff, nil, 6.0},
+		{"gpt-6.2-sol effort suffix before cutoff", "gpt-6.2-sol-high", beforeCutoff, nil, 3.0},
+		{"gpt-6.2-astra before cutoff", "gpt-6.2-astra", beforeCutoff, nil, 3.0},
+		{"gpt-6.2-astra after cutoff", "gpt-6.2-astra", atCutoff, nil, 6.0},
+		{"gpt-6-astra always 6x", "gpt-6-astra", beforeCutoff, nil, 6.0},
+		{"gpt-6.1-sol always 6x", "gpt-6.1-sol", beforeCutoff, nil, 6.0},
+		{"other model defaults 2x", "gpt-5.6-sol", beforeCutoff, nil, 2.0},
+		{"explicit override wins before cutoff", "gpt-6.2-sol", beforeCutoff, pricingModePointer(8.0), 8.0},
+		{"explicit override stays fixed after cutoff", "gpt-6.2-sol", atCutoff, pricingModePointer(4.0), 4.0},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			model := tc.model
+			base := ModelPrice{
+				Provider:                 "openai",
+				Model:                    model,
+				InputUSDPerMillion:       2,
+				OutputUSDPerMillion:      10,
+				CacheReadUSDPerMillion:   0.1,
+				FastEnabled:              true,
+				FastInputUSDPerMillion:   pricingModePointer(99.0),
+				FastOutputUSDPerMillion:  pricingModePointer(99.0),
+				UltrafastMultiplier:      tc.override,
+			}
+			r := UsageRecord{
+				Timestamp:    tc.at,
+				Provider:     &provider,
+				Model:        &model,
+				ServiceTier:  &tier,
+				InputTokens:  1_000_000,
+				CachedTokens: 0,
+				OutputTokens: 100_000,
+				TotalTokens:  1_100_000,
+			}
+			eff, mode := effectiveModelPrice(base, r)
+			if mode != "ultrafast" {
+				t.Fatalf("mode = %q, want ultrafast", mode)
+			}
+			// Fast rates must never leak into ultrafast.
+			if math.Abs(eff.InputUSDPerMillion-2*tc.wantMult) > 1e-9 || math.Abs(eff.OutputUSDPerMillion-10*tc.wantMult) > 1e-9 {
+				t.Fatalf("effective rates = (%v, %v), want (%v, %v)", eff.InputUSDPerMillion, eff.OutputUSDPerMillion, 2*tc.wantMult, 10*tc.wantMult)
+			}
+			cost, unpriced := recordCost(r, map[[2]string]ModelPrice{priceKey("openai", model): base})
+			wantCost := (2.0 + 1.0) * tc.wantMult
+			if unpriced || math.Abs(cost-wantCost) > 1e-8 {
+				t.Fatalf("cost = %v (unpriced=%v), want %v", cost, unpriced, wantCost)
+			}
+		})
+	}
+
+	// Verify API CRUD & validation for ultrafast_multiplier.
+	a := newTestApp(t)
+	handler := a.Routes()
+	cookies := requestJSONForPricingTest(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{"username": "admin", "password": "test-password", "nickname": "admin"}, nil, nil)
+
+	var created ModelPrice
+	requestJSONForPricingTest(t, handler, http.MethodPost, "/api/model-prices", map[string]any{
+		"provider":              "openai",
+		"model":                 "gpt-6.2-sol",
+		"input_usd_per_million": 2,
+		"output_usd_per_million": 10,
+		"ultrafast_multiplier":  8.0,
+	}, cookies, &created)
+	if created.UltrafastMultiplier == nil || *created.UltrafastMultiplier != 8.0 {
+		t.Fatalf("created ultrafast_multiplier = %v, want 8.0", created.UltrafastMultiplier)
+	}
+	for _, bad := range []float64{0, -2, math.NaN(), math.Inf(1)} {
+		_, err := a.createPrice(context.Background(), modelPricePayload{
+			Provider:            "openai",
+			Model:               "bad-uf",
+			UltrafastMultiplier: &bad,
+		})
+		requireAPIKeyErrorStatus(t, err, http.StatusUnprocessableEntity)
 	}
 }

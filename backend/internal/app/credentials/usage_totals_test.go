@@ -3,6 +3,7 @@ package credentials
 import "testing"
 
 func TestCredentialTotalsMatchExactIdentityAndNeverFallbackConflictingIndex(t *testing.T) {
+	t.Parallel()
 	items := []credentialItem{
 		{ID: "one", Name: "one.json", AuthIndex: "one-index", Provider: "codex", Account: "ggbo21feifei@gmail.com"},
 		{ID: "two", Name: "two.json", AuthIndex: "two-index", Provider: "claude", Account: "ggbo21feifei@gmail.com"},

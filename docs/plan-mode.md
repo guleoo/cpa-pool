@@ -24,28 +24,43 @@
 
 ### 2.1 动态窗口推算（`window_forecast`）
 
-适用于具备 `Capabilities.WindowQuota = true` 的凭证资源（Codex、Claude、Antigravity、Kimi、xAI、Devin、Meta 等）：
+适用于具备 `Capabilities.WindowQuota = true` 的凭证资源（Codex、Claude、Antigravity、Kimi、xAI、Devin、Meta 等）。窗口预测总额 `T` **只在凭证侧由后端状态机算一次**（`pool.ObserveWindowForecast`），写入 `pool_resource_windows` 后统一同步给凭证卡片与所有绑定该凭证的计划，不再另行派生第二套估算，也**不扣除额外安全缓冲系数**：
 
-1. 当 CPA-Pool 通过凭证额度查询或账号巡检观测到某窗口的 `used_percent` 与当前周期累计费用 `current_cost_usd` 时，反推该窗口的满额美元容量：
-   ```text
-   forecast_total_usd = current_cost_usd × (100 / used_percent)
-   ```
-2. 若当前周期尚无足够消耗，优先回退至上一完整窗口费用 `previous_cost_usd`（`basis = "previous"`）；若仍无观测数据，则使用管理员配置的 **额度基线 `baseline_usd`**（`basis = "baseline"`）。
+1. 当 CPA-Pool 通过凭证额度查询、账号巡检或后台刷新观测到某窗口的 `used_percent`（记为 `p`，上报步长 `step`，整数百分比时为 `1`）与当前周期累计费用 `current_cost_usd`（记为 `C`）时，由状态机推算斜率 `K`（每 100% 配额对应的美元）并输出本周期本地成本总额 `T`（已花 + 预计剩余）：
+   - **原点模式（`OriginOK = true` 且 `p >= 3%`、`C > 0`）**：
+     ```text
+     K = 100 × C / (p + step / 2)
+     T = K
+     forecast_remaining_usd = max(0, T - C)
+     ```
+     记为 `basis = "quota"`。
+   - **分段模式（`OriginOK = false` 且当前分段跨度 `Δp >= 5%`、`ΔC > 0`）**：存在池外用量、价格/模型比例变化或中途重置导致原点区间矛盾时，用最近分段的增量斜率 `K_seg = 100 × ΔC / Δp` 估算剩余，并以「已花 + 预计剩余」作为本周期总额：
+     ```text
+     T = C + K_seg × (1 - (p + step / 2) / 100)
+     forecast_remaining_usd = max(0, T - C)
+     ```
+     保证 `T >= C`，记为 `basis = "quota"`。
+   - **预热冻结（`warmup`）**：新分段跨度尚未达到 `5%` 时，沿用上次保存的斜率 `K` 计算 `T = C + K × (1 - (p + step / 2) / 100)`，记为 `basis = "warmup"`。
+   - **已耗尽（`p >= 100`）**：冻结上次算出的 `T`（避免耗尽后使用额外 Credits 把额度预估继续撑大），`forecast_remaining_usd = 0`；若本周期从未算出过 `T` 则返回无预测。
+   - **上游进入新周期**：清空状态机与 `T`，不复用上一周期的容量。
+2. **展示与兜底**：
+   - 凭证卡片直接展示后端同步过来的 `T`（并将请求数/Token 按 `T / C` 同比例缩放；无 `T` 时回退显示上一周期实际用量）。
+   - 计划侧在无有效 `T` 时，回退使用管理员配置的 **额度基线 `baseline_usd`**（`basis = "baseline"`）。
 3. 当计划绑定 `monthly` 窗口且上游原生仅有周/日窗口时：
-   - 优先按周窗口推算值 × `30 / 7` 外推（`basis = "weekly_extrapolated"`）；
-   - 其次按日窗口推算值 × `30` 外推（`basis = "daily_extrapolated"`）；
+   - 优先按周窗口推算值 `T × (30 / 7)` 外推（`basis = "weekly_extrapolated"`）；
+   - 其次按日窗口推算值 `T × 30` 外推（`basis = "daily_extrapolated"`）；
    - 否则回退 `baseline_usd`。
 4. **跨窗口限额**：上游同时执行同一资源的所有窗口，因此绑定窗口 W 的预算还会受其他窗口约束。对每个满足以下条件的窗口 K：
    - K 覆盖 W 的模型范围（K 适用于全部模型，或与 W 的模型范围相同）；
    - K 不早于 W 重置（K 的剩余额度在 W 本周期内不会被补充）；
-   - K 有推算剩余额度 `forecast_remaining_usd`（已扣除安全余量），或已用尽（`remaining_percent = 0`，此时剩余视为 0）。
+   - K 有同步过来的推算剩余额度 `forecast_remaining_usd`，或已用尽（`remaining_percent = 0`，此时剩余视为 0）。
 
    计划窗口预算取：
    ```text
    effective_window_usd = min(effective_window_usd, W.current_cost_usd + K.forecast_remaining_usd)
    ```
    即「W 中已花费 + K 还允许的额度」。生效时 `basis = "capped:<K 的窗口键>"`。例如绑定 5 小时窗口、但周额度只剩少量时，计划预算会被压到周剩余额度。固定余额分配的成员额度不受影响，只影响占比分配与超额提示。
-5. 计划最终可用预算池：
+5. 计划最终可用预算池（无任何额外缓冲系数，如占 `98%` 即 `T × 98%`，另一计划占 `96%` 即 `T × 96%`）：
    ```text
    effective_pool_usd = effective_window_usd × (resource_share_percent / 100)
    ```

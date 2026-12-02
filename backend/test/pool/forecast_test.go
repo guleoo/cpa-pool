@@ -15,11 +15,11 @@ func TestWindowForecastOriginEstimateIsUnbiased(t *testing.T) {
 	// K = $50: $5.25 spent is 10.5% used, reported as 10.
 	s, fc := pool.ObserveWindowForecast(pool.NewWindowForecastState(), 5.25, 10, true)
 	if fc.Status != pool.ForecastStatusReady || !near(fc.CapacityUSD, 50, 0.01) {
-		t.Fatalf("forecast = %+v, want ready capacity 50", fc)
+		t.Fatalf("forecast = %+v, want ready total T = 50", fc)
 	}
-	// remaining = 50 * (1 - 10.5%) - 3% buffer = 43.25
-	if !near(fc.RemainingUSD, 43.25, 0.01) {
-		t.Fatalf("remaining = %.4f, want 43.25", fc.RemainingUSD)
+	// remaining = T - C = 50 - 5.25 = 44.75 (no safety buffer)
+	if !near(fc.RemainingUSD, 44.75, 0.01) {
+		t.Fatalf("remaining = %.4f, want 44.75", fc.RemainingUSD)
 	}
 	if !s.OriginOK {
 		t.Fatal("origin hypothesis should still hold")
@@ -40,25 +40,71 @@ func TestWindowForecastMissingRecordsSwitchToSegmentDifference(t *testing.T) {
 	if s.OriginOK {
 		t.Fatal("missing records must contradict the origin hypothesis")
 	}
-	if fc.Status != pool.ForecastStatusReady || !near(fc.CapacityUSD, 50, 0.01) {
-		t.Fatalf("forecast = %+v, want capacity 50 from the segment difference", fc)
+	// Slope K_seg = 100*(6-2)/(32-24) = 50; remaining = 50*(1-32.5%) = 33.75;
+	// local cycle total T = C + remaining = 6 + 33.75 = 39.75.
+	if fc.Status != pool.ForecastStatusReady || !near(s.CapacityUSD, 50, 0.01) {
+		t.Fatalf("state slope = %.4f, forecast = %+v, want slope 50", s.CapacityUSD, fc)
+	}
+	if !near(fc.RemainingUSD, 33.75, 0.01) || !near(fc.CapacityUSD, 39.75, 0.01) {
+		t.Fatalf("forecast = %+v, want T=39.75 remaining=33.75", fc)
 	}
 }
 
-func TestWindowForecastPolicyResetWarmsUpWithFrozenCapacity(t *testing.T) {
+func TestWindowForecastSegmentTotalAlwaysAtLeastSpentNovixRegression(t *testing.T) {
+	// Novix regression: weekly window at 92% used with local cost $1531.50 after
+	// contradicting the origin hypothesis, with a recent segment slope K_seg ≈ 1413.7.
+	// Previously returning K_seg directly gave T = 1413.7 < 1531.5; now T = C + K_seg*(1 - 92.5%) ≈ 1637.53.
+	s := pool.NewWindowForecastState()
+	s, _ = pool.ObserveWindowForecast(s, 400, 20, true)     // early higher slope -> K ≈ 1951
+	s, _ = pool.ObserveWindowForecast(s, 1000, 50, false)   // tightens segment bounds around K ≈ 2000
+	s, _ = pool.ObserveWindowForecast(s, 1418.4, 84, false) // contradicts segment -> starts new segment at (1418.4, 84%)
+	// Delta = 1531.5 - 1418.4 = 113.1 over 8% span => K_seg = 100*113.1/8 = 1413.75.
+	s, fc := pool.ObserveWindowForecast(s, 1531.5, 92, false)
+	if s.OriginOK {
+		t.Fatal("expected segment mode (OriginOK=false)")
+	}
+	wantK := 100 * (1531.5 - 1418.4) / 8.0 // 1413.75
+	wantRem := wantK * (1 - 92.5/100)      // 106.03125
+	wantT := 1531.5 + wantRem              // 1637.53125
+	if fc.Status != pool.ForecastStatusReady {
+		t.Fatalf("status = %q, want ready", fc.Status)
+	}
+	if !near(s.CapacityUSD, wantK, 0.01) {
+		t.Fatalf("state slope K = %.4f, want %.4f", s.CapacityUSD, wantK)
+	}
+	if fc.CapacityUSD < 1531.5 {
+		t.Fatalf("T = %.4f must never be less than spent 1531.5", fc.CapacityUSD)
+	}
+	if !near(fc.CapacityUSD, wantT, 0.01) || !near(fc.RemainingUSD, wantRem, 0.01) {
+		t.Fatalf("forecast = %+v, want T=%.4f remaining=%.4f", fc, wantT, wantRem)
+	}
+
+	// Exhausting past 100% with extra credits freezes T at ~1637.53, not K_seg (1413.75) or credit spend.
+	for _, cost := range []float64{1650, 1800, 2200} {
+		var sat pool.WindowForecast
+		s, sat = pool.ObserveWindowForecast(s, cost, 100, false)
+		if sat.Status != pool.ForecastStatusReady || sat.RemainingUSD != 0 || !near(sat.CapacityUSD, wantT, 0.01) {
+			t.Fatalf("exhausted at cost %.1f: %+v, want frozen T=%.4f", cost, sat, wantT)
+		}
+	}
+}
+
+func TestWindowForecastPolicyResetWarmsUpWithFrozenSlope(t *testing.T) {
 	s, fc := pool.ObserveWindowForecast(pool.NewWindowForecastState(), 10.25, 20, true)
 	if !near(fc.CapacityUSD, 50, 0.01) {
 		t.Fatalf("before reset: %+v", fc)
 	}
 	// Provider resets usage to 0% mid-cycle (same reset time); $1 spent since → 2%.
+	// Slope K stays frozen at 50; remaining = 50*(1-2.5%) = 48.75; T = 11.25 + 48.75 = 60.
 	s, fc = pool.ObserveWindowForecast(s, 11.25, 2, false)
-	if fc.Status != pool.ForecastStatusWarmup || !near(fc.CapacityUSD, 50, 0.01) {
-		t.Fatalf("after reset: %+v, want warmup keeping capacity 50", fc)
+	if fc.Status != pool.ForecastStatusWarmup || !near(s.CapacityUSD, 50, 0.01) || !near(fc.RemainingUSD, 48.75, 0.01) || !near(fc.CapacityUSD, 60, 0.01) {
+		t.Fatalf("after reset: stateK=%.2f fc=%+v, want warmup slope 50 T=60 remaining=48.75", s.CapacityUSD, fc)
 	}
-	// $3 more → 8% since the reset; segment span 6 points → fresh estimate.
-	_, fc = pool.ObserveWindowForecast(s, 14.25, 8, false)
-	if fc.Status != pool.ForecastStatusReady || !near(fc.CapacityUSD, 50, 0.01) {
-		t.Fatalf("after warm-up: %+v, want ready capacity 50", fc)
+	// $3 more → 8% since the reset; segment span 6 points → fresh slope K=50,
+	// remaining = 50*(1-8.5%) = 45.75, T = 14.25 + 45.75 = 60.
+	s, fc = pool.ObserveWindowForecast(s, 14.25, 8, false)
+	if fc.Status != pool.ForecastStatusReady || !near(s.CapacityUSD, 50, 0.01) || !near(fc.RemainingUSD, 45.75, 0.01) || !near(fc.CapacityUSD, 60, 0.01) {
+		t.Fatalf("after warm-up: stateK=%.2f fc=%+v, want ready slope 50 T=60 remaining=45.75", s.CapacityUSD, fc)
 	}
 }
 
@@ -70,7 +116,7 @@ func TestWindowForecastNewCycleDropsPreviousCapacity(t *testing.T) {
 	}
 }
 
-func TestWindowForecastSaturatedKeepsCapacityWithNothingRemaining(t *testing.T) {
+func TestWindowForecastSaturatedKeepsTotalWithNothingRemaining(t *testing.T) {
 	s, _ := pool.ObserveWindowForecast(pool.NewWindowForecastState(), 10.25, 20, true)
 	_, fc := pool.ObserveWindowForecast(s, 51, 100, false)
 	if fc.RemainingUSD != 0 || !near(fc.CapacityUSD, 50, 0.01) {
@@ -86,7 +132,7 @@ func TestWindowForecastExhaustedWindowWithCreditsDoesNotGrow(t *testing.T) {
 		var fc pool.WindowForecast
 		s, fc = pool.ObserveWindowForecast(s, cost, 100, false)
 		if fc.RemainingUSD != 0 || !near(fc.CapacityUSD, 50, 0.01) {
-			t.Fatalf("cost %.0f at 100%%: %+v, want capacity frozen at 50", cost, fc)
+			t.Fatalf("cost %.0f at 100%%: %+v, want total T frozen at 50", cost, fc)
 		}
 	}
 }
@@ -117,7 +163,7 @@ func TestPercentStepAndCycleTolerance(t *testing.T) {
 
 // TestWindowForecastSimulation replays the scenarios of the design simulation
 // (5h window, $50 capacity, whole-number percents every 10 minutes) and checks
-// that the estimator never over-allocates systematically.
+// that the estimator stays unbiased without a safety buffer.
 func TestWindowForecastSimulation(t *testing.T) {
 	type stats struct{ bias, overRate float64 }
 	const (
@@ -238,18 +284,18 @@ func TestWindowForecastSimulation(t *testing.T) {
 		over := 0
 		for _, e := range all {
 			st.bias += e
-			if e > 2 {
+			if e > 5 {
 				over++
 			}
 		}
 		st.bias /= float64(len(all))
 		st.overRate = float64(over) / float64(len(all)) * 100
-		t.Logf("%-11s bias %+5.1f%%  over>2%% %4.1f%%  samples %d", scenario, st.bias, st.overRate, len(all))
+		t.Logf("%-11s bias %+5.1f%%  over>5%% %4.1f%%  samples %d", scenario, st.bias, st.overRate, len(all))
 		if st.bias > 0.5 {
 			t.Errorf("%s: mean error %+.2f%% of capacity, want no over-allocation bias", scenario, st.bias)
 		}
 		if st.overRate > 8 {
-			t.Errorf("%s: over-allocates by >2%% of capacity %.1f%% of the time, want <= 8%%", scenario, st.overRate)
+			t.Errorf("%s: over-allocates by >5%% of capacity %.1f%% of the time, want <= 8%%", scenario, st.overRate)
 		}
 	}
 }

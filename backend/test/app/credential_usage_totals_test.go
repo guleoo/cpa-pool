@@ -17,6 +17,7 @@ func credentialTotalsMessage(t *testing.T, a *App, id, index, source, provider s
 }
 
 func TestCredentialTotalsCurrentEmailQueriesAndRecentTwentyOnly(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	now := time.Now().Add(-time.Hour)
 	for i := 0; i < 25; i++ {
@@ -38,6 +39,7 @@ func TestCredentialTotalsCurrentEmailQueriesAndRecentTwentyOnly(t *testing.T) {
 }
 
 func TestCredentialTotalsSurviveArchivePriceChangesAndRestart(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	today, _ := defaultTodayRange()
@@ -76,8 +78,9 @@ func TestCredentialTotalsSurviveArchivePriceChangesAndRestart(t *testing.T) {
 	if math.Abs(items[0].Stats.Cost-.00051) > 1e-10 {
 		t.Fatalf("archived frozen + live current prices=%v", items[0].Stats.Cost)
 	}
+	dataDir := a.runtime().DataDir
 	a.Close()
-	reopened, err := NewWithOptions(ctx, NewOptions{})
+	reopened, err := NewWithOptions(ctx, NewOptions{DataDir: dataDir})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,6 +121,7 @@ func legacyCredentialTotalsDB(t *testing.T) *App {
 }
 
 func TestCredentialLegacyBackfillClaimsOverlapOnceAndOnlyMarksCompleteWhenCovered(t *testing.T) {
+	t.Parallel()
 	a := legacyCredentialTotalsDB(t)
 	ctx := context.Background()
 	coverage, err := a.loadCredentialUsage(ctx, nil)
@@ -184,6 +188,7 @@ func TestCredentialLegacyBackfillClaimsOverlapOnceAndOnlyMarksCompleteWhenCovere
 }
 
 func TestCredentialArchiveRejectsMissingTombstoneAndRollsBackClaimsOnWriteFailure(t *testing.T) {
+	t.Parallel()
 	a := legacyCredentialTotalsDB(t)
 	ctx := context.Background()
 	provider, source := "openai", "ggbo21feifei@gmail.com"
@@ -210,6 +215,7 @@ func TestCredentialArchiveRejectsMissingTombstoneAndRollsBackClaimsOnWriteFailur
 }
 
 func TestCredentialTotalsRollbackWithSnapshotTransaction(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	today, _ := defaultTodayRange()
 	credentialTotalsMessage(t, a, "atomic-credential-total", "", "ggbo21feifei@gmail.com", "openai", today.AddDate(0, 0, -10), false)

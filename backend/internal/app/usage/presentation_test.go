@@ -11,6 +11,7 @@ import (
 )
 
 func TestUsagePresentationSummaryCombinesSnapshotsAndUncoveredDetails(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	now := core.DBTime(time.Now())
@@ -100,6 +101,7 @@ func TestUsagePresentationSummaryCombinesSnapshotsAndUncoveredDetails(t *testing
 }
 
 func TestFilteredUsageSummaryAndOptionsSkipCoveredRawRecords(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	ctx := context.Background()
 	today := snapshotMidnight(time.Now())
@@ -179,6 +181,7 @@ func TestFilteredUsageSummaryAndOptionsSkipCoveredRawRecords(t *testing.T) {
 }
 
 func TestUsagePresentationFieldsAreExplicitAndRespectRedaction(t *testing.T) {
+	t.Parallel()
 	raw := `{"requested_model":"alias","resolvedModel":"real","response_model":"actual","fail_status_code":429,"fail_summary":"sk-secret123 Bearer auth-secret api_key=another-secret account@example.com","source":"account@example.com","api_key":"sk-secret123","authorization":"auth-secret","access_token":"never-export","arbitrary":{"password":"never-export"}}`
 	r := core.UsageRecord{RawJSON: raw}
 	item := usagePresentationFields(r, usageRedactionOptions{})
@@ -208,6 +211,7 @@ func TestUsagePresentationFieldsAreExplicitAndRespectRedaction(t *testing.T) {
 }
 
 func TestUsagePresentationExtractsCPAv8NestedFailWithRedaction(t *testing.T) {
+	t.Parallel()
 	// Successful CPA v8.1.4 records carry fail: {status_code: 200, body: ""} — must NOT produce fail_status_code/fail_summary.
 	okRaw := `{"failed":false,"fail":{"status_code":200,"body":""}}`
 	okItem := usagePresentationFields(core.UsageRecord{RawJSON: okRaw}, usageRedactionOptions{})

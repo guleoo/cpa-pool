@@ -11,6 +11,7 @@ import (
 )
 
 func TestAPIKeyQuotaZeroCreationAndOwnerOnlyQuotaRoute(t *testing.T) {
+	t.Parallel()
 	remote := &apiKeyTestCPA{keys: []string{"unrelated"}}
 	a := newCustomAPIKeyTestApp(t, remote)
 	handler := a.Routes()
@@ -69,6 +70,7 @@ func TestAPIKeyQuotaZeroCreationAndOwnerOnlyQuotaRoute(t *testing.T) {
 }
 
 func TestAPIKeyRotationPreservesQuotaAndCannotReactivateExhaustedKey(t *testing.T) {
+	t.Parallel()
 	remote := &apiKeyTestCPA{}
 	a := newCustomAPIKeyTestApp(t, remote)
 	ctx := context.Background()
@@ -105,6 +107,7 @@ func TestAPIKeyRotationPreservesQuotaAndCannotReactivateExhaustedKey(t *testing.
 }
 
 func TestAPIKeyDeletionFailureKeepsBindingAndRebindingKeepsQuota(t *testing.T) {
+	t.Parallel()
 	remote := &apiKeyTestCPA{}
 	a := newCustomAPIKeyTestApp(t, remote)
 	ctx := context.Background()
@@ -151,6 +154,7 @@ func TestAPIKeyDeletionFailureKeepsBindingAndRebindingKeepsQuota(t *testing.T) {
 }
 
 func TestEnableUserAndModelQueriesSkipExhaustedKeys(t *testing.T) {
+	t.Parallel()
 	remote := &apiKeyTestCPA{}
 	a := newCustomAPIKeyTestApp(t, remote)
 	ctx := context.Background()
@@ -190,6 +194,7 @@ func TestEnableUserAndModelQueriesSkipExhaustedKeys(t *testing.T) {
 }
 
 func TestAPIKeyCapacityAcrossCreateAndBind(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	native := "unbound-at-capacity"
 	remote := &apiKeyTestCPA{keys: []string{native}}

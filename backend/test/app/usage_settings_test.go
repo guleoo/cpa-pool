@@ -10,12 +10,8 @@ import (
 )
 
 func TestUsageRetentionSettingsPersistAndRejectInvalidUpdates(t *testing.T) {
-	t.Setenv("CPA_HELPER_NEXT_DATA_DIR", t.TempDir())
-	app, err := NewWithOptions(context.Background(), NewOptions{Migrate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(app.Close)
+	t.Parallel()
+	app := newTestApp(t)
 	handler := app.Routes()
 	cookies := requestJSONForPricingTest(t, handler, http.MethodPost, "/api/auth/setup", map[string]any{
 		"username": "admin", "password": "test-password", "nickname": "Administrator",

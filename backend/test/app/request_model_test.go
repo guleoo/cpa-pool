@@ -11,6 +11,7 @@ import (
 )
 
 func TestModelRequestRejectsRedirectWithoutFollowingOrChangingMethod(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	for _, endpoint := range []string{modelRequestEndpointChatCompletions, modelRequestEndpointResponses, modelRequestEndpointClaudeMessages} {
 		for _, code := range []int{301, 302, 303, 307, 308} {
@@ -62,6 +63,7 @@ func TestModelRequestRejectsRedirectWithoutFollowingOrChangingMethod(t *testing.
 }
 
 func TestModelRequestResponseRejectsErrorsAndInvalidProtocol(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ name, endpoint, payload, detail string }{
 		{"error in HTTP 200", modelRequestEndpointChatCompletions, `{"error":{"message":"model disabled"}}`, "model disabled"},
 		{"failed response", modelRequestEndpointResponses, `{"status":"failed","output":[]}`, "failed"},
@@ -90,6 +92,7 @@ func TestModelRequestResponseRejectsErrorsAndInvalidProtocol(t *testing.T) {
 }
 
 func TestModelRequestResponseAllowsToolsRefusalsAndEmptyText(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ name, endpoint, payload string }{
 		{"chat empty text", modelRequestEndpointChatCompletions, `{"choices":[{"message":{"role":"assistant","content":""}}]}`},
 		{"chat tool call", modelRequestEndpointChatCompletions, `{"choices":[{"message":{"tool_calls":[{"type":"function","function":{"name":"lookup","arguments":"{}"}}]}}]}`},

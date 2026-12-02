@@ -54,6 +54,7 @@ func keyAccountingLedgerCount(t *testing.T, a *App) int {
 }
 
 func TestAPIKeyAccountingTracksFromFirstLimitAcrossRotationAndArchive(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	remote := &apiKeyTestCPA{keys: []string{"unrelated-key"}}
 	a := newCustomAPIKeyTestApp(t, remote)
@@ -187,6 +188,7 @@ func TestAPIKeyAccountingTracksFromFirstLimitAcrossRotationAndArchive(t *testing
 }
 
 func TestAPIKeyAccountingUnpricedUsageCountedOnlyOnce(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	a := newCustomAPIKeyTestApp(t, &apiKeyTestCPA{})
 	uid := seedQuotaTestUser(t, a, "unpriced-key-user")
@@ -212,6 +214,7 @@ func TestAPIKeyAccountingUnpricedUsageCountedOnlyOnce(t *testing.T) {
 }
 
 func TestAPIKeyAccountingSyncFailureCanRecoverWithoutRecharging(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	remote := &apiKeyTestCPA{keys: []string{"untouched-key"}}
 	a := newCustomAPIKeyTestApp(t, remote)
@@ -240,8 +243,9 @@ func TestAPIKeyAccountingSyncFailureCanRecoverWithoutRecharging(t *testing.T) {
 	remote.mu.Unlock()
 	// Reopen the same SQLite database and let the startup runner retry even
 	// though collection itself is disabled. Committed fees must survive.
+	dataDir := a.runtime().DataDir
 	a.Close()
-	a, err = NewWithOptions(ctx, NewOptions{RequireReady: true, StartBackground: true})
+	a, err = NewWithOptions(ctx, NewOptions{DataDir: dataDir, RequireReady: true, StartBackground: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,6 +277,7 @@ func TestAPIKeyAccountingSyncFailureCanRecoverWithoutRecharging(t *testing.T) {
 }
 
 func TestAPIKeyAccountingPendingChargeSurvivesArchiveAndRecoversOnce(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	a := newCustomAPIKeyTestApp(t, &apiKeyTestCPA{})
 	uid := seedQuotaTestUser(t, a, "pending-key-user")
@@ -319,6 +324,7 @@ func TestAPIKeyAccountingPendingChargeSurvivesArchiveAndRecoversOnce(t *testing.
 }
 
 func TestAPIKeyAccountingConcurrentUsageAndReplay(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	a := newCustomAPIKeyTestApp(t, &apiKeyTestCPA{})
 	uid := seedQuotaTestUser(t, a, "concurrent-key-user")

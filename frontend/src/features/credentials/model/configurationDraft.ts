@@ -2,12 +2,27 @@
 // fields follow the existing Helper editor; rule normalization comes from Plus.
 import type { Credential } from '../api/credentialsApi'
 export const configurationFieldAliases: Record<string, string[]> = {
-  base_url: ['baseUrl', 'base-url'],
   proxy_url: ['proxyUrl', 'proxy-url'],
   using_api: ['usingApi', 'using-api'],
   disable_cooling: ['disableCooling', 'disable-cooling'],
   request_retry: ['requestRetry', 'request-retry'],
   excluded_models: ['excluded-models', 'excludedModels'],
+}
+
+function normalizedCredentialProvider(provider: string | null | undefined): string {
+  const key = String(provider ?? '').trim().toLowerCase()
+  if (key === 'grok') return 'xai'
+  if (key === 'openai-codex') return 'codex'
+  return key
+}
+
+export function supportsCredentialWebsockets(provider: string | null | undefined): boolean {
+  const key = normalizedCredentialProvider(provider)
+  return key === 'codex' || key === 'xai'
+}
+
+export function supportsCredentialUsingApi(provider: string | null | undefined): boolean {
+  return normalizedCredentialProvider(provider) === 'xai'
 }
 export function selectConfigurationRecord(
   raw: unknown,

@@ -33,7 +33,7 @@ func (r *CollectorRunner) subscribeUsage(parent context.Context, cfg core.Collec
 	watched := make(chan struct{})
 	go func() {
 		defer close(watched)
-		ticker := time.NewTicker(time.Second)
+		ticker := time.NewTicker(r.configPollInterval())
 		defer ticker.Stop()
 		for {
 			select {
@@ -113,7 +113,7 @@ func (r *CollectorRunner) subscribeUsage(parent context.Context, cfg core.Collec
 			if err := r.spool.put([]byte(payload)); err != nil {
 				storageFailed = true
 				r.setIssue(ctx, "storage", err)
-				if r.sleepOrStop(time.Second) {
+				if r.sleepOrStop(r.configPollInterval()) {
 					return parent.Err()
 				}
 				if ctx.Err() != nil {
@@ -145,7 +145,7 @@ func collectorControlPayload(payload string) bool {
 func (r *CollectorRunner) waitSubscriptionRetry(ctx context.Context, cfg core.CollectorConfig, delay time.Duration) bool {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
-	changes := time.NewTicker(time.Second)
+	changes := time.NewTicker(r.configPollInterval())
 	defer changes.Stop()
 	for {
 		select {

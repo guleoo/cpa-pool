@@ -212,6 +212,8 @@ func newSubscriptionTestApp(t *testing.T, upstream string) (*Service, *Collector
 	}
 	a.rt.InvalidateConfigCache()
 	r := NewCollectorRunner(a)
+	r.pollInterval = 20 * time.Millisecond
+	r.retryInterval = 20 * time.Millisecond
 	a.rt.OnConfigSaved = func() { r.signalPending() }
 	r.Start()
 	t.Cleanup(r.Stop)
@@ -230,6 +232,7 @@ func subscriptionPayload(id string) string {
 }
 
 func TestCollectorSubscribersEachReceiveBroadcastAndSkipControls(t *testing.T) {
+	t.Parallel()
 	source := newSubscriptionFixture(t, false)
 	a, r := newSubscriptionTestApp(t, source.url())
 	b, _ := newSubscriptionTestApp(t, source.url())
@@ -251,6 +254,7 @@ func TestCollectorSubscribersEachReceiveBroadcastAndSkipControls(t *testing.T) {
 }
 
 func TestCollectorReconnectsAndAppliesConfigWithoutBlockingStop(t *testing.T) {
+	t.Parallel()
 	source := newSubscriptionFixture(t, false)
 	a, r := newSubscriptionTestApp(t, source.url())
 	awaitSubscription(t, source)
@@ -259,6 +263,7 @@ func TestCollectorReconnectsAndAppliesConfigWithoutBlockingStop(t *testing.T) {
 	if _, err := a.rt.DB.Exec(`UPDATE app_settings SET queue_name='next'`); err != nil {
 		t.Fatal(err)
 	}
+	a.rt.InvalidateConfigCache()
 	if channel := awaitSubscription(t, source); channel != "next" {
 		t.Fatalf("new channel=%q", channel)
 	}
@@ -267,6 +272,7 @@ func TestCollectorReconnectsAndAppliesConfigWithoutBlockingStop(t *testing.T) {
 	if _, err := a.rt.DB.Exec(`UPDATE app_settings SET collector_enabled=0`); err != nil {
 		t.Fatal(err)
 	}
+	a.rt.InvalidateConfigCache()
 	waitCollector(t, func() bool { return !r.enabled.Load() && source.count() == 0 })
 	payload := []byte(subscriptionPayload("disabled-pending"))
 	if err := r.spool.put(payload); err != nil {
@@ -280,6 +286,7 @@ func TestCollectorReconnectsAndAppliesConfigWithoutBlockingStop(t *testing.T) {
 	if _, err := a.rt.DB.Exec(`UPDATE app_settings SET collector_enabled=1`); err != nil {
 		t.Fatal(err)
 	}
+	a.rt.InvalidateConfigCache()
 	awaitSubscription(t, source)
 	waitCollector(t, func() bool { return usageCount(a) == 2 })
 	// Holding the shared mutex must not prevent cancellation of a writer.
@@ -303,6 +310,7 @@ func TestCollectorReconnectsAndAppliesConfigWithoutBlockingStop(t *testing.T) {
 }
 
 func TestCollectorUnsupportedSubscribeNeverFallsBackToPop(t *testing.T) {
+	t.Parallel()
 	source := newSubscriptionFixture(t, true)
 	a, _ := newSubscriptionTestApp(t, source.url())
 	waitCollector(t, func() bool {
@@ -315,6 +323,7 @@ func TestCollectorUnsupportedSubscribeNeverFallsBackToPop(t *testing.T) {
 }
 
 func TestCollectorStorageFailureRetriesBeforeDatabaseInsert(t *testing.T) {
+	t.Parallel()
 	source := newSubscriptionFixture(t, false)
 	a, r := newSubscriptionTestApp(t, source.url())
 	awaitSubscription(t, source)
@@ -348,6 +357,7 @@ func TestCollectorStorageFailureRetriesBeforeDatabaseInsert(t *testing.T) {
 
 
 func TestCollectorSpoolRecoversAtomicTemporaryAndPreservesInvalid(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	r := NewCollectorRunner(a)
 	r.enabled.Store(true)
@@ -383,6 +393,7 @@ func TestCollectorSpoolRecoversAtomicTemporaryAndPreservesInvalid(t *testing.T) 
 }
 
 func TestCollectorTLSDoesNotSkipCertificateValidation(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer server.Close()
 	client, err := dialCollectorSubscription(context.Background(), server.URL)
@@ -395,8 +406,10 @@ func TestCollectorTLSDoesNotSkipCertificateValidation(t *testing.T) {
 }
 
 func TestCollectorRetryRespondsToConfigChange(t *testing.T) {
+	t.Parallel()
 	a := newSnapshotTestApp(t)
 	r := NewCollectorRunner(a)
+	r.pollInterval = 20 * time.Millisecond
 	cfg, err := a.rt.LoadConfig(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -408,6 +421,7 @@ func TestCollectorRetryRespondsToConfigChange(t *testing.T) {
 	if _, err := a.rt.DB.Exec(`UPDATE app_settings SET queue_name='changed-during-backoff'`); err != nil {
 		t.Fatal(err)
 	}
+	a.rt.InvalidateConfigCache()
 	select {
 	case stopped := <-done:
 		if stopped {

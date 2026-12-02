@@ -186,8 +186,12 @@ async function saveConfig(overrideConfig?: InspectionConfig) {
   try {
     const res = await updateAccountInspectionSettings(payload)
     state.value = res
-    draft.value = cloneConfig(res.config)
-    dirty.value = false
+    if (overrideConfig && dirty.value) {
+      draft.value.overrides = cloneConfig(res.config).overrides
+    } else {
+      draft.value = cloneConfig(res.config)
+      dirty.value = false
+    }
     message.success(t('巡检配置已保存', 'Inspection settings saved'))
   } catch (err) {
     message.error(errorText(err, '保存巡检配置失败', 'Failed to save inspection settings'))
@@ -216,10 +220,18 @@ function hasCustomOverride(authIndex: string): boolean {
   return Boolean(ov && (ov.five_hour !== undefined || ov.weekly !== undefined || ov.managed !== undefined))
 }
 
+function isRowManaged(row: InspectionRow): boolean {
+  const ov = state.value?.config.overrides?.[row.identity.auth_index]
+  if (ov && ov.managed !== undefined) {
+    return ov.managed
+  }
+  return row.managed
+}
+
 async function toggleCardManaged(row: InspectionRow, nextManaged: boolean) {
-  const next = cloneConfig(draft.value)
+  const base = state.value?.config ? cloneConfig(state.value.config) : cloneConfig(draft.value)
   const key = row.identity.auth_index
-  const existing = next.overrides[key] ?? { identity: { ...row.identity } }
+  const existing = base.overrides[key] ?? { identity: { ...row.identity } }
   existing.identity = { ...row.identity }
   if (nextManaged) {
     delete existing.managed
@@ -227,11 +239,11 @@ async function toggleCardManaged(row: InspectionRow, nextManaged: boolean) {
     existing.managed = false
   }
   if (existing.managed === undefined && existing.five_hour === undefined && existing.weekly === undefined) {
-    delete next.overrides[key]
+    delete base.overrides[key]
   } else {
-    next.overrides[key] = existing
+    base.overrides[key] = existing
   }
-  await saveConfig(next)
+  await saveConfig(base)
 }
 
 function openOverrideModal(row: InspectionRow) {
@@ -283,7 +295,7 @@ const historyRows = computed(() => state.value?.history ?? [])
 const stats = computed(() => {
   const list = rows.value
   const total = list.length
-  const managed = list.filter((r) => r.managed).length
+  const managed = list.filter((r) => isRowManaged(r)).length
   const healthy = list.filter((r) => r.status === '可用').length
   const owned = list.filter((r) => r.owned).length
   const lowOrDisabled = list.filter(
@@ -952,11 +964,11 @@ const historyColumns = computed<DataTableColumns<InspectionRow>>(() => [
                 <div class="cred-switch-wrap">
                   <NSwitch
                     size="small"
-                    :value="row.managed"
+                    :value="isRowManaged(row)"
                     :disabled="saving || row.status === '跳过'"
                     @update:value="(val: boolean) => toggleCardManaged(row, val)"
                   />
-                  <span>{{ row.managed ? t('参与巡检', 'Monitored') : t('已排除', 'Excluded') }}</span>
+                  <span>{{ isRowManaged(row) ? t('参与巡检', 'Monitored') : t('已排除', 'Excluded') }}</span>
                 </div>
                 <NButton
                   size="tiny"

@@ -135,6 +135,7 @@ func (s *Service) availableModelsForUser(ctx context.Context, userID int) (core.
 				FastOutputUSDPerMillion:               price.FastOutputUSDPerMillion,
 				FastCacheReadUSDPerMillion:            price.FastCacheReadUSDPerMillion,
 				FastCacheCreationUSDPerMillion:        price.FastCacheCreationUSDPerMillion,
+				UltrafastMultiplier:                   price.UltrafastMultiplier,
 			}
 		}
 		response.Models = append(response.Models, model)

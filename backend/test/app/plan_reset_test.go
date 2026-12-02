@@ -11,13 +11,9 @@ import (
 )
 
 func TestPlanResetAndCycleOptions(t *testing.T) {
-	t.Setenv("CPA_POOL_DATA_DIR", t.TempDir())
+	t.Parallel()
 	ctx := context.Background()
-	a, err := NewWithOptions(ctx, NewOptions{Migrate: true, StartBackground: false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
+	a := newTestApp(t)
 
 	handler := a.Routes()
 	cookies := requestJSONForPricingTest(t, handler, http.MethodPost, "/api/auth/setup",

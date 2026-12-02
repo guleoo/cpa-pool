@@ -280,7 +280,7 @@ export interface UsageDashboardResponse {
  realtime_summary: UsageSummary | null
 }
 
-export type PricingMode = 'standard' | 'long_context' | 'fast'
+export type PricingMode = 'standard' | 'long_context' | 'fast' | 'ultrafast'
 
 export interface UsageRecordListItem {
   source_alias?: string | null
@@ -345,6 +345,7 @@ export interface ModelPriceModes {
   fast_output_usd_per_million: number | null
   fast_cache_read_usd_per_million: number | null
   fast_cache_creation_usd_per_million: number | null
+  ultrafast_multiplier: number | null
 }
 
 export interface ModelPrice extends ModelPriceModes {
@@ -557,6 +558,7 @@ export interface AvailableModelPrice {
   fast_output_usd_per_million: number | null
   fast_cache_read_usd_per_million: number | null
   fast_cache_creation_usd_per_million: number | null
+  ultrafast_multiplier: number | null
 }
 
 export interface AvailableModel {
