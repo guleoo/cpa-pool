@@ -3,8 +3,10 @@ package apptest
 import (
 	"context"
 	"database/sql"
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"cpa-pool/backend/internal/app/core"
 	backendMigrations "cpa-pool/backend/migrations"
@@ -45,7 +47,7 @@ func TestRunMigrationsCreatesGooseVersionAndFinalSchema(t *testing.T) {
 		"api_key_quotas",
 		"api_key_quota_hashes",
 		"api_key_quota_charges",
-		"credential_usage_totals",
+		"credential_usage_snapshots",
 		"credential_usage_coverage",
 	}
 	for _, table := range requiredTables {
@@ -53,7 +55,7 @@ func TestRunMigrationsCreatesGooseVersionAndFinalSchema(t *testing.T) {
 			t.Fatalf("baseline table %s was not created", table)
 		}
 	}
-	for _, legacyTable := range []string{"codex_window_forecasts", "user_quota_charges", "user_card_shop_favorites"} {
+	for _, legacyTable := range []string{"codex_window_forecasts", "user_quota_charges", "user_card_shop_favorites", "credential_usage_totals"} {
 		if testTableExists(t, app.db, legacyTable) {
 			t.Fatalf("removed legacy table %s should not exist in clean cpa-pool schema", legacyTable)
 		}
@@ -84,6 +86,10 @@ func TestRunMigrationsCreatesGooseVersionAndFinalSchema(t *testing.T) {
 		{"usage_snapshots", "requests"},
 		{"usage_snapshots", "cost_usd"},
 		{"usage_snapshots", "charges_json"},
+		{"credential_usage_snapshots", "day"},
+		{"credential_usage_snapshots", "requests"},
+		{"credential_usage_snapshots", "recent_json"},
+		{"usage_snapshot_days", "credential_covered"},
 		{"model_prices", "cache_read_usd_per_million"},
 		{"model_prices", "cache_creation_usd_per_million"},
 		{"model_prices", "request_usd"},
@@ -243,5 +249,115 @@ func TestPlanCycleMigrationPreservesExistingRowsAndSequences(t *testing.T) {
 	var children int
 	if err := db.QueryRow("SELECT (SELECT COUNT(*) FROM plan_members)+(SELECT COUNT(*) FROM plan_charges)").Scan(&children); err != nil || children != 0 {
 		t.Fatalf("cascade after migration left %d rows (%v)", children, err)
+	}
+}
+
+func TestCredentialUsageSnapshotsMigrationAndBackfill(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	paths, err := core.ResolveRuntimePathsForDataDir(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(paths.DBPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", core.SQLiteDSN(paths.DBPath, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrator, err := goose.NewProvider(goose.DialectSQLite3, db, backendMigrations.FS)
+	if err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if _, err := migrator.UpTo(ctx, 202612010002); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+
+	today, _ := defaultTodayRange()
+	retainedDay := today.AddDate(0, 0, -2)
+	retainedDayStr := retainedDay.Format("2006-01-02")
+	archivedDayStr := today.AddDate(0, 0, -40).Format("2006-01-02")
+
+	for _, stmt := range []string{
+		`INSERT INTO model_prices(provider,model,input_usd_per_million,output_usd_per_million,cache_read_usd_per_million,cache_creation_usd_per_million,source,updated_at) VALUES('openai','snapshot-model',2,2,0,0,'manual','2026-11-01T00:00:00+08:00')`,
+		`INSERT INTO credential_usage_totals(provider,auth_index,source_account,auth_label,source,requests,failed,input_tokens,output_tokens,cached_tokens,total_tokens,cost_usd,unpriced,first_at,last_at) VALUES('openai','idx-1','','','user@example.com',4,1,400,40,0,440,0.00088,0,'2026-10-01T00:00:00+08:00','2026-10-02T00:00:00+08:00')`,
+		`INSERT INTO usage_snapshot_days(day,details_complete,updated_at) VALUES('` + archivedDayStr + `',0,'2026-11-01T00:00:00+08:00')`,
+		`INSERT INTO usage_snapshot_days(day,details_complete,updated_at) VALUES('` + retainedDayStr + `',1,'2026-11-30T02:00:00+08:00')`,
+	} {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 5; i++ {
+		ts := dbTime(retainedDay.Add(time.Duration(i+1) * time.Minute))
+		if _, err := db.ExecContext(ctx, `INSERT INTO usage_records(created_at,timestamp,provider,model,source,auth_index,failed,input_tokens,output_tokens,cached_tokens,total_tokens,dedupe_key,snapshot_covered) VALUES(?,?,'codex','snapshot-model','user@example.com','idx-1',?,100,10,0,110,?,1)`, ts, ts, i == 0, "mig-ret-"+string(rune('a'+i))); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		ts := dbTime(today.Add(time.Duration(i+1) * time.Minute))
+		if _, err := db.ExecContext(ctx, `INSERT INTO usage_records(created_at,timestamp,provider,model,source,auth_index,failed,input_tokens,output_tokens,cached_tokens,total_tokens,dedupe_key,snapshot_covered) VALUES(?,?,'codex','snapshot-model','user@example.com','idx-1',0,100,10,0,110,?,0)`, ts, ts, "mig-today-"+string(rune('a'+i))); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := migrator.Up(ctx); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if testTableExists(t, db, "credential_usage_totals") {
+		db.Close()
+		t.Fatal("credential_usage_totals should be dropped after migration")
+	}
+	var archivedCov, retainedCov bool
+	if err := db.QueryRowContext(ctx, `SELECT credential_covered FROM usage_snapshot_days WHERE day=?`, archivedDayStr).Scan(&archivedCov); err != nil || !archivedCov {
+		db.Close()
+		t.Fatalf("archived day credential_covered=%v err=%v want true", archivedCov, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT credential_covered FROM usage_snapshot_days WHERE day=?`, retainedDayStr).Scan(&retainedCov); err != nil || retainedCov {
+		db.Close()
+		t.Fatalf("retained covered day credential_covered=%v err=%v want false", retainedCov, err)
+	}
+	db.Close()
+
+	// Open app without background runner: loadCredentialUsage must be exact even BEFORE backfill.
+	a, err := NewWithOptions(ctx, NewOptions{DataDir: dataDir, RequireReady: true, StartBackground: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+
+	itemsPre := []credentialItem{{Name: "one.json", AuthIndex: "idx-1", Provider: "codex", Account: "user@example.com"}}
+	if _, err := a.loadCredentialUsage(ctx, itemsPre); err != nil {
+		t.Fatal(err)
+	}
+	if itemsPre[0].Stats.Requests != 4+5+2 || len(itemsPre[0].Stats.Recent) != 7 {
+		t.Fatalf("pre-backfill stats=%+v want requests=11 recent=7", itemsPre[0].Stats)
+	}
+
+	// Run backfill twice to confirm idempotency.
+	if err := a.Usage().BackfillCredentialSnapshots(ctx, today.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Usage().BackfillCredentialSnapshots(ctx, today.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.db.QueryRowContext(ctx, `SELECT credential_covered FROM usage_snapshot_days WHERE day=?`, retainedDayStr).Scan(&retainedCov); err != nil || !retainedCov {
+		t.Fatalf("post-backfill credential_covered=%v err=%v want true", retainedCov, err)
+	}
+
+	itemsPost := []credentialItem{{Name: "one.json", AuthIndex: "idx-1", Provider: "codex", Account: "user@example.com"}}
+	if _, err := a.loadCredentialUsage(ctx, itemsPost); err != nil {
+		t.Fatal(err)
+	}
+	if itemsPost[0].Stats.Requests != itemsPre[0].Stats.Requests || itemsPost[0].Stats.Failed != itemsPre[0].Stats.Failed || len(itemsPost[0].Stats.Recent) != len(itemsPre[0].Stats.Recent) {
+		t.Fatalf("post-backfill mismatch: pre=%+v post=%+v", itemsPre[0].Stats, itemsPost[0].Stats)
 	}
 }

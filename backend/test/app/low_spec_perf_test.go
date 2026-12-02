@@ -29,7 +29,7 @@ func TestBaselineSchemaWithoutRowIDAndLowSpecIndexes(t *testing.T) {
 	}
 
 	// Verify compact WITHOUT ROWID storage on high-cardinality summary/dedupe tables.
-	for _, table := range []string{"usage_snapshots", "usage_archive_dedup", "api_key_quota_charges", "credential_usage_totals", "pool_resources", "pool_resource_windows"} {
+	for _, table := range []string{"usage_snapshots", "usage_archive_dedup", "api_key_quota_charges", "credential_usage_snapshots", "pool_resources", "pool_resource_windows"} {
 		var ddl string
 		if err := app.db.QueryRow(`SELECT sql FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&ddl); err != nil {
 			t.Fatalf("read DDL for %s: %v", table, err)

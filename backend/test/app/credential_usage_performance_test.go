@@ -289,7 +289,7 @@ func TestCredentialRecentUsesRetainedCountsAndSkipsArchiveOnlyCredentials(t *tes
 		{Name: "archived.json", Provider: "codex", AuthIndex: "archived", Account: "archive@example.test"},
 		{Name: "new.json", Provider: "codex", AuthIndex: "new", Account: "new@example.test"},
 	}
-	if _, err := a.db.Exec(`INSERT INTO credential_usage_totals(provider,auth_index,source_account,auth_label,source,requests,first_at,last_at) VALUES ('codex','archived','','','',5,?,?)`, dbTime(now.Add(-24*time.Hour)), dbTime(now.Add(-23*time.Hour))); err != nil {
+	if _, err := a.db.Exec(`INSERT INTO credential_usage_snapshots(day,provider,auth_index,source_account,auth_label,source,requests,first_at,last_at) VALUES ('','codex','archived','','','',5,?,?)`, dbTime(now.Add(-24*time.Hour)), dbTime(now.Add(-23*time.Hour))); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.loadCredentialUsage(context.Background(), items); err != nil {

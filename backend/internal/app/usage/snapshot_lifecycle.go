@@ -2,6 +2,7 @@ package usage
 
 import (
 	"cpa-pool/backend/internal/app/core"
+	"cpa-pool/backend/internal/app/credentials"
 	"cpa-pool/backend/internal/app/pricing"
 	"context"
 	"database/sql"
@@ -25,6 +26,9 @@ func (s *Service) refreshUsageSnapshots(ctx context.Context, now time.Time) (usa
 		return result, err
 	}
 	defer s.rt.SnapshotMu.Unlock()
+	if err := s.backfillCredentialSnapshotsLocked(ctx, now); err != nil {
+		return result, err
+	}
 	days, err := s.snapshotSourceDays(ctx, snapshotMidnight(now), true)
 	if err != nil {
 		return result, err
@@ -57,6 +61,9 @@ func (s *Service) buildDailyUsageSnapshots(ctx context.Context, cutoff, now time
 		return err
 	}
 	defer s.rt.SnapshotMu.Unlock()
+	if err := s.backfillCredentialSnapshotsLocked(ctx, now); err != nil {
+		return err
+	}
 	days, err := s.snapshotSourceDays(ctx, cutoff, false)
 	if err != nil {
 		return err
@@ -91,8 +98,11 @@ func (s *Service) snapshotLateUsage(ctx context.Context, record core.UsageRecord
 		return nil
 	}
 	day := snapshotMidnight(record.Timestamp).Format("2006-01-02")
-	var built bool
-	if err := s.rt.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM usage_snapshot_days WHERE day=?)`, day).Scan(&built); err != nil {
+	var built, credentialCovered bool
+	if err := s.rt.DB.QueryRowContext(ctx, `SELECT 1, credential_covered FROM usage_snapshot_days WHERE day=?`, day).Scan(&built, &credentialCovered); err != nil {
+		if err == sql.ErrNoRows {
+			return nil
+		}
 		return err
 	}
 	if !built {
@@ -132,6 +142,11 @@ func (s *Service) snapshotLateUsage(ctx context.Context, record core.UsageRecord
 	groups[key] = buckets
 	if err := writeSnapshotGroups(ctx, tx, groups, now); err != nil {
 		return err
+	}
+	if credentialCovered {
+		if err := credentials.UpsertSnapshotRecordsTx(ctx, tx, day, []core.UsageRecord{record}, prices, now, true); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE usage_records SET snapshot_covered=1 WHERE id=?`, record.ID); err != nil {
 		return err
@@ -181,11 +196,11 @@ func (s *Service) materializeSnapshotDay(ctx context.Context, day string, force 
 		return 0, false, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO usage_snapshot_days(day,details_complete,updated_at) SELECT ?,NOT EXISTS(SELECT 1 FROM usage_snapshots WHERE day=?),? ON CONFLICT(day) DO NOTHING`, day, day, core.DBTime(now)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO usage_snapshot_days(day,details_complete,credential_covered,updated_at) SELECT ?,NOT EXISTS(SELECT 1 FROM usage_snapshots WHERE day=?),1,? ON CONFLICT(day) DO NOTHING`, day, day, core.DBTime(now)); err != nil {
 		return 0, false, err
 	}
-	var complete bool
-	if err := tx.QueryRowContext(ctx, `SELECT details_complete FROM usage_snapshot_days WHERE day=?`, day).Scan(&complete); err != nil {
+	var complete, credCovered bool
+	if err := tx.QueryRowContext(ctx, `SELECT details_complete, credential_covered FROM usage_snapshot_days WHERE day=?`, day).Scan(&complete, &credCovered); err != nil {
 		return 0, false, err
 	}
 	preserved = force && !complete
@@ -212,6 +227,9 @@ func (s *Service) materializeSnapshotDay(ctx context.Context, day string, force 
 		if _, err := tx.ExecContext(ctx, `DELETE FROM usage_snapshots WHERE day=?`, day); err != nil {
 			return 0, false, err
 		}
+		if err := credentials.DeleteSnapshotDayTx(ctx, tx, day); err != nil {
+			return 0, false, err
+		}
 	}
 	for _, record := range records {
 		if record.KeyHash == "" {
@@ -234,6 +252,11 @@ func (s *Service) materializeSnapshotDay(ctx context.Context, day string, force 
 	if err := writeSnapshotGroups(ctx, tx, groups, now); err != nil {
 		return 0, false, err
 	}
+	if rebuild || credCovered {
+		if err := credentials.UpsertSnapshotRecordsTx(ctx, tx, day, records, prices, now, true); err != nil {
+			return 0, false, err
+		}
+	}
 	for s := 0; s < len(records); s += 1000 {
 		e := min(s+1000, len(records))
 		ids := make([]any, 0, e-s)
@@ -244,8 +267,14 @@ func (s *Service) materializeSnapshotDay(ctx context.Context, day string, force 
 			return 0, false, err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE usage_snapshot_days SET updated_at=? WHERE day=?`, core.DBTime(now), day); err != nil {
-		return 0, false, err
+	if rebuild {
+		if _, err := tx.ExecContext(ctx, `UPDATE usage_snapshot_days SET credential_covered=1, updated_at=? WHERE day=?`, core.DBTime(now), day); err != nil {
+			return 0, false, err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `UPDATE usage_snapshot_days SET updated_at=? WHERE day=?`, core.DBTime(now), day); err != nil {
+			return 0, false, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, false, err
@@ -440,4 +469,119 @@ func snapshotCoverageByIDTx(ctx context.Context, tx *sql.Tx, records []core.Usag
 		result[id] = covered
 	}
 	return result, rows.Err()
+}
+
+// One-time backfill for databases upgraded from credential_usage_totals where
+// retained historical days already have snapshot_covered=1 in usage_records
+// but no corresponding rows in credential_usage_snapshots yet.
+func (s *Service) backfillCredentialSnapshots(ctx context.Context, now time.Time) error {
+	var hasPending bool
+	if err := s.rt.ReadConn().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM usage_snapshot_days WHERE credential_covered=0)`).Scan(&hasPending); err != nil {
+		return err
+	}
+	if !hasPending {
+		return nil
+	}
+	if err := core.LockUsage(ctx, &s.rt.SnapshotMu); err != nil {
+		return err
+	}
+	defer s.rt.SnapshotMu.Unlock()
+	return s.backfillCredentialSnapshotsLocked(ctx, now)
+}
+
+func (s *Service) backfillCredentialSnapshotsLocked(ctx context.Context, now time.Time) error {
+	rows, err := s.rt.DB.QueryContext(ctx, `SELECT day FROM usage_snapshot_days WHERE credential_covered=0 ORDER BY day`)
+	if err != nil {
+		return err
+	}
+	days := []string{}
+	for rows.Next() {
+		var day string
+		if err := rows.Scan(&day); err != nil {
+			rows.Close()
+			return err
+		}
+		days = append(days, day)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if len(days) == 0 {
+		return nil
+	}
+	prices, err := s.deps.Pricing.PriceMap(ctx)
+	if err != nil {
+		return err
+	}
+	for _, day := range days {
+		if err := s.backfillCredentialSnapshotDay(ctx, day, prices, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) backfillCredentialSnapshotDay(ctx context.Context, day string, prices map[[2]string]pricing.ModelPrice, now time.Time) error {
+	start, err := time.ParseInLocation("2006-01-02", day, core.TimeLocation)
+	if err != nil {
+		return err
+	}
+	end := start.AddDate(0, 0, 1)
+	if err := core.LockUsage(ctx, &s.rt.UsageMu); err != nil {
+		return err
+	}
+	defer s.rt.UsageMu.Unlock()
+
+	tx, err := s.rt.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var credCovered bool
+	if err := tx.QueryRowContext(ctx, `SELECT credential_covered FROM usage_snapshot_days WHERE day=?`, day).Scan(&credCovered); err != nil {
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		return err
+	}
+	if credCovered {
+		return nil
+	}
+	if err := credentials.DeleteSnapshotDayTx(ctx, tx, day); err != nil {
+		return err
+	}
+	lastID := 0
+	const batchLimit = 1000
+	for {
+		rows, err := tx.QueryContext(ctx, usageRecordSelectSQL()+` WHERE timestamp>=? AND timestamp<? AND snapshot_covered=1 AND id>? ORDER BY id LIMIT ?`, core.DBTime(start), core.DBTime(end), lastID, batchLimit)
+		if err != nil {
+			return err
+		}
+		batch, err := scanUsageRecords(rows)
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		if len(batch) == 0 {
+			break
+		}
+		lastID = batch[len(batch)-1].ID
+		if err := credentials.UpsertSnapshotRecordsTx(ctx, tx, day, batch, prices, now, true); err != nil {
+			return err
+		}
+		if len(batch) < batchLimit {
+			break
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE usage_snapshot_days SET credential_covered=1, updated_at=? WHERE day=?`, core.DBTime(now), day); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.rt.BumpUsageRev()
+	return nil
 }

@@ -69,6 +69,10 @@ func (s *Service) ArchiveUsage(ctx context.Context, now time.Time) error {
 	return s.archiveUsage(ctx, now)
 }
 
+func (s *Service) BackfillCredentialSnapshots(ctx context.Context, now time.Time) error {
+	return s.backfillCredentialSnapshots(ctx, now)
+}
+
 func (s *Service) QueryUsageRecords(ctx context.Context, filters UsageFilters, orderBy string) ([]core.UsageRecord, error) {
 	return s.queryUsageRecords(ctx, filters, orderBy)
 }
