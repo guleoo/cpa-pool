@@ -8,24 +8,33 @@ import (
 
 // Window capacity estimation.
 //
+// This is the only place a window's cycle total T is estimated. The credential
+// card shows T and each plan's window budget is T × its share of the
+// credential; nothing else derives a capacity of its own.
+//
 // The provider reports the used percent p of a quota window; locally we know the
 // priced cost C of the requests routed through the pool since the window start.
 // They are related by
 //
 //	p = Q( 100 * (C + b) / K )
 //
-// where K is the window capacity in USD, b is usage we never see (records from
-// before the pool took over, archived records) and Q truncates p to the
-// provider's reporting step. The estimator recovers K:
+// where K is the window's USD-per-100% slope, b is usage we never see (records
+// from before the pool took over, archived records, or mid-cycle resets) and Q
+// truncates p to the provider's reporting step. The estimator recovers K and
+// outputs the cycle total T (in local cost terms = spent + estimated remaining):
 //
 //   - While every observation is consistent with b = 0 ("origin" hypothesis),
-//     K = 100*C / (p + step/2), the widest-span and unbiased estimate.
-//   - Once the origin hypothesis is contradicted (missing records), K comes from
-//     the difference against the current segment start, where b cancels out:
-//     K = 100*(C - C_a) / (p - p_a).
+//     K = 100*C / (p + step/2) and T = K (equivalently C + K*(1 - (p+step/2)/100)).
+//   - Once the origin hypothesis is contradicted (missing records, price/model
+//     drift, or mid-cycle reset), K comes from the difference against the
+//     current segment start, where b cancels out: K = 100*(C - C_a) / (p - p_a),
+//     and T = C + K*(1 - (p + step/2)/100), guaranteeing T >= C.
 //   - A falling percent (policy reset, capacity raise, rolling expiry), a falling
 //     cost, or a contradiction inside the segment starts a new segment. Until the
-//     new segment spans ForecastMinSpanPercent there is no estimate (warm-up).
+//     new segment spans ForecastMinSpanPercent, K stays frozen while T = C + K*(1 - (p+step/2)/100)
+//     (warm-up).
+//   - Once exhausted (p >= 100), the last T is frozen with RemainingUSD = 0 so
+//     extra credits spent past 100% never grow T.
 //   - A new provider cycle clears the state completely. The previous cycle's
 //     capacity is never reused: quotas can change with provider policy.
 //
@@ -35,8 +44,6 @@ const (
 	ForecastMinUsedPercent = 3.0
 	// ForecastMinSpanPercent is the lowest percent span for a segment estimate.
 	ForecastMinSpanPercent = 5.0
-	// ForecastBufferFraction of the estimated capacity is never handed out.
-	ForecastBufferFraction = 0.03
 )
 
 const (
@@ -48,19 +55,24 @@ const (
 // WindowForecastState is persisted per (resource, window) as JSON.
 // Upper bounds use 0 to mean "unbounded" so the state stays JSON-encodable.
 type WindowForecastState struct {
-	OriginOK    bool    `json:"origin_ok"`
-	OriginLo    float64 `json:"origin_lo,omitempty"`
-	OriginHi    float64 `json:"origin_hi,omitempty"`
-	HasSegment  bool    `json:"has_segment,omitempty"`
-	SegCost     float64 `json:"seg_cost,omitempty"`
-	SegUsed     float64 `json:"seg_used,omitempty"`
-	SegLo       float64 `json:"seg_lo,omitempty"`
-	SegHi       float64 `json:"seg_hi,omitempty"`
-	HasLast     bool    `json:"has_last,omitempty"`
-	LastUsed    float64 `json:"last_used,omitempty"`
-	LastCost    float64 `json:"last_cost,omitempty"`
+	OriginOK   bool    `json:"origin_ok"`
+	OriginLo   float64 `json:"origin_lo,omitempty"`
+	OriginHi   float64 `json:"origin_hi,omitempty"`
+	HasSegment bool    `json:"has_segment,omitempty"`
+	SegCost    float64 `json:"seg_cost,omitempty"`
+	SegUsed    float64 `json:"seg_used,omitempty"`
+	SegLo      float64 `json:"seg_lo,omitempty"`
+	SegHi      float64 `json:"seg_hi,omitempty"`
+	HasLast    bool    `json:"has_last,omitempty"`
+	LastUsed   float64 `json:"last_used,omitempty"`
+	LastCost   float64 `json:"last_cost,omitempty"`
+	// CapacityUSD stores the estimated slope K (USD per 100% quota) used to
+	// derive remaining quota during warm-up and subsequent observations.
 	CapacityUSD float64 `json:"capacity_usd,omitempty"`
-	Segments    int     `json:"segments,omitempty"`
+	// TotalUSD stores the last emitted local-cost cycle total T so exhaustion
+	// (p >= 100) can freeze T without growing under extra credit spend.
+	TotalUSD float64 `json:"total_usd,omitempty"`
+	Segments int     `json:"segments,omitempty"`
 }
 
 // NewWindowForecastState is the state at the start of a provider cycle.
@@ -70,12 +82,12 @@ func NewWindowForecastState() WindowForecastState {
 
 // WindowForecast is the outcome of one observation.
 type WindowForecast struct {
-	// CapacityUSD is the estimated window capacity; 0 while unknown.
+	// CapacityUSD is the estimated cycle total T (spent + remaining); 0 while unknown.
 	CapacityUSD float64
-	// RemainingUSD is what may still be handed out at the observation instant,
-	// after the safety buffer. Later spend is subtracted from it incrementally.
+	// RemainingUSD is max(0, T - C) at the observation instant. Later spend is
+	// subtracted from it incrementally.
 	RemainingUSD float64
-	// Status is ready (fresh estimate), warmup (no estimate in this segment yet)
+	// Status is ready (fresh estimate), warmup (no fresh slope in this segment yet)
 	// or none (no estimate ever in this cycle).
 	Status string
 }
@@ -115,6 +127,14 @@ func validUSD(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0
 }
 
+func remainingFraction(p, step float64) float64 {
+	frac := 1 - (p+step/2)/100
+	if frac < 0 {
+		return 0
+	}
+	return frac
+}
+
 func (s *WindowForecastState) startSegment(cost, used float64) {
 	s.HasSegment = true
 	s.SegCost, s.SegUsed = cost, used
@@ -137,9 +157,17 @@ func ObserveWindowForecast(prev WindowForecastState, costUSD, usedPercent float6
 	step := PercentStep(p)
 
 	if p >= 100 {
-		// Saturated readings carry no capacity information: keep the estimate.
+		// Saturated readings carry no capacity information: freeze the last T.
 		s.HasLast, s.LastUsed, s.LastCost = true, p, costUSD
-		return s, forecastResult(s, s.CapacityUSD, 0)
+		total := s.TotalUSD
+		if total <= 0 {
+			total = s.CapacityUSD
+		}
+		if !validUSD(total) {
+			return s, WindowForecast{Status: ForecastStatusNone}
+		}
+		s.TotalUSD = RoundUSD(total, 4)
+		return s, WindowForecast{CapacityUSD: s.TotalUSD, RemainingUSD: 0, Status: ForecastStatusReady}
 	}
 
 	switch {
@@ -181,44 +209,41 @@ func ObserveWindowForecast(prev WindowForecastState, costUSD, usedPercent float6
 		}
 	}
 
-	capacity := 0.0
+	slope := 0.0
+	originEstimate := false
 	if s.OriginOK && p >= ForecastMinUsedPercent && costUSD > 0 {
-		capacity = 100 * costUSD / (p + step/2)
+		slope = 100 * costUSD / (p + step/2)
+		originEstimate = true
 	} else if span := p - s.SegUsed; s.HasSegment && span >= ForecastMinSpanPercent && costUSD-s.SegCost > 0 {
-		capacity = 100 * (costUSD - s.SegCost) / span
+		slope = 100 * (costUSD - s.SegCost) / span
 	}
-	if !validUSD(capacity) {
-		capacity = 0
+	if !validUSD(slope) {
+		slope = 0
 	}
 	s.HasLast, s.LastUsed, s.LastCost = true, p, costUSD
 
-	remaining := 0.0
-	if capacity > 0 {
-		s.CapacityUSD = RoundUSD(capacity, 4)
-		remaining = capacity*(1-(p+step/2)/100) - ForecastBufferFraction*capacity
-		return s, WindowForecast{CapacityUSD: s.CapacityUSD, RemainingUSD: RoundUSD(math.Max(0, remaining), 4), Status: ForecastStatusReady}
+	if slope > 0 {
+		s.CapacityUSD = RoundUSD(slope, 4)
+		var total float64
+		if originEstimate {
+			total = slope
+		} else {
+			total = costUSD + slope*remainingFraction(p, step)
+		}
+		s.TotalUSD = RoundUSD(total, 4)
+		remaining := RoundUSD(math.Max(0, total-costUSD), 4)
+		return s, WindowForecast{CapacityUSD: s.TotalUSD, RemainingUSD: remaining, Status: ForecastStatusReady}
 	}
-	return s, forecastResult(s, 0, -1)
-}
 
-// forecastResult reports a frozen estimate: the last known capacity is kept so
-// plan budgets do not move while a new segment warms up.
-func forecastResult(s WindowForecastState, capacity float64, remaining float64) WindowForecast {
-	if capacity <= 0 {
-		capacity = s.CapacityUSD
+	// Warm-up: reuse the last known slope K to estimate remaining quota, and
+	// express T = C + K*(1 - (p+step/2)/100) so T >= C.
+	if validUSD(s.CapacityUSD) {
+		total := costUSD + s.CapacityUSD*remainingFraction(p, step)
+		s.TotalUSD = RoundUSD(total, 4)
+		remaining := RoundUSD(math.Max(0, total-costUSD), 4)
+		return s, WindowForecast{CapacityUSD: s.TotalUSD, RemainingUSD: remaining, Status: ForecastStatusWarmup}
 	}
-	if capacity <= 0 {
-		return WindowForecast{Status: ForecastStatusNone}
-	}
-	if remaining < 0 {
-		p := s.LastUsed
-		remaining = capacity*(1-(p+PercentStep(p)/2)/100) - ForecastBufferFraction*capacity
-	}
-	status := ForecastStatusWarmup
-	if s.LastUsed >= 100 {
-		status = ForecastStatusReady
-	}
-	return WindowForecast{CapacityUSD: capacity, RemainingUSD: RoundUSD(math.Max(0, remaining), 4), Status: status}
+	return s, WindowForecast{Status: ForecastStatusNone}
 }
 
 // SameForecastCycle reports whether two reset instants describe the same provider

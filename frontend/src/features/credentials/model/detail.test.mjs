@@ -119,6 +119,8 @@ const quota = {
       cycle_end_ms: now + 100000,
       observed_at_ms: now,
       used_percent: 25,
+      // Capacity T from the backend estimator: 1.234 at 25%.
+      forecast_capacity_usd: 4.936,
       model_scope: { kind: 'all', complete: true },
       current_usage: {
         from_ms: now - 18000000,

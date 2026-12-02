@@ -28,18 +28,25 @@ const roundForecastCost = (value: number): number => {
   return Number.isFinite(scaled) ? Math.round(scaled) / 100 : value
 }
 
-// An exhausted window's cycle total is its capacity. Extra credits can keep the
-// credential usable at 0% remaining, so usage past that point is not quota and
-// must not grow the forecast. Requests and tokens are scaled to the capacity.
-const exhaustedWindowForecast = (
+// The window capacity T comes from the backend estimator, the single source
+// that plan budgets (T × share) also use. Requests and tokens are scaled by the
+// same factor as the cost. Once a window is exhausted, extra credits can keep
+// the credential usable at 0% remaining; that spend is not quota, so the cycle
+// total is capped at T.
+const capacityForecast = (
   capacityCost: number,
   current: WindowUsageForecastMetrics | null,
+  exhausted: boolean,
 ): WindowUsageForecast => {
-  const ratio =
-    current && current.cost > 0 ? Math.min(1, capacityCost / current.cost) : 0
+  let ratio = current && current.cost > 0 ? capacityCost / current.cost : 0
+  if (exhausted) ratio = Math.min(1, ratio)
+  const scale = (value: number): number =>
+    exhausted
+      ? Math.round(value * ratio)
+      : Math.max(value, Math.round(value * ratio))
   return {
-    requests: current ? Math.round(current.requests * ratio) : 0,
-    tokens: current ? Math.round(current.tokens * ratio) : 0,
+    requests: current ? scale(current.requests) : 0,
+    tokens: current ? scale(current.tokens) : 0,
     cost: roundForecastCost(capacityCost),
     basis: 'quota',
   }
@@ -49,7 +56,7 @@ export const estimateWindowUsage = (input: {
   usedPercent: number | null
   current: WindowUsageForecastMetrics | null
   previous?: WindowUsageForecastMetrics | null
-  // Window capacity in USD from the pool estimator, frozen at exhaustion.
+  // Window capacity T in USD from the backend estimator.
   capacityCost?: number | null
 }): WindowUsageForecast | null => {
   const hasCurrentUsage =
@@ -58,56 +65,20 @@ export const estimateWindowUsage = (input: {
     input.usedPercent !== null &&
     Number.isFinite(input.usedPercent) &&
     input.usedPercent >= 100
-  if (exhausted) {
-    const capacity = input.capacityCost
-    if (typeof capacity === 'number' && Number.isFinite(capacity) && capacity > 0) {
-      return exhaustedWindowForecast(
-        capacity,
-        hasCurrentUsage ? input.current : null,
-      )
-    }
-    // Without a capacity the current total may include credit usage past the
-    // quota, so only the previous cycle can stand in.
-    return isUsableMetrics(input.previous)
-      ? { ...input.previous, basis: 'previous' }
-      : null
-  }
-  const hasQuotaProgress =
-    input.usedPercent !== null &&
-    Number.isFinite(input.usedPercent) &&
-    input.usedPercent > 0 &&
-    input.usedPercent < 100
+  const capacity = input.capacityCost
   if (
-    hasCurrentUsage &&
-    hasQuotaProgress &&
-    input.current &&
-    input.usedPercent !== null
+    typeof capacity === 'number' &&
+    Number.isFinite(capacity) &&
+    capacity > 0
   ) {
-    const multiplier = 100 / input.usedPercent
-    const forecast = {
-      requests: Math.max(
-        input.current.requests,
-        Math.round(input.current.requests * multiplier),
-      ),
-      tokens: Math.max(
-        input.current.tokens,
-        Math.round(input.current.tokens * multiplier),
-      ),
-      cost: Math.max(
-        input.current.cost,
-        roundForecastCost(input.current.cost * multiplier),
-      ),
-      basis: 'quota',
-    } satisfies WindowUsageForecast
-    if (
-      Number.isFinite(multiplier) &&
-      Number.isFinite(forecast.requests) &&
-      Number.isFinite(forecast.tokens) &&
-      Number.isFinite(forecast.cost)
-    ) {
-      return forecast
-    }
+    return capacityForecast(
+      capacity,
+      hasCurrentUsage ? input.current : null,
+      exhausted,
+    )
   }
+  // No capacity yet (no usage this cycle, or the window ran out before one was
+  // estimated): the previous cycle stands in.
   if (isUsableMetrics(input.previous)) {
     return { ...input.previous, basis: 'previous' }
   }

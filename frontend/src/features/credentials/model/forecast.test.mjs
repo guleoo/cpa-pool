@@ -26,13 +26,26 @@ assert.equal(
   maskQuotaAccountText('personal-codex-account.json'),
   'per***ount.json',
 )
+// The cycle total is the backend's capacity T (cost 1.234 at 25% -> 4.936);
+// requests and tokens scale by the same factor.
 assert.deepEqual(
   estimateWindowUsage({
     usedPercent: 25,
+    capacityCost: 4.936,
     current: { requests: 10, tokens: 100, cost: 1.234 },
     previous: null,
   }),
   { requests: 40, tokens: 400, cost: 4.94, basis: 'quota' },
+)
+// The card never extrapolates on its own: without T it uses the previous cycle.
+assert.deepEqual(
+  estimateWindowUsage({
+    usedPercent: 25,
+    capacityCost: null,
+    current: { requests: 10, tokens: 100, cost: 1.234 },
+    previous: { requests: 30, tokens: 300, cost: 3 },
+  }),
+  { requests: 30, tokens: 300, cost: 3, basis: 'previous' },
 )
 // An exhausted window kept usable by extra credits: the forecast is the frozen
 // capacity, however much usage piles up past it.
@@ -110,6 +123,8 @@ const window = {
   cycle_start_ms: now - 10000,
   cycle_end_ms: now + 10000,
   observed_at_ms: now,
+  // Capacity T from the backend estimator: cost 1 at 25%.
+  forecast_capacity_usd: 4,
   model_scope: { kind: 'all', complete: true },
   current_usage: usage,
   previous_usage: { ...usage, total_tokens: 200, total_cost: 2 },
@@ -149,6 +164,8 @@ assert.equal(
   windowUsagePresentation(item, {
     ...window,
     used_percent: 0,
+    // The backend has no capacity at 0% used.
+    forecast_capacity_usd: undefined,
     current_usage: { ...usage, total_tokens: 300, total_cost: 3 },
   }).forecast,
   null,

@@ -94,8 +94,8 @@ erDiagram
 
 ### 为什么是 `1 PoolResource : N pool_resource_windows`？
 - **物理资源唯一性**：无论一个凭证背后有 1 种、2 种（如 Codex `5h` + `weekly`）还是 3 种以上窗口（如 `5h` + `daily` + `weekly` 或 Antigravity 多模型桶），它在 `pool_resources` 中**永远只对应 1 条资源记录**（`resource_key` 形如 `cred:<provider>:<auth_index>` 或 `provider:<route_provider>`）。
-- **多窗口独立观测**：该凭证的所有窗口以复合主键 `(resource_key, window_key)` 存储在 `pool_resource_windows` 中，互不覆盖。
-- **计划绑定粒度**：一个 `plan` 通过 `resource_key` 绑定 1 个资源，并可指定绑定其中的某个 `window_key`（如 `5h`、`daily`、`weekly`、`monthly` 或自定义桶名）。同一凭证可被多个启用计划切分（例如计划 A 占 `60%` + 计划 B 占 `38%` = `98%`）；合计超过 `100%` 时界面警告但允许保存。
+- **多窗口独立观测与单一预测源**：该凭证的所有窗口以复合主键 `(resource_key, window_key)` 存储在 `pool_resource_windows` 中，互不覆盖。窗口周期总额 `T` 只在凭证侧由后端状态机（`pool.ObserveWindowForecast`，原点/分段/预热、`T = 已花 + 预计剩余`、耗尽冻结、新周期清空）计算一次，凭证卡片直接展示 `T`，各计划直接按 `T × 占比`（无额外安全缓冲系数）计算预算池。
+- **计划绑定粒度**：一个 `plan` 通过 `resource_key` 绑定 1 个资源，并可指定绑定其中的某个 `window_key`（如 `5h`、`daily`、`weekly`、`monthly` 或自定义桶名）。同一凭证可被多个启用计划切分（例如计划 A 占 `98%` 得 `T × 98%`，计划 B 占 `96%` 得 `T × 96%`）；合计超过 `100%` 时界面警告但允许保存。
 
 ### 凭证/供应商配置的权威源
 - CPA 仍是认证文件与供应商配置的**唯一权威存储源（Source of Truth）**。
@@ -110,7 +110,7 @@ erDiagram
 1. 幂等写入 `plan_charges`（`UNIQUE(dedupe_key, plan_member_id)`）；
 2. 扣减匹配到的最优活跃计划成员 `plan_members.used_usd` 并更新 `exhausted`；
 3. 标记 `usage_records.quota_settled = 1`；
-4. O(1) 增量更新 `pool_resource_windows.current_cost_usd` 与预测总额；
+4. O(1) 增量累加 `pool_resource_windows.current_cost_usd` 并扣减 `forecast_remaining_usd`（窗口预测总额 `T` 保持不变，直到下一次上游窗口观测）；
 5. 若本次扣费导致某成员首次耗尽，异步合并触发 `cpa-pool-router` 规则推送。
 
 ### 4.2 低配宿主机资源控制（实测 RSS ≈ 20 MB）
