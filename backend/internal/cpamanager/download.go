@@ -301,7 +301,7 @@ func matchReleaseAsset(assets []githubAsset, goos, goarch string) string {
 		if !strings.HasSuffix(name, ".tar.gz") && !strings.HasSuffix(name, ".tgz") && !strings.HasSuffix(name, ".zip") {
 			continue
 		}
-		if strings.Contains(name, "checksum") || strings.Contains(name, "sha256") || strings.Contains(name, "plus") {
+		if strings.Contains(name, "checksum") || strings.Contains(name, "sha256") || strings.Contains(name, "plus") || strings.Contains(name, "no-plugin") || strings.Contains(name, "no_plugin") {
 			continue
 		}
 		osOK := false

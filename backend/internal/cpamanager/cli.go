@@ -245,7 +245,7 @@ func (m *Manager) runUpdateCLI(ctx context.Context, args []string) error {
 		return nil
 	}
 
-	// Support both `update lts -d ./cpa` and `update -d ./cpa lts` and `update -v 8.1.4`.
+	// Support both `update lts -d ./cpa` and `update -d ./cpa lts` and `update -v 8.1.18`.
 	var opts UpdateOptions
 	var flagArgs []string
 	for i := 0; i < len(args); i++ {
@@ -270,8 +270,8 @@ func (m *Manager) runUpdateCLI(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("cpa update", flag.ContinueOnError)
 	fs.SetOutput(m.out())
 	fs.StringVar(&opts.Dir, "d", "", "Managed CPA directory")
-	fs.StringVar(&opts.Version, "v", "", "Target CPA version (e.g. 8.1.4)")
-	fs.StringVar(&opts.Version, "version", "", "Target CPA version (e.g. 8.1.4)")
+	fs.StringVar(&opts.Version, "v", "", "Target CPA version (e.g. 8.1.18)")
+	fs.StringVar(&opts.Version, "version", "", "Target CPA version (e.g. 8.1.18)")
 	fs.BoolVar(&opts.Force, "f", false, "Force reinstall even if already on target version")
 	fs.BoolVar(&opts.Force, "force", false, "Force reinstall even if already on target version")
 	if err := fs.Parse(flagArgs); err != nil {

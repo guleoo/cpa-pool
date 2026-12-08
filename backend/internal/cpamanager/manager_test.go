@@ -141,6 +141,27 @@ func TestParseCPAVersionOutput(t *testing.T) {
 	}
 }
 
+func TestMatchReleaseAssetExcludesNoPluginBuilds(t *testing.T) {
+	// Put *_no-plugin.tar.gz BEFORE the standard plugin-capable build to ensure
+	// matchReleaseAsset never depends on GitHub API asset ordering.
+	assets := []githubAsset{
+		{Name: "CLIProxyAPI_8.1.18_linux_amd64_no-plugin.tar.gz", BrowserDownloadURL: "https://example.invalid/linux-amd64-no-plugin.tar.gz"},
+		{Name: "CLIProxyAPI_8.1.18_linux_amd64.tar.gz", BrowserDownloadURL: "https://example.invalid/linux-amd64.tar.gz"},
+		{Name: "CLIProxyAPI_8.1.18_linux_aarch64_no-plugin.tar.gz", BrowserDownloadURL: "https://example.invalid/linux-arm64-no-plugin.tar.gz"},
+		{Name: "CLIProxyAPI_8.1.18_linux_aarch64.tar.gz", BrowserDownloadURL: "https://example.invalid/linux-arm64.tar.gz"},
+		{Name: "CLIProxyAPI_8.1.18_freebsd_aarch64_no-plugin.tar.gz", BrowserDownloadURL: "https://example.invalid/freebsd-arm64-no-plugin.tar.gz"},
+	}
+	if got := matchReleaseAsset(assets, "linux", "amd64"); got != "https://example.invalid/linux-amd64.tar.gz" {
+		t.Fatalf("linux/amd64 asset = %q, want plugin-capable build", got)
+	}
+	if got := matchReleaseAsset(assets, "linux", "arm64"); got != "https://example.invalid/linux-arm64.tar.gz" {
+		t.Fatalf("linux/arm64 asset = %q, want plugin-capable build", got)
+	}
+	if got := matchReleaseAsset(assets, "freebsd", "arm64"); got != "" {
+		t.Fatalf("freebsd/arm64 asset = %q, want empty when only no-plugin build exists", got)
+	}
+}
+
 func TestEnsureCPAConfigCreateAndPreserveUserSections(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
