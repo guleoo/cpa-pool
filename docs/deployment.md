@@ -103,7 +103,7 @@ cpa-pool cpa uninstall                                     # 检查、停止并�
 cpa-pool cpa start                                         # 启动 cpa-pool-cpa 服务
 cpa-pool cpa restart                                       # 重启 cpa-pool-cpa 服务
 cpa-pool cpa stop                                          # 停止 cpa-pool-cpa 服务
-cpa-pool cpa update -v 8.1.4                               # 切换至指定版本 CPA
+cpa-pool cpa update -v 8.1.18                              # 切换至指定版本 CPA
 cpa-pool cpa update lts                                    # 更新至最新稳定版 CPA
 cpa-pool cpa update default                                # 切换至推荐版本 CPA
 ```

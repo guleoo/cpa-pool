@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	RecommendedCPAVersion = "8.1.4"
+	RecommendedCPAVersion = "8.1.18"
 	ServiceName           = "cpa-pool-cpa"
 	RouterPluginName      = "cpa-pool-router"
 	DefaultHost           = "0.0.0.0"
@@ -952,7 +952,7 @@ func (m *Manager) Update(ctx context.Context, opts UpdateOptions) error {
 		targetVer = NormalizeVersion(opts.Version)
 		if targetVer == "" {
 			m.stepFail(m.t("版本号为空", "empty version"))
-			return errors.New(m.t("请通过 -v 指定版本号，例如: cpa-pool cpa update -v 8.1.4", "please specify a version with -v, e.g. cpa-pool cpa update -v 8.1.4"))
+			return errors.New(m.t("请通过 -v 指定版本号，例如: cpa-pool cpa update -v 8.1.18", "please specify a version with -v, e.g. cpa-pool cpa update -v 8.1.18"))
 		}
 		m.stepOK(m.tf("指定版本 v%s", "requested v%s", targetVer))
 	default:
